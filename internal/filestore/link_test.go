@@ -421,3 +421,51 @@ func TestAdoptFileStep4RenameFails(t *testing.T) {
 	assertIntact(t, game, "step4")
 	noTempResidue(t, filesDir)
 }
+
+// EnsureLinked 重建路径 rename 失败 → 待替换的旧文件必须完好原位（回归
+// 锚：旧实现先 os.Remove 再建链，失败即丢失原项）。
+func TestEnsureLinkedRenameFailurePreservesOriginal(t *testing.T) {
+	s := newStore(t)
+	e := NewEngine(s)
+	e.Probe()
+	filesDir := filepath.Join(t.TempDir(), "files")
+	// 仓内有正确字节；游戏侧同名位置是校验不符的损坏副本 → 触发重建。
+	_, h := seedGameFile(t, filesDir, "correct")
+	src := filepath.Join(t.TempDir(), "src")
+	writeFile(t, src, "correct")
+	if err := s.Put(src); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, gamePath(filesDir, h), "stale-mismatch")
+	override(t, &fsRename, func(_, _ string) error {
+		return errors.New("EIO: rename 失败")
+	})
+	if _, err := e.EnsureLinked(h, gamePath(filesDir, h)); err == nil {
+		t.Fatal("rename 失败应返回错误")
+	}
+	assertIntact(t, gamePath(filesDir, h), "stale-mismatch")
+	noTempResidue(t, filesDir)
+}
+
+// 熵源失败传播为普通错误而非 panic（回归锚：tempSibling 曾直接 panic）。
+func TestEnsureLinkedEntropyFailurePropagates(t *testing.T) {
+	s := newStore(t)
+	e := NewEngine(s)
+	e.Probe()
+	filesDir := filepath.Join(t.TempDir(), "files")
+	src := filepath.Join(t.TempDir(), "src")
+	writeFile(t, src, "entropy-test")
+	if err := s.Put(src); err != nil {
+		t.Fatal(err)
+	}
+	h := mustHash(t, src)
+	old := randRead
+	randRead = func(b []byte) (int, error) { return 0, errors.New("熵源不可用") }
+	t.Cleanup(func() { randRead = old })
+	if _, err := e.EnsureLinked(h, gamePath(filesDir, h)); err == nil {
+		t.Fatal("熵源失败应返回错误")
+	}
+	if _, err := os.Lstat(gamePath(filesDir, h)); !os.IsNotExist(err) {
+		t.Errorf("熵源失败不应落地任何目标项: %v", err)
+	}
+}

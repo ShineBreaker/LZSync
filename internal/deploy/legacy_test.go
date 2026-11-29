@@ -318,3 +318,91 @@ func mustJSON(t *testing.T, v any) string {
 	}
 	return string(b)
 }
+
+// TestValidateLegacyFilename 文件名边界表驱动：嵌套相对路径放行，
+// 逃逸/绝对路径/盘符/反斜杠/空组件全部拒绝。
+func TestValidateLegacyFilename(t *testing.T) {
+	cases := []struct {
+		name    string
+		wantErr bool
+	}{
+		{"plain.osu", false},
+		{"subdir/nested/file.png", false},
+		{"a.b/c.d", false},
+		{"../evil.osu", true},
+		{"a/../../evil.osu", true},
+		{"a/../b.osu", true},
+		{"/abs/evil.osu", true},
+		{`\win\evil.osu`, true},
+		{`C:/evil.osu`, true},
+		{`c:\evil.osu`, true},
+		{`back\slash.osu`, true},
+		{"a//b.osu", true},
+		{"/", true},
+		{"", true},
+		{"..", true},
+		{"./x.osu", false}, // 词法上无逃逸组件（join 后仍在目录内）
+	}
+	for _, c := range cases {
+		err := validateLegacyFilename(c.name)
+		if c.wantErr && err == nil {
+			t.Errorf("validateLegacyFilename(%q) = nil，期望拒绝", c.name)
+		}
+		if !c.wantErr && err != nil {
+			t.Errorf("validateLegacyFilename(%q) = %v，期望放行", c.name, err)
+		}
+	}
+}
+
+// TestLegacyDeployRejectsTraversalFilename 谱面集/皮肤载荷含越界文件名 →
+// 整项拒绝（硬错误，不落半套目录），且集目录/皮肤目录未创建。
+func TestLegacyDeployRejectsTraversalFilename(t *testing.T) {
+	d := newLegacyDeployDeps(t)
+	bs := seedSet(t, d)
+
+	t.Run("谱面集 .. 文件名", func(t *testing.T) {
+		stableDir := t.TempDir()
+		evil := bs
+		evil.Files = append([]hub.NamedFile{}, bs.Files...)
+		evil.Files[0].Filename = "../evil.osu"
+		plan := Plan{TargetFork: "stable",
+			Target: forks.LibraryRef{ForkID: "stable", DataDir: stableDir},
+			Items: []PlanItem{{Kind: hub.KindBeatmapSet, ContentKey: bs.Hash, Action: ActionCreate,
+				PayloadJSON: mustJSON(t, evil)}}}
+		if _, err := d.runner.Deploy(context.Background(), plan, nil); err == nil {
+			t.Fatal("越界文件名应整项拒绝")
+		}
+		if _, err := os.Lstat(filepath.Join(stableDir, "evil.osu")); !os.IsNotExist(err) {
+			t.Error("逃逸文件不应落地到 Songs 之外")
+		}
+		entries, _ := os.ReadDir(filepath.Join(stableDir, "Songs"))
+		if len(entries) != 0 {
+			t.Errorf("集目录不应创建: %v", entries)
+		}
+	})
+
+	t.Run("皮肤绝对路径文件名", func(t *testing.T) {
+		stableDir := t.TempDir()
+		_, f1 := seedFile(t, d, "skin.ini", []byte("[General]\r\nName:evil\r\n"))
+		f1.Filename = "/tmp/evil-probe.ini"
+		setHasher := sha256.New()
+		setHasher.Write([]byte("skin.ini\n" + f1.Hash + "\n"))
+		skin := hub.Skin{
+			Hash: hex.EncodeToString(setHasher.Sum(nil)), Name: "evil-skin",
+			Files: []hub.NamedFile{f1},
+		}
+		plan := Plan{TargetFork: "stable",
+			Target: forks.LibraryRef{ForkID: "stable", DataDir: stableDir},
+			Items: []PlanItem{{Kind: hub.KindSkin, ContentKey: skin.Hash, Action: ActionCreate,
+				PayloadJSON: mustJSON(t, skin)}}}
+		if _, err := d.runner.Deploy(context.Background(), plan, nil); err == nil {
+			t.Fatal("绝对路径文件名应整项拒绝")
+		}
+		if _, err := os.Lstat("/tmp/evil-probe.ini"); !os.IsNotExist(err) {
+			t.Error("绝对路径文件不应落地")
+		}
+		if _, err := os.Lstat(filepath.Join(stableDir, "Skins")); !os.IsNotExist(err) {
+			t.Error("皮肤目录不应创建")
+		}
+	})
+}

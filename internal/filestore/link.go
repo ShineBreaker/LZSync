@@ -72,7 +72,10 @@ func (e *Engine) placeLinked(hash, finalPath string) (LinkMode, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
-	tmp := tempSibling(dir)
+	tmp, err := tempSibling(dir)
+	if err != nil {
+		return "", err
+	}
 	var mode LinkMode
 	// 分级降级：符号 → 硬 → 副本。Caps 跳过已知不可用的级别；试建失败
 	// （如跨卷 EXDEV）继续降级，全失败才算步骤③ 失败。
@@ -170,11 +173,10 @@ func (e *Engine) EnsureLinked(hash, gameFile string) (LinkMode, error) {
 		if ok {
 			return mode, nil // 已是有效形态，跳过不覆盖
 		}
-		// 悬空链接 / 校验不符 → 重建（投放方向此时尚无 realm 行引用此
-		// 哈希，Remove 与 rename 之间的空窗无害）
-		if err := os.Remove(gameFile); err != nil {
-			return "", fmt.Errorf("filestore: 移除待重建项: %w", err)
-		}
+		// 悬空链接 / 校验不符 → 重建。os.Rename 在 POSIX 与 Windows 上都
+		// 原子替换已存在的非目录目标，无需先删除旧项——旧项直到新临时项
+		// 校验通过、rename 成功的同一瞬间才被替换，不存在「旧文件已删、
+		// 新链接未建」的丢失窗口。
 	}
 	return e.placeLinked(hash, gameFile)
 }

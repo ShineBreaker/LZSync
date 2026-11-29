@@ -11,12 +11,13 @@ import (
 
 // 文件系统原语的注入缝（仅供单测失败注入，对应 HB4 四步序列的各步）：
 // fsCopy 覆盖步骤① 复制入仓与步骤③ 副本回填；fsSymlink/fsHardlink 覆盖
-// 步骤③ 建链；fsRename 覆盖步骤④ 原子替换。
+// 步骤③ 建链；fsRename 覆盖步骤④ 原子替换；randRead 覆盖临时名熵源。
 var (
 	fsCopy     = copyFileBytes
 	fsSymlink  = os.Symlink
 	fsHardlink = os.Link
 	fsRename   = os.Rename
+	randRead   = rand.Read
 )
 
 // copyFileBytes 把 src 的字节直接复制到 dst（不建临时名、不校验——校验与
@@ -39,12 +40,13 @@ func copyFileBytes(dst, src string) error {
 }
 
 // tempSibling 在 dir 内生成唯一临时名（点前缀：游戏侧目录枚举不误认）。
-func tempSibling(dir string) string {
+// 熵源失败按普通错误传播——进程崩溃会越过调用方的清理与回滚纪律。
+func tempSibling(dir string) (string, error) {
 	var b [8]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		panic(err) // crypto/rand 系统熵源失败不可恢复
+	if _, err := randRead(b[:]); err != nil {
+		return "", fmt.Errorf("filestore: 生成临时名熵源失败: %w", err)
 	}
-	return filepath.Join(dir, ".lzsync-tmp-"+hex.EncodeToString(b[:]))
+	return filepath.Join(dir, ".lzsync-tmp-"+hex.EncodeToString(b[:])), nil
 }
 
 // copyIntoVerified 把 src 的字节原子搬运到 dstPath：先写同目录临时名，
@@ -61,7 +63,10 @@ func copyIntoVerified(dstPath, srcPath string) (string, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
-	tmp := tempSibling(dir)
+	tmp, err := tempSibling(dir)
+	if err != nil {
+		return "", err
+	}
 	if err := fsCopy(tmp, srcPath); err != nil {
 		os.Remove(tmp)
 		return "", err

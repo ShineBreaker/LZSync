@@ -184,11 +184,15 @@ func (r *Runner) deployLegacySet(ctx context.Context, dataDir string, item PlanI
 		}
 	}
 
-	// 现场复核二：仓内字节完备（来源端收集不完整时绝不落半套目录）。
+	// 现场复核二：文件名边界 + 仓内字节完备（文件名越界或来源端收集不
+	// 完整时绝不落半套目录）。
 	if r.deps.Files == nil {
 		return res, "", fmt.Errorf("deploy: 谱面集投放需 Deps.Files（链接引擎）")
 	}
 	for _, f := range bs.Files {
+		if verr := validateLegacyFilename(f.Filename); verr != nil {
+			return res, "", fmt.Errorf("deploy: 谱面集文件名越界（拒绝落地）: %w", verr)
+		}
 		if has, herr := r.deps.Files.Store.Has(f.Hash); herr != nil || !has {
 			return res, fmt.Sprintf("仓内缺字节（来源收集不完整）：%s", f.Filename), nil
 		}
@@ -239,6 +243,9 @@ func (r *Runner) deployLegacySkin(ctx context.Context, dataDir string, item Plan
 		return res, "", fmt.Errorf("deploy: 皮肤投放需 Deps.Files（链接引擎）")
 	}
 	for _, f := range skin.Files {
+		if verr := validateLegacyFilename(f.Filename); verr != nil {
+			return res, "", fmt.Errorf("deploy: 皮肤文件名越界（拒绝落地）: %w", verr)
+		}
 		if has, herr := r.deps.Files.Store.Has(f.Hash); herr != nil || !has {
 			return res, fmt.Sprintf("仓内缺字节（来源收集不完整）：%s", f.Filename), nil
 		}
@@ -498,4 +505,33 @@ func sanitizeDirComponent(s string) string {
 	}
 	fields := strings.Fields(b.String())
 	return strings.Join(fields, " ")
+}
+
+// validateLegacyFilename 校验 stable 投放载荷里的相对文件名：payload 经
+// hub 跨端传播后不再可信，必须拒绝逃逸形态。允许嵌套相对路径（皮肤子
+// 目录），拒绝——绝对路径、Windows 盘符/UNC 前缀、反斜杠（POSIX 是合法
+// 字符、Windows 是分隔符，跨端语义无法统一）、".." 与空路径组件。校验
+// 是纯词法分析，在任何平台上行为一致。
+func validateLegacyFilename(name string) error {
+	if name == "" {
+		return errors.New("文件名为空")
+	}
+	if strings.HasPrefix(name, "/") || strings.HasPrefix(name, `\`) {
+		return fmt.Errorf("绝对路径 %q", name)
+	}
+	if len(name) >= 2 && name[1] == ':' {
+		return fmt.Errorf("Windows 盘符前缀 %q", name)
+	}
+	if strings.ContainsRune(name, '\\') {
+		return fmt.Errorf("含反斜杠 %q", name)
+	}
+	for _, comp := range strings.Split(name, "/") {
+		if comp == "" {
+			return fmt.Errorf("含空路径组件 %q", name)
+		}
+		if comp == ".." {
+			return fmt.Errorf("含 .. 路径组件 %q", name)
+		}
+	}
+	return nil
 }
