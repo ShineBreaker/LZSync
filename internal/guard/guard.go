@@ -265,10 +265,59 @@ func (b *Backups) BackupFile(srcPath string) (string, error) {
 	return dst, nil
 }
 
-// Restore 从 backupPath 还原到 targetPath：还原前自动对 targetPath 再做
-// 一次安全备份（ezrealmsync-design §5.2），校验后覆盖（临时名 + rename
-// 原子替换——还原途中崩溃不留半份文件）。
+func (b *Backups) validateBackupPath(path string) error {
+	if b == nil || b.Dir == "" {
+		return errors.New("guard: 未配置备份目录")
+	}
+	root, err := filepath.EvalSymlinks(b.Dir)
+	if err != nil {
+		return fmt.Errorf("guard: 解析备份目录 %s: %w", b.Dir, err)
+	}
+	candidate, err := filepath.Abs(path)
+	if err != nil {
+		return fmt.Errorf("guard: 解析备份路径 %s: %w", path, err)
+	}
+	info, err := os.Lstat(candidate)
+	if err != nil {
+		return fmt.Errorf("guard: 检查备份 %s: %w", path, err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return fmt.Errorf("guard: 备份必须是受控目录内的普通文件: %s", path)
+	}
+	resolved, err := filepath.EvalSymlinks(candidate)
+	if err != nil {
+		return fmt.Errorf("guard: 解析备份路径 %s: %w", path, err)
+	}
+	rel, err := filepath.Rel(root, resolved)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return fmt.Errorf("guard: 备份路径必须位于备份目录内: %s", path)
+	}
+	digestPath := candidate + ".sha256"
+	digestInfo, err := os.Lstat(digestPath)
+	if err != nil {
+		return fmt.Errorf("guard: 检查备份摘要 %s: %w", digestPath, err)
+	}
+	if digestInfo.Mode()&os.ModeSymlink != 0 || !digestInfo.Mode().IsRegular() {
+		return fmt.Errorf("guard: 备份摘要必须是普通文件: %s", digestPath)
+	}
+	digestResolved, err := filepath.EvalSymlinks(digestPath)
+	if err != nil {
+		return fmt.Errorf("guard: 解析备份摘要 %s: %w", digestPath, err)
+	}
+	digestRel, err := filepath.Rel(root, digestResolved)
+	if err != nil || digestRel == ".." || strings.HasPrefix(digestRel, ".."+string(filepath.Separator)) || filepath.IsAbs(digestRel) {
+		return fmt.Errorf("guard: 备份摘要必须位于备份目录内: %s", digestPath)
+	}
+	return nil
+}
+
+// Restore 从 backupPath 还原到 targetPath：只接受受控备份目录内的普通文件；
+// 还原前自动对 targetPath 再做一次安全备份（ezrealmsync-design §5.2），
+// 校验后覆盖（临时名 + rename 原子替换——还原途中崩溃不留半份文件）。
 func (b *Backups) Restore(backupPath, targetPath string) error {
+	if err := b.validateBackupPath(backupPath); err != nil {
+		return err
+	}
 	bf, err := os.Open(backupPath)
 	if err != nil {
 		return fmt.Errorf("guard: 打开备份 %s: %w", backupPath, err)

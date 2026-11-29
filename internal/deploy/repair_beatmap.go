@@ -76,12 +76,7 @@ func (r *Runner) RepairBeatmapLeaderboards(ctx context.Context, target forks.Lib
 	if r.deps.Hub == nil {
 		return 0, fmt.Errorf("deploy: Deps.Hub 未配置")
 	}
-	if r.deps.Guard != nil {
-		if err := r.deps.Guard.EnsureClearFork(target.ForkID); err != nil {
-			return 0, err
-		}
-	}
-	if err := probeOccupied(target.RealmPath); err != nil {
+	if err := r.CheckTargetAvailable(target); err != nil {
 		return 0, err
 	}
 	lib, err := realmc.Load()

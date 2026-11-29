@@ -183,6 +183,66 @@ func TestBackupsRestoreMissingTarget(t *testing.T) {
 	}
 }
 
+func TestBackupsRestoreRejectsOutsideBackupDir(t *testing.T) {
+	root := t.TempDir()
+	b, err := OpenBackups(filepath.Join(root, "backups"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := filepath.Join(root, "outside.realm")
+	target := filepath.Join(root, "client.realm")
+	if err := os.WriteFile(source, []byte("outside"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(source+".sha256", []byte("bad"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target, []byte("current"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Restore(source, target); err == nil {
+		t.Fatal("备份目录外的恢复源应被拒绝")
+	}
+	got, err := os.ReadFile(target)
+	if err != nil || string(got) != "current" {
+		t.Fatalf("拒绝目录外恢复后目标 = %q，%v，期望 current", got, err)
+	}
+}
+
+func TestBackupsRestoreRejectsSymlinkEscape(t *testing.T) {
+	root := t.TempDir()
+	b, err := OpenBackups(filepath.Join(root, "backups"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(root, "outside")
+	if err := os.Mkdir(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(b.Dir, "alias")
+	if err := os.Symlink(outside, alias); err != nil {
+		t.Skipf("当前平台不支持创建符号链接: %v", err)
+	}
+	source := filepath.Join(alias, "backup.realm")
+	if err := os.WriteFile(source, []byte("outside"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(source+".sha256", []byte("bad"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(root, "client.realm")
+	if err := os.WriteFile(target, []byte("current"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Restore(source, target); err == nil {
+		t.Fatal("经中间符号链接逃逸的恢复源应被拒绝")
+	}
+	got, err := os.ReadFile(target)
+	if err != nil || string(got) != "current" {
+		t.Fatalf("拒绝符号链接逃逸后目标 = %q，%v，期望 current", got, err)
+	}
+}
+
 func TestTouchAfterWrite(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "client.realm")
@@ -276,7 +336,7 @@ func TestRestoreRejectsChangedBackup(t *testing.T) {
 	if err := os.WriteFile(target, []byte("current"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	backup := filepath.Join(root, "backup.realm")
+	backup := filepath.Join(backups.Dir, "backup.realm")
 	if err := os.WriteFile(backup, []byte("original"), 0o644); err != nil {
 		t.Fatal(err)
 	}

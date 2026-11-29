@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"lzsync/internal/forks"
 	"lzsync/internal/guard"
 	"lzsync/internal/realmc"
 )
@@ -22,10 +23,18 @@ var ErrTargetOccupied = errors.New("deploy: 目标库正被其他进程占用，
 // LZSync 自身缺陷（动态会话不迁移，S3），整批回滚并上报（§3.3）。
 var ErrDriftGuard = errors.New("deploy: 写前/写后结构档案漂移（工具缺陷，请报告）")
 
-// probeOccupied 在打开目标库前做非阻塞占用探测（S5）。平台实现见
-// lock_unix.go / lock_windows.go。
-func probeOccupied(realmPath string) error {
-	return probeOccupiedPlatform(realmPath)
+// CheckTargetAvailable 在目标库写入前执行统一安全预检：先做逐端进程
+// 守卫，再做平台占用探测。平台实现见 lock_unix.go / lock_windows.go。
+func (r *Runner) CheckTargetAvailable(target forks.LibraryRef) error {
+	if target.RealmPath == "" {
+		return errors.New("deploy: 目标库路径为空")
+	}
+	if r.deps.Guard != nil {
+		if err := r.deps.Guard.EnsureClearFork(target.ForkID); err != nil {
+			return err
+		}
+	}
+	return probeOccupiedPlatform(target.RealmPath)
 }
 
 // backupStamp 与 guard 包的备份时间戳格式一致（UTC，毫秒精度）。

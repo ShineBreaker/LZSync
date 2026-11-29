@@ -396,7 +396,7 @@ func TestDeployOccupiedRejected(t *testing.T) {
 	deadline := time.Now().Add(5 * time.Second)
 	var lastErr error
 	for {
-		if err := probeOccupied(ref.RealmPath); err == nil {
+		if err := NewRunner(Deps{}).CheckTargetAvailable(ref); err == nil {
 			lastErr = nil
 			break
 		} else {

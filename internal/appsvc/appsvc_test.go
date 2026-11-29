@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -980,5 +981,35 @@ func TestRestoreBackupRespectsBusyState(t *testing.T) {
 	syncer.status = SyncStatus{Busy: true, Kind: "deploy", ForkID: "lazer"}
 	if err := syncer.RestoreBackup("lazer", "/tmp/backup"); !errors.Is(err, ErrBusy) {
 		t.Fatalf("RestoreBackup while busy = %v, want ErrBusy", err)
+	}
+}
+
+func TestRestoreBackupRejectsStable(t *testing.T) {
+	dir := t.TempDir()
+	syncer := &realSync{
+		reg:  &registry{byID: map[string]forks.LibraryRef{"stable": {ForkID: "stable", DataDir: dir}}},
+		deps: Deps{Backups: &guard.Backups{Dir: dir}},
+		runs: map[string]*preparedRun{},
+	}
+	if err := syncer.RestoreBackup("stable", filepath.Join(dir, "backup.realm")); err == nil || !strings.Contains(err.Error(), "stable") {
+		t.Fatalf("stable 恢复 = %v，期望明确拒绝", err)
+	}
+}
+
+func TestRestoreBackupChecksGuardBeforeRestore(t *testing.T) {
+	dir := t.TempDir()
+	syncer := &realSync{
+		reg: &registry{byID: map[string]forks.LibraryRef{
+			"lazer": {ForkID: "lazer", RealmPath: filepath.Join(dir, "client.realm")},
+		}},
+		deps: Deps{
+			Backups: &guard.Backups{Dir: filepath.Join(dir, "backups")},
+			Guard:   guard.NewGuard(nil),
+		},
+		runs: map[string]*preparedRun{},
+	}
+	syncer.deps.Guard.Enumerate = func() map[string]bool { return map[string]bool{"osu!": true} }
+	if err := syncer.RestoreBackup("lazer", filepath.Join(dir, "outside.realm")); !errors.Is(err, guard.ErrGameRunning) {
+		t.Fatalf("守卫阻止恢复 = %v，期望 ErrGameRunning", err)
 	}
 }

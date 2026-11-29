@@ -150,18 +150,13 @@ func (r *Runner) Deploy(ctx context.Context, plan Plan, prog ProgressFunc) (repo
 		}
 	}
 
-	// 阶段 1：守卫复查（逐端进程名扫描——只检测目标 fork 的进程，§0-B1
-	// /G3；占用探测随后）。
+	// 阶段 1：守卫复查与占用探测（逐端进程名扫描——只检测目标 fork
+	// 的进程，§0-B1/G3；平台占用探测随后）。
 	emit(StageGuard, 0, 0, 1)
-	if r.deps.Guard != nil {
-		if err := r.deps.Guard.EnsureClearFork(plan.TargetFork); err != nil {
-			return report, err
-		}
-	}
 	if err := ctx.Err(); err != nil {
 		return report, err
 	}
-	if err := probeOccupied(target.RealmPath); err != nil {
+	if err := r.CheckTargetAvailable(target); err != nil {
 		return report, err
 	}
 

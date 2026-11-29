@@ -1135,6 +1135,12 @@ func (s *realSync) RestoreBackup(forkID, backupPath string) error {
 	if s.deps.Backups == nil {
 		return errors.New("appsvc: 未配置备份目录")
 	}
+	if ref.RealmPath == "" {
+		return fmt.Errorf("appsvc: %s 端没有 Realm 库文件，备份还原不可用", forkID)
+	}
+	if err := s.dRunner().CheckTargetAvailable(ref); err != nil {
+		return err
+	}
 	return s.deps.Backups.Restore(backupPath, ref.RealmPath)
 }
 
