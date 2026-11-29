@@ -8,6 +8,7 @@ package collect
 
 import (
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -37,16 +38,26 @@ const (
 )
 
 // reader 缓存一次读事务内的 class/prop 寻址，并把「列缺失 → 该列不进
-// DTO」的降级收敛到唯一入口。
+// DTO」的降级收敛到唯一入口。寻址成功后的读取错误保存在 err，交由
+// 当前投影立即中止，避免零值快照进入 hub。
 type reader struct {
 	r         *realmc.Realm
 	classKeys map[string]uint32
 	propKeys  map[string]map[string]int64
+	err       error
 }
 
 func newReader(r *realmc.Realm) *reader {
 	return &reader{r: r, classKeys: map[string]uint32{}, propKeys: map[string]map[string]int64{}}
 }
+
+func (rd *reader) fail(err error) {
+	if err != nil && rd.err == nil {
+		rd.err = err
+	}
+}
+
+func (rd *reader) failure() error { return rd.err }
 
 // class 按名取 class key；class 不存在（类型面外/缺表）返回 false。
 func (rd *reader) class(name string) (uint32, bool) {
@@ -55,6 +66,9 @@ func (rd *reader) class(name string) (uint32, bool) {
 	}
 	k, err := rd.r.FindClass(name)
 	if err != nil {
+		if !errors.Is(err, realmc.ErrNotFound) {
+			rd.fail(fmt.Errorf("查找 class %s: %w", name, err))
+		}
 		return 0, false
 	}
 	rd.classKeys[name] = k
@@ -67,6 +81,7 @@ func (rd *reader) prop(class string, classKey uint32, name string) (int64, bool)
 	if !ok {
 		props, err := rd.r.Properties(classKey)
 		if err != nil {
+			rd.fail(fmt.Errorf("枚举 class %s 属性: %w", class, err))
 			return 0, false
 		}
 		pk = make(map[string]int64, len(props))
@@ -99,10 +114,15 @@ func project(r *realmc.Realm, target forks.LibraryRef, prog ProgressFunc) (hub.S
 	total := 0
 	for _, cls := range []string{"BeatmapSet", "BeatmapCollection", "Skin", "Score", "KeyBinding", "RulesetSetting", "ModPreset"} {
 		if ck, ok := rd.class(cls); ok {
-			if n, err := r.ObjectCount(ck); err == nil {
-				total += int(n)
+			n, err := r.ObjectCount(ck)
+			if err != nil {
+				return hub.Snapshot{}, fmt.Errorf("统计 %s 行数: %w", cls, err)
 			}
+			total += int(n)
 		}
+	}
+	if err := rd.failure(); err != nil {
+		return hub.Snapshot{}, fmt.Errorf("投影结构读取: %w", err)
 	}
 	current := 0
 	report := func() {
@@ -116,7 +136,10 @@ func project(r *realmc.Realm, target forks.LibraryRef, prog ProgressFunc) (hub.S
 	if setKey, ok := rd.class("BeatmapSet"); ok {
 		if err := r.ForEach(setKey, func(obj unsafe.Pointer) error {
 			defer func() { current++; report() }()
-			return projectBeatmapSet(rd, obj, &snap, count, extPrefix)
+			if err := projectBeatmapSet(rd, obj, &snap, count, extPrefix); err != nil {
+				return err
+			}
+			return rd.failure()
 		}); err != nil {
 			return hub.Snapshot{}, fmt.Errorf("投影 BeatmapSet: %w", err)
 		}
@@ -128,29 +151,45 @@ func project(r *realmc.Realm, target forks.LibraryRef, prog ProgressFunc) (hub.S
 			defer func() { current++; report() }()
 			name, ok := rd.str(obj, "BeatmapCollection", colKey, "Name")
 			if !ok || name == "" {
+				if err := rd.failure(); err != nil {
+					return err
+				}
 				return nil // 无名行无内容键，不构成收藏夹
 			}
 			c := hub.Collection{ID: rd.guid(obj, "BeatmapCollection", colKey, "ID"), Name: name}
 			if listKey, ok := rd.prop("BeatmapCollection", colKey, "BeatmapMD5Hashes"); ok {
-				if lst, err := r.GetList(obj, listKey); err == nil {
-					if n, err := lst.Size(); err == nil {
-						for i := uint64(0); i < n; i++ {
-							if h, err := lst.GetString(i); err == nil {
-								c.BeatmapMD5Hashes = append(c.BeatmapMD5Hashes, h)
-							}
-						}
-					}
-					lst.Close()
+				lst, err := r.GetList(obj, listKey)
+				if err != nil {
+					return err
 				}
+				n, err := lst.Size()
+				if err != nil {
+					lst.Close()
+					return err
+				}
+				for i := uint64(0); i < n; i++ {
+					h, err := lst.GetString(i)
+					if err != nil {
+						lst.Close()
+						return err
+					}
+					c.BeatmapMD5Hashes = append(c.BeatmapMD5Hashes, h)
+				}
+				lst.Close()
 			}
 			if tsKey, ok := rd.prop("BeatmapCollection", colKey, "LastModified"); ok {
-				if null, err := r.IsNull(obj, tsKey); err == nil && !null {
-					c.LastModified, _ = r.GetTimestamp(obj, tsKey)
+				if null, err := r.IsNull(obj, tsKey); err != nil {
+					return err
+				} else if !null {
+					c.LastModified, err = r.GetTimestamp(obj, tsKey)
+					if err != nil {
+						return err
+					}
 					c.LastModified = c.LastModified.UTC()
 				}
 			}
 			snap.Collections = append(snap.Collections, c)
-			return nil
+			return rd.failure()
 		}); err != nil {
 			return hub.Snapshot{}, fmt.Errorf("投影 BeatmapCollection: %w", err)
 		}
@@ -162,7 +201,10 @@ func project(r *realmc.Realm, target forks.LibraryRef, prog ProgressFunc) (hub.S
 	if skinKey, ok := rd.class("Skin"); ok {
 		if err := r.ForEach(skinKey, func(obj unsafe.Pointer) error {
 			defer func() { current++; report() }()
-			return projectSkin(rd, obj, &snap, count)
+			if err := projectSkin(rd, obj, &snap, count); err != nil {
+				return err
+			}
+			return rd.failure()
 		}); err != nil {
 			return hub.Snapshot{}, fmt.Errorf("投影 Skin: %w", err)
 		}
@@ -175,8 +217,11 @@ func project(r *realmc.Realm, target forks.LibraryRef, prog ProgressFunc) (hub.S
 	if scoreKey, ok := rd.class("Score"); ok {
 		if err := r.ForEach(scoreKey, func(obj unsafe.Pointer) error {
 			defer func() { current++; report() }()
-			return projectScore(rd, obj, &snap, count,
-				prof.MarketRulesetMinOnlineID, prof.ScoreJudgeColumns)
+			if err := projectScore(rd, obj, &snap, count,
+				prof.MarketRulesetMinOnlineID, prof.ScoreJudgeColumns); err != nil {
+				return err
+			}
+			return rd.failure()
 		}); err != nil {
 			return hub.Snapshot{}, fmt.Errorf("投影 Score: %w", err)
 		}
@@ -190,7 +235,7 @@ func project(r *realmc.Realm, target forks.LibraryRef, prog ProgressFunc) (hub.S
 		if err := r.ForEach(kbKey, func(obj unsafe.Pointer) error {
 			defer func() { current++; report() }()
 			snap.KeyBindings = append(snap.KeyBindings, projectKeyBinding(rd, obj))
-			return nil
+			return rd.failure()
 		}); err != nil {
 			return hub.Snapshot{}, fmt.Errorf("投影 KeyBinding: %w", err)
 		}
@@ -199,7 +244,7 @@ func project(r *realmc.Realm, target forks.LibraryRef, prog ProgressFunc) (hub.S
 		if err := r.ForEach(rsKey, func(obj unsafe.Pointer) error {
 			defer func() { current++; report() }()
 			snap.RulesetSettings = append(snap.RulesetSettings, projectRulesetSetting(rd, obj))
-			return nil
+			return rd.failure()
 		}); err != nil {
 			return hub.Snapshot{}, fmt.Errorf("投影 RulesetSetting: %w", err)
 		}
@@ -208,11 +253,14 @@ func project(r *realmc.Realm, target forks.LibraryRef, prog ProgressFunc) (hub.S
 		if err := r.ForEach(mpKey, func(obj unsafe.Pointer) error {
 			defer func() { current++; report() }()
 			if rd.boolOrFalse(obj, "ModPreset", mpKey, "DeletePending") {
+				if err := rd.failure(); err != nil {
+					return err
+				}
 				count(skipPresetSoftDel)
 				return nil
 			}
 			snap.ModPresets = append(snap.ModPresets, projectModPreset(rd, obj))
-			return nil
+			return rd.failure()
 		}); err != nil {
 			return hub.Snapshot{}, fmt.Errorf("投影 ModPreset: %w", err)
 		}
@@ -351,8 +399,13 @@ func projectScore(rd *reader, obj unsafe.Pointer, snap *hub.Snapshot, count func
 	}
 	date := time.Time{}
 	if k, ok := rd.prop(cls, classKey, "Date"); ok {
-		if null, err := rd.r.IsNull(obj, k); err == nil && !null {
-			date, _ = rd.r.GetTimestamp(obj, k)
+		if null, err := rd.r.IsNull(obj, k); err != nil {
+			rd.fail(fmt.Errorf("读取 %s.Date NULL 标记: %w", cls, err))
+		} else if !null {
+			date, err = rd.r.GetTimestamp(obj, k)
+			if err != nil {
+				rd.fail(fmt.Errorf("读取 %s.Date: %w", cls, err))
+			}
 			date = date.UTC()
 		}
 	}
@@ -404,24 +457,39 @@ func projectKeyBinding(rd *reader, obj unsafe.Pointer) hub.KeyBinding {
 		ActionInt: int(rd.intOrZero(obj, cls, classKey, "Action")),
 	}
 	if k, ok := rd.prop(cls, classKey, "RulesetName"); ok {
-		if null, err := rd.r.IsNull(obj, k); err == nil && !null {
-			if v, err := rd.r.GetString(obj, k); err == nil {
+		if null, err := rd.r.IsNull(obj, k); err != nil {
+			rd.fail(fmt.Errorf("读取 %s.RulesetName NULL 标记: %w", cls, err))
+		} else if !null {
+			v, err := rd.r.GetString(obj, k)
+			if err != nil {
+				rd.fail(fmt.Errorf("读取 %s.RulesetName: %w", cls, err))
+			} else {
 				name := v
 				kb.RulesetName = &name
 			}
 		}
 	}
 	if k, ok := rd.prop(cls, classKey, "Variant"); ok {
-		if null, err := rd.r.IsNull(obj, k); err == nil && !null {
-			if v, err := rd.r.GetInt64(obj, k); err == nil {
+		if null, err := rd.r.IsNull(obj, k); err != nil {
+			rd.fail(fmt.Errorf("读取 %s.Variant NULL 标记: %w", cls, err))
+		} else if !null {
+			v, err := rd.r.GetInt64(obj, k)
+			if err != nil {
+				rd.fail(fmt.Errorf("读取 %s.Variant: %w", cls, err))
+			} else {
 				variant := int(v)
 				kb.Variant = &variant
 			}
 		}
 	}
 	if k, ok := rd.prop(cls, classKey, "KeyCombination"); ok {
-		if null, err := rd.r.IsNull(obj, k); err == nil && !null {
-			kb.KeyCombination, _ = rd.r.GetString(obj, k)
+		if null, err := rd.r.IsNull(obj, k); err != nil {
+			rd.fail(fmt.Errorf("读取 %s.KeyCombination NULL 标记: %w", cls, err))
+		} else if !null {
+			kb.KeyCombination, err = rd.r.GetString(obj, k)
+			if err != nil {
+				rd.fail(fmt.Errorf("读取 %s.KeyCombination: %w", cls, err))
+			}
 		}
 	}
 	return kb
@@ -488,8 +556,13 @@ func projectBeatmapSet(rd *reader, obj unsafe.Pointer, snap *hub.Snapshot, count
 		Protected: rd.boolOrFalse(obj, cls, classKey, "Protected"),
 	}
 	if k, ok := rd.prop(cls, classKey, "DateAdded"); ok {
-		if null, err := rd.r.IsNull(obj, k); err == nil && !null {
-			bs.DateAdded, _ = rd.r.GetTimestamp(obj, k)
+		if null, err := rd.r.IsNull(obj, k); err != nil {
+			rd.fail(fmt.Errorf("读取 %s.DateAdded NULL 标记: %w", cls, err))
+		} else if !null {
+			bs.DateAdded, err = rd.r.GetTimestamp(obj, k)
+			if err != nil {
+				rd.fail(fmt.Errorf("读取 %s.DateAdded: %w", cls, err))
+			}
 			bs.DateAdded = bs.DateAdded.UTC()
 		}
 	}
@@ -503,26 +576,35 @@ func projectBeatmapSet(rd *reader, obj unsafe.Pointer, snap *hub.Snapshot, count
 	// 难度列表（Beatmaps 前向对象列表；缺列为空）。首难度的 Metadata 是
 	// 谱面身份键字段载体（§4.2 第二层）。
 	if listKey, ok := rd.prop(cls, classKey, "Beatmaps"); ok {
-		if lst, err := rd.r.GetList(obj, listKey); err == nil {
-			if n, err := lst.Size(); err == nil {
-				for i := uint64(0); i < n; i++ {
-					bm, err := lst.GetLinkedObject(i)
-					if err != nil || bm == nil {
-						continue
-					}
-					if b, ok := projectBeatmap(rd, bm); ok {
-						bs.Beatmaps = append(bs.Beatmaps, b)
-						if len(bs.Beatmaps) == 1 {
-							bs.Artist = b.Metadata.Artist
-							bs.Title = b.Metadata.Title
-							bs.AuthorUsername = b.Metadata.Author.Username
-						}
-					}
-					rd.r.ReleaseObject(bm)
+		lst, err := rd.r.GetList(obj, listKey)
+		if err != nil {
+			return err
+		}
+		n, err := lst.Size()
+		if err != nil {
+			lst.Close()
+			return err
+		}
+		for i := uint64(0); i < n; i++ {
+			bm, err := lst.GetLinkedObject(i)
+			if err != nil {
+				lst.Close()
+				return err
+			}
+			if bm == nil {
+				continue
+			}
+			if b, ok := projectBeatmap(rd, bm); ok {
+				bs.Beatmaps = append(bs.Beatmaps, b)
+				if len(bs.Beatmaps) == 1 {
+					bs.Artist = b.Metadata.Artist
+					bs.Title = b.Metadata.Title
+					bs.AuthorUsername = b.Metadata.Author.Username
 				}
 			}
-			lst.Close()
+			rd.r.ReleaseObject(bm)
 		}
+		lst.Close()
 	}
 
 	// 文件清单（RealmNamedFileUsage embedded 列表；缺列为空）。
@@ -587,21 +669,40 @@ func readNamedFiles(rd *reader, obj unsafe.Pointer, cls string) []hub.NamedFile 
 	var out []hub.NamedFile
 	lst, err := rd.r.GetList(obj, listKey)
 	if err != nil {
+		rd.fail(fmt.Errorf("读取 %s.Files 列表: %w", cls, err))
 		return nil
 	}
 	defer lst.Close()
 	n, err := lst.Size()
 	if err != nil {
+		rd.fail(fmt.Errorf("读取 %s.Files 列表长度: %w", cls, err))
 		return nil
 	}
 	for i := uint64(0); i < n; i++ {
 		usage, err := lst.GetLinkedObject(i)
-		if err != nil || usage == nil {
+		if err != nil {
+			rd.fail(fmt.Errorf("读取 %s.Files[%d]: %w", cls, i, err))
+			return nil
+		}
+		if usage == nil {
 			continue
 		}
 		nf := hub.NamedFile{Filename: rd.objStr(usage, "RealmNamedFileUsage", "Filename")}
-		if fileKey, ok := rd.class("File"); ok {
-			if file, err := rd.r.GetLinkedObject(usage, mustProp(rd, "RealmNamedFileUsage", fileKey, "File")); err == nil && file != nil {
+		if _, ok := rd.class("File"); ok {
+			usageClass, usageOK := rd.class("RealmNamedFileUsage")
+			if !usageOK {
+				rd.r.ReleaseObject(usage)
+				continue
+			}
+			fileProp, propOK := rd.prop("RealmNamedFileUsage", usageClass, "File")
+			if !propOK {
+				rd.r.ReleaseObject(usage)
+				continue
+			}
+			file, err := rd.r.GetLinkedObject(usage, fileProp)
+			if err != nil {
+				rd.fail(fmt.Errorf("读取文件引用: %w", err))
+			} else if file != nil {
 				nf.Hash = rd.objStr(file, "File", "Hash")
 				rd.r.ReleaseObject(file)
 			}
@@ -655,12 +756,21 @@ func readMetadata(rd *reader, obj unsafe.Pointer, cls string) hub.Metadata {
 	}
 	if mdKey, ok := rd.class("BeatmapMetadata"); ok {
 		if tagsKey, ok := rd.prop("BeatmapMetadata", mdKey, "UserTags"); ok {
-			if lst, err := rd.r.GetList(md, tagsKey); err == nil {
-				if n, err := lst.Size(); err == nil {
+			lst, err := rd.r.GetList(md, tagsKey)
+			if err != nil {
+				rd.fail(fmt.Errorf("读取 BeatmapMetadata.UserTags 列表: %w", err))
+			} else {
+				n, err := lst.Size()
+				if err != nil {
+					rd.fail(fmt.Errorf("读取 BeatmapMetadata.UserTags 列表长度: %w", err))
+				} else {
 					for i := uint64(0); i < n; i++ {
-						if tag, err := lst.GetString(i); err == nil {
-							out.UserTags = append(out.UserTags, tag)
+						tag, err := lst.GetString(i)
+						if err != nil {
+							rd.fail(fmt.Errorf("读取 BeatmapMetadata.UserTags[%d]: %w", i, err))
+							break
 						}
+						out.UserTags = append(out.UserTags, tag)
 					}
 				}
 				lst.Close()
@@ -712,23 +822,28 @@ func readPauses(rd *reader, obj unsafe.Pointer, cls string) []int32 {
 	}
 	lst, err := rd.r.GetList(obj, listKey)
 	if err != nil {
+		rd.fail(fmt.Errorf("读取 %s.Pauses 列表: %w", cls, err))
 		return nil
 	}
 	defer lst.Close()
 	n, err := lst.Size()
 	if err != nil {
+		rd.fail(fmt.Errorf("读取 %s.Pauses 列表长度: %w", cls, err))
 		return nil
 	}
 	out := make([]int32, 0, n)
 	for i := uint64(0); i < n; i++ {
-		if v, err := lst.GetInt64(i); err == nil {
-			out = append(out, int32(v))
+		v, err := lst.GetInt64(i)
+		if err != nil {
+			rd.fail(fmt.Errorf("读取 %s.Pauses[%d]: %w", cls, i, err))
+			break
 		}
+		out = append(out, int32(v))
 	}
 	return out
 }
 
-// ---- reader 的类型化读面（缺列/NULL 一律零值降级） ----
+// ---- reader 的类型化读面（仅缺列或明确 NULL 才自然降级） ----
 
 func (rd *reader) str(obj unsafe.Pointer, cls string, classKey uint32, name string) (string, bool) {
 	k, ok := rd.prop(cls, classKey, name)
@@ -737,6 +852,7 @@ func (rd *reader) str(obj unsafe.Pointer, cls string, classKey uint32, name stri
 	}
 	v, err := rd.r.GetString(obj, k)
 	if err != nil {
+		rd.fail(fmt.Errorf("读取 %s.%s: %w", cls, name, err))
 		return "", false
 	}
 	return v, true
@@ -758,9 +874,16 @@ func (rd *reader) boolOrFalse(obj unsafe.Pointer, cls string, classKey uint32, n
 	}
 	if null, err := rd.r.IsNull(obj, k); err == nil && null {
 		return false
+	} else if err != nil {
+		rd.fail(fmt.Errorf("读取 %s.%s NULL 标记: %w", cls, name, err))
+		return false
 	}
 	v, err := rd.r.GetBool(obj, k)
-	return err == nil && v
+	if err != nil {
+		rd.fail(fmt.Errorf("读取 %s.%s: %w", cls, name, err))
+		return false
+	}
+	return v
 }
 
 func (rd *reader) intOrZero(obj unsafe.Pointer, cls string, classKey uint32, name string) int64 {
@@ -770,9 +893,13 @@ func (rd *reader) intOrZero(obj unsafe.Pointer, cls string, classKey uint32, nam
 	}
 	if null, err := rd.r.IsNull(obj, k); err == nil && null {
 		return 0
+	} else if err != nil {
+		rd.fail(fmt.Errorf("读取 %s.%s NULL 标记: %w", cls, name, err))
+		return 0
 	}
 	v, err := rd.r.GetInt64(obj, k)
 	if err != nil {
+		rd.fail(fmt.Errorf("读取 %s.%s: %w", cls, name, err))
 		return 0
 	}
 	return v
@@ -794,9 +921,13 @@ func (rd *reader) objFloat32(obj unsafe.Pointer, cls, name string) float32 {
 	}
 	if null, err := rd.r.IsNull(obj, k); err == nil && null {
 		return 0
+	} else if err != nil {
+		rd.fail(fmt.Errorf("读取 %s.%s NULL 标记: %w", cls, name, err))
+		return 0
 	}
 	v, err := rd.r.GetFloat32(obj, k)
 	if err != nil {
+		rd.fail(fmt.Errorf("读取 %s.%s: %w", cls, name, err))
 		return 0
 	}
 	return v
@@ -809,9 +940,13 @@ func (rd *reader) objFloat64(obj unsafe.Pointer, cls, name string) float64 {
 	}
 	if null, err := rd.r.IsNull(obj, k); err == nil && null {
 		return 0
+	} else if err != nil {
+		rd.fail(fmt.Errorf("读取 %s.%s NULL 标记: %w", cls, name, err))
+		return 0
 	}
 	v, err := rd.r.GetFloat64(obj, k)
 	if err != nil {
+		rd.fail(fmt.Errorf("读取 %s.%s: %w", cls, name, err))
 		return 0
 	}
 	return v
@@ -824,10 +959,14 @@ func (rd *reader) objTSPtr(obj unsafe.Pointer, cls, name string) *time.Time {
 		return nil
 	}
 	if null, err := rd.r.IsNull(obj, k); err != nil || null {
+		if err != nil {
+			rd.fail(fmt.Errorf("读取 %s.%s NULL 标记: %w", cls, name, err))
+		}
 		return nil
 	}
 	v, err := rd.r.GetTimestamp(obj, k)
 	if err != nil {
+		rd.fail(fmt.Errorf("读取 %s.%s: %w", cls, name, err))
 		return nil
 	}
 	v = v.UTC() // realm 读回带本地 zone；投影 DTO 统一 UTC（payload 可复现）
@@ -842,9 +981,13 @@ func (rd *reader) objInt64Ptr(obj unsafe.Pointer, cls, name string) *int64 {
 	}
 	if null, err := rd.r.IsNull(obj, k); err == nil && null {
 		return nil
+	} else if err != nil {
+		rd.fail(fmt.Errorf("读取 %s.%s NULL 标记: %w", cls, name, err))
+		return nil
 	}
 	v, err := rd.r.GetInt64(obj, k)
 	if err != nil {
+		rd.fail(fmt.Errorf("读取 %s.%s: %w", cls, name, err))
 		return nil
 	}
 	return &v
@@ -858,9 +1001,13 @@ func (rd *reader) objFloat64Ptr(obj unsafe.Pointer, cls, name string) *float64 {
 	}
 	if null, err := rd.r.IsNull(obj, k); err == nil && null {
 		return nil
+	} else if err != nil {
+		rd.fail(fmt.Errorf("读取 %s.%s NULL 标记: %w", cls, name, err))
+		return nil
 	}
 	v, err := rd.r.GetFloat64(obj, k)
 	if err != nil {
+		rd.fail(fmt.Errorf("读取 %s.%s: %w", cls, name, err))
 		return nil
 	}
 	return &v
@@ -883,7 +1030,11 @@ func (rd *reader) linked(obj unsafe.Pointer, cls, prop string) (unsafe.Pointer, 
 		return nil, false
 	}
 	target, err := rd.r.GetLinkedObject(obj, k)
-	if err != nil || target == nil {
+	if err != nil {
+		rd.fail(fmt.Errorf("读取 %s.%s 链接: %w", cls, prop, err))
+		return nil, false
+	}
+	if target == nil {
 		return nil, false
 	}
 	return target, true
@@ -918,17 +1069,14 @@ func (rd *reader) guid(obj unsafe.Pointer, cls string, classKey uint32, name str
 	}
 	if null, err := rd.r.IsNull(obj, k); err == nil && null {
 		return ""
+	} else if err != nil {
+		rd.fail(fmt.Errorf("读取 %s.%s NULL 标记: %w", cls, name, err))
+		return ""
 	}
 	g, err := rd.r.GetGuid(obj, k)
 	if err != nil {
+		rd.fail(fmt.Errorf("读取 %s.%s: %w", cls, name, err))
 		return ""
 	}
 	return hex.EncodeToString(g[:])
-}
-
-// mustProp 是 prop 的断言形态（结构上已确认 class 存在的调用点使用，
-// 失败返回 0 并由后续 GetLinkedObject 报错路径兜底）。
-func mustProp(rd *reader, cls string, classKey uint32, name string) int64 {
-	k, _ := rd.prop(cls, classKey, name)
-	return k
 }

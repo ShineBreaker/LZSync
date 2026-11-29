@@ -1,10 +1,15 @@
 package realmc
 
 import (
+	"errors"
 	"fmt"
 	"runtime"
 	"unsafe"
 )
+
+// ErrNotFound 表示按名称查找的 class 或 property 不存在。调用方可以把
+// 它与底层读失败区分开，只有明确缺列时才允许自然降级。
+var ErrNotFound = errors.New("realmc: 未找到")
 
 // Realm 是一次 realm_open 的动态会话（realm_t*）。句柄纪律（design §2）：
 // Close = realm_close + realm_release；所有中间句柄（schema/results/object）
@@ -278,7 +283,7 @@ func (r *Realm) FindClass(name string) (uint32, error) {
 		return 0, fmt.Errorf("realm_find_class(%s): %w", name, r.lib.lastError())
 	}
 	if !found {
-		return 0, fmt.Errorf("realm_find_class(%s): class 不存在", name)
+		return 0, fmt.Errorf("%w: class %s", ErrNotFound, name)
 	}
 	return ci.key, nil
 }
@@ -318,7 +323,7 @@ func (r *Realm) FindProperty(classKey uint32, name string) (int64, error) {
 		return 0, fmt.Errorf("realm_find_property(%s): %w", name, r.lib.lastError())
 	}
 	if !found {
-		return 0, fmt.Errorf("realm_find_property(%s): 属性不存在", name)
+		return 0, fmt.Errorf("%w: property %s", ErrNotFound, name)
 	}
 	return pi.key, nil
 }

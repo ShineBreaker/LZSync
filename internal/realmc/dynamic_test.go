@@ -9,6 +9,7 @@ package realmc
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -16,6 +17,18 @@ import (
 	"time"
 	"unsafe"
 )
+
+func TestFindClassAndPropertyNotFoundSentinel(t *testing.T) {
+	m := openMiniWrite(t)
+	defer m.rollbackAndClose()
+	if _, err := m.r.FindClass("MissingClass"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("FindClass 缺失错误 = %v, 期望 ErrNotFound", err)
+	}
+	classKey := m.classKeyOf("BeatmapSet")
+	if _, err := m.r.FindProperty(classKey, "MissingProperty"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("FindProperty 缺失错误 = %v, 期望 ErrNotFound", err)
+	}
+}
 
 func miniSchema() *Schema {
 	return &Schema{Classes: []ClassDef{
