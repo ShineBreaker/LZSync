@@ -36,6 +36,12 @@ func (r *Runner) collectLegacyWith(ctx context.Context, target forks.LibraryRef,
 	if target.ForkID == "" || target.DataDir == "" {
 		return report, fmt.Errorf("collect: stable 端目录未解析（ForkID/DataDir 为空）")
 	}
+	if r.deps.Guard == nil {
+		return report, fmt.Errorf("collect: Deps.Guard 未配置")
+	}
+	if opts.Mode != ModeSnapshotOnly && r.deps.Files == nil {
+		return report, fmt.Errorf("collect: 文件收集模式需要配置 Deps.Files")
+	}
 	if err := r.deps.Guard.EnsureClearFork(target.ForkID); err != nil {
 		return report, err
 	}
@@ -80,6 +86,9 @@ func (r *Runner) collectLegacyWith(ctx context.Context, target forks.LibraryRef,
 		report.FilesAdopted = stats.adopted
 		report.FilesSkipped = stats.skipped
 		report.AdoptModeCounts = stats.modes
+		for _, reason := range sortedSkipReasons(stats.skips) {
+			report.Skips = append(report.Skips, hub.SkipStat{Reason: reason, Count: stats.skips[reason]})
+		}
 	case ModeSnapshotOnly:
 		// 仅目标端：不碰任何文件。
 	}
@@ -91,6 +100,16 @@ type legacyAdoptStats struct {
 	adopted int
 	skipped int
 	modes   map[filestore.LinkMode]int
+	skips   map[string]int
+}
+
+func sortedSkipReasons(skips map[string]int) []string {
+	reasons := make([]string, 0, len(skips))
+	for reason := range skips {
+		reasons = append(reasons, reason)
+	}
+	sort.Strings(reasons)
+	return reasons
 }
 
 // adoptLegacyFiles 收仓 Songs/ 与 Skins/ 下全部实体文件。ModeFull = 收仓
@@ -98,15 +117,21 @@ type legacyAdoptStats struct {
 // 进仓、游戏侧换成指向仓的链接）；ModeSourceOnly = 只入仓不回链（链接
 // 文件直接跳过：能回链说明字节必已在仓）。
 func (r *Runner) adoptLegacyFiles(root string, mode Mode) legacyAdoptStats {
-	stats := legacyAdoptStats{modes: map[filestore.LinkMode]int{}}
+	stats := legacyAdoptStats{modes: map[filestore.LinkMode]int{}, skips: map[string]int{}}
+	skip := func(reason string) { stats.skips[reason]++ }
 	// 链接能力探测（与 AdoptDir 同纪律）：失败 = 本环境不可收仓，整体
 	// 跳过（纯增益操作，只损失磁盘节约，文件留原地）。
 	if _, err := r.deps.Files.Probe(); err != nil {
+		skip(fmt.Sprintf("stable 文件能力探测失败（收仓跳过）: %v", err))
 		return stats
 	}
 	for _, dir := range []string{filepath.Join(root, "Songs"), filepath.Join(root, "Skins")} {
-		_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
+				if os.IsNotExist(err) && path == dir {
+					return nil
+				}
+				skip("stable 文件目录扫描失败")
 				return nil // 目录不存在（没下过谱面/皮肤）等：正常态，整体静默
 			}
 			if d.IsDir() || !isRegularOrLink(d.Type()) {
@@ -117,22 +142,31 @@ func (r *Runner) adoptLegacyFiles(root string, mode Mode) legacyAdoptStats {
 				linkMode, aerr := r.deps.Files.AdoptFile(path)
 				if aerr != nil {
 					stats.skipped++
+					skip("stable 文件收仓失败")
 					return nil
 				}
 				stats.adopted++
 				stats.modes[linkMode]++
 			case ModeSourceOnly:
-				if info, lerr := os.Lstat(path); lerr == nil && info.Mode()&os.ModeSymlink != 0 {
+				info, lerr := os.Lstat(path)
+				if lerr != nil {
+					skip("stable 文件读取元数据失败")
+					return nil
+				}
+				if info.Mode()&os.ModeSymlink != 0 {
 					return nil // 已回链文件：字节在仓
 				}
 				if perr := r.deps.Files.Store.Put(path); perr != nil {
 					stats.skipped++
+					skip("stable 文件入仓失败")
 					return nil
 				}
 				stats.adopted++
 			}
 			return nil
-		})
+		}); err != nil {
+			skip("stable 文件目录扫描失败")
+		}
 	}
 	return stats
 }
@@ -368,8 +402,15 @@ func projectLegacySkin(dir, name string, count func(string)) *hub.Skin {
 	}
 	type skinFile struct{ rel, hash string }
 	var files []skinFile
-	_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
-		if err != nil || !isRegularOrLink(d.Type()) {
+	if err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			if os.IsNotExist(err) && p == dir {
+				return nil
+			}
+			count("皮肤目录扫描失败")
+			return nil
+		}
+		if d == nil || !isRegularOrLink(d.Type()) {
 			return nil
 		}
 		content, rerr := os.ReadFile(p)
@@ -380,7 +421,9 @@ func projectLegacySkin(dir, name string, count func(string)) *hub.Skin {
 		rel, _ := filepath.Rel(dir, p)
 		files = append(files, skinFile{rel: rel, hash: fileSHA256Hex(content)})
 		return nil
-	})
+	}); err != nil {
+		count("皮肤目录扫描失败")
+	}
 	if len(files) == 0 {
 		count("皮肤目录无实体文件（跳过）")
 		return nil

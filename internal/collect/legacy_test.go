@@ -205,6 +205,46 @@ func TestLegacyCollectFullChain(t *testing.T) {
 	}
 }
 
+func TestLegacyCollectRequiresDependencies(t *testing.T) {
+	root, _, _, _ := buildStableDir(t)
+	dir := t.TempDir()
+	h, err := hub.Open(filepath.Join(dir, "hub.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	runner := NewRunner(Deps{Hub: h})
+	if _, err := runner.CollectWith(context.Background(), forks.LibraryRef{ForkID: "stable", DataDir: root}, Options{}, nil); err == nil {
+		t.Fatal("stable 收集缺少 Guard 应返回错误")
+	}
+	runner = NewRunner(Deps{Hub: h, Guard: guard.NewNoScanGuard()})
+	if _, err := runner.CollectWith(context.Background(), forks.LibraryRef{ForkID: "stable", DataDir: root}, Options{}, nil); err == nil {
+		t.Fatal("stable 文件收集缺少 Files 应返回错误")
+	}
+}
+
+func TestLegacyCollectReportsCapabilityProbeFailure(t *testing.T) {
+	root, _, _, _ := buildStableDir(t)
+	dir := t.TempDir()
+	h, err := hub.Open(filepath.Join(dir, "hub.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	runner := NewRunner(Deps{
+		Hub:   h,
+		Files: filestore.NewEngine(nil),
+		Guard: guard.NewNoScanGuard(),
+	})
+	report, err := runner.CollectWith(context.Background(), forks.LibraryRef{ForkID: "stable", DataDir: root}, Options{}, nil)
+	if err != nil {
+		t.Fatalf("能力探测失败不应阻断 stable 收集: %v", err)
+	}
+	if len(report.Skips) == 0 {
+		t.Fatal("能力探测失败应进入 Report.Skips")
+	}
+}
+
 func TestLegacyCollectSnapshotOnlyKeepsFiles(t *testing.T) {
 	root, setDir, _, _ := buildStableDir(t)
 	runner, h, _ := newLegacyHarness(t)
