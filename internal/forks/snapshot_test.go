@@ -3,6 +3,7 @@ package forks
 import (
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -102,6 +103,98 @@ func TestSnapshotLoadMissingAndCorrupt(t *testing.T) {
 	got, err = store.Load("delta", 51)
 	if err != nil || got != nil {
 		t.Errorf("坏档案 Load = (%v, %v), 期望 (nil, nil)", got, err)
+	}
+	// 坏档案下一次保存应自愈，且正式路径不会留下半份内容。
+	snap := sampleSnap("delta", 51, "/fixed", time.Now().UTC())
+	saved, err := store.SaveIfAbsent(snap)
+	if err != nil || !saved {
+		t.Fatalf("坏档案自愈 SaveIfAbsent = (%v, %v), 期望 (true, nil)", saved, err)
+	}
+	got, err = store.Load("delta", 51)
+	if err != nil || got == nil || got.SourcePath != "/fixed" {
+		t.Fatalf("坏档案自愈后 Load = (%+v, %v)", got, err)
+	}
+}
+
+func TestSnapshotStoreRejectsUnsafeForkID(t *testing.T) {
+	store, err := OpenSnapshotStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, forkID := range []string{"../escape", "Lazer", "stable/extra", ""} {
+		if _, err := store.Load(forkID, 52); err == nil {
+			t.Errorf("Load(%q) 应拒绝非法 fork id", forkID)
+		}
+		if _, err := store.SaveIfAbsent(sampleSnap(forkID, 52, "/x", time.Now())); err == nil {
+			t.Errorf("SaveIfAbsent(%q) 应拒绝非法 fork id", forkID)
+		}
+	}
+}
+
+func TestSnapshotSaveIfAbsentConcurrentKeepsOneFirst(t *testing.T) {
+	store, err := OpenSnapshotStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	results := make(chan bool, 2)
+	for _, path := range []string{"/first", "/second"} {
+		wg.Add(1)
+		go func(path string) {
+			defer wg.Done()
+			saved, err := store.SaveIfAbsent(sampleSnap("lazer", 52, path, time.Now()))
+			if err != nil {
+				t.Errorf("并发 SaveIfAbsent(%s): %v", path, err)
+			}
+			results <- saved
+		}(path)
+	}
+	wg.Wait()
+	close(results)
+	saved := 0
+	for ok := range results {
+		if ok {
+			saved++
+		}
+	}
+	if saved != 1 {
+		t.Fatalf("并发首份保存次数 = %d, 期望 1", saved)
+	}
+}
+
+func TestSnapshotSaveIfAbsentAcrossStoresKeepsOneFirst(t *testing.T) {
+	dir := t.TempDir()
+	storeA, err := OpenSnapshotStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	storeB, err := OpenSnapshotStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	results := make(chan bool, 2)
+	for store, path := range map[*SnapshotStore]string{storeA: "/a", storeB: "/b"} {
+		wg.Add(1)
+		go func(store *SnapshotStore, path string) {
+			defer wg.Done()
+			saved, err := store.SaveIfAbsent(sampleSnap("delta", 51, path, time.Now()))
+			if err != nil {
+				t.Errorf("跨实例并发保存: %v", err)
+			}
+			results <- saved
+		}(store, path)
+	}
+	wg.Wait()
+	close(results)
+	saved := 0
+	for ok := range results {
+		if ok {
+			saved++
+		}
+	}
+	if saved != 1 {
+		t.Fatalf("跨实例并发首份保存次数 = %d, 期望 1", saved)
 	}
 }
 

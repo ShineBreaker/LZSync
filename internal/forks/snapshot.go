@@ -7,7 +7,9 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"lzsync/internal/realmc"
@@ -48,6 +50,7 @@ type StructureSnapshot struct {
 // 不存在处理（ezrealmsync-design §4.1）。
 type SnapshotStore struct {
 	Dir string
+	mu  sync.Mutex
 }
 
 // OpenSnapshotStore 打开（不存在则创建）结构档案目录。
@@ -58,15 +61,24 @@ func OpenSnapshotStore(dir string) (*SnapshotStore, error) {
 	return &SnapshotStore{Dir: dir}, nil
 }
 
-func (s *SnapshotStore) fileFor(forkID string, diskVersion uint64) string {
-	return filepath.Join(s.Dir, fmt.Sprintf("%s-%d.json", forkID, diskVersion))
+var snapshotForkIDPat = regexp.MustCompile(`^[a-z0-9-]+$`)
+
+func (s *SnapshotStore) fileFor(forkID string, diskVersion uint64) (string, error) {
+	if !snapshotForkIDPat.MatchString(forkID) {
+		return "", fmt.Errorf("forks: 非法 fork id %q（结构档案文件名受限字符集）", forkID)
+	}
+	return filepath.Join(s.Dir, fmt.Sprintf("%s-%d.json", forkID, diskVersion)), nil
 }
 
 // Load 读取 (fork, diskVersion) 的档案；不存在返回 (nil, nil)；文件损坏
 // 按不存在处理（返回 nil, nil——调用方按「无档案」降级并记日志即可，
 // ezrealmsync-design §4.1 同款语义：坏 JSON 当没有这份快照）。
 func (s *SnapshotStore) Load(forkID string, diskVersion uint64) (*StructureSnapshot, error) {
-	b, err := os.ReadFile(s.fileFor(forkID, diskVersion))
+	path, err := s.fileFor(forkID, diskVersion)
+	if err != nil {
+		return nil, err
+	}
+	b, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
@@ -74,38 +86,87 @@ func (s *SnapshotStore) Load(forkID string, diskVersion uint64) (*StructureSnaps
 		return nil, fmt.Errorf("forks: 读取结构档案: %w", err)
 	}
 	var snap StructureSnapshot
-	if err := json.Unmarshal(b, &snap); err != nil {
+	if err := json.Unmarshal(b, &snap); err != nil ||
+		snap.ForkID != forkID || snap.DiskVersion != diskVersion {
 		return nil, nil // 坏文件按不存在处理
 	}
 	return &snap, nil
 }
 
-// SaveIfAbsent 落盘档案；同 (fork, diskVersion) 已存在则不覆盖并返回 false
-//（同版本只留首份）。写入以 O_CREATE|O_EXCL 直开目标文件保证首份语义；
-// 进程中途崩溃留下的半截文件在 Load 侧按坏文件（= 不存在）自愈，下次
-// 采集可重写，与「临时文件 + rename」手法（ezrealmsync-design §4.1）在
-// 本仓库的坏文件语义下等价。
+// SaveIfAbsent 落盘档案；同 (fork, diskVersion) 的有效档案已存在则不覆盖
+// 并返回 false（同版本只留首份）。坏档案按不存在处理，使用同目录临时文件
+// + rename 原子替换，避免崩溃留下半截正式文件。
 func (s *SnapshotStore) SaveIfAbsent(snap *StructureSnapshot) (bool, error) {
-	path := s.fileFor(snap.ForkID, snap.DiskVersion)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	path, err := s.fileFor(snap.ForkID, snap.DiskVersion)
+	if err != nil {
+		return false, err
+	}
+	release, err := acquireSnapshotLock(path)
+	if err != nil {
+		return false, err
+	}
+	defer release()
+	if existing, err := os.ReadFile(path); err == nil {
+		var current StructureSnapshot
+		if json.Unmarshal(existing, &current) == nil &&
+			current.ForkID == snap.ForkID && current.DiskVersion == snap.DiskVersion {
+			return false, nil
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return false, fmt.Errorf("forks: 读取已有结构档案 %s: %w", path, err)
+	}
 	b, err := json.MarshalIndent(snap, "", "  ")
 	if err != nil {
 		return false, fmt.Errorf("forks: 序列化结构档案: %w", err)
 	}
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	tmp, err := os.CreateTemp(s.Dir, ".lzsync-snapshot-*")
 	if err != nil {
-		if errors.Is(err, fs.ErrExist) {
-			return false, nil // 同版本只留首份
-		}
-		return false, fmt.Errorf("forks: 写入结构档案 %s: %w", path, err)
+		return false, fmt.Errorf("forks: 创建结构档案临时文件: %w", err)
 	}
-	if _, err := f.Write(b); err != nil {
-		f.Close()
-		return false, fmt.Errorf("forks: 写入结构档案 %s: %w", path, err)
+	tmpName := tmp.Name()
+	defer func() { _ = os.Remove(tmpName) }()
+	if err := tmp.Chmod(0o644); err != nil {
+		_ = tmp.Close()
+		return false, fmt.Errorf("forks: 设置结构档案临时文件权限: %w", err)
 	}
-	if err := f.Close(); err != nil {
-		return false, fmt.Errorf("forks: 关闭结构档案 %s: %w", path, err)
+	if _, err := tmp.Write(b); err != nil {
+		_ = tmp.Close()
+		return false, fmt.Errorf("forks: 写入结构档案临时文件: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return false, fmt.Errorf("forks: 关闭结构档案临时文件: %w", err)
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return false, fmt.Errorf("forks: 原子替换结构档案 %s: %w", path, err)
 	}
 	return true, nil
+}
+
+// acquireSnapshotLock 用 O_EXCL 锁文件串行化不同 SnapshotStore 实例和
+// 进程的首份探测与原子替换。异常退出留下的锁在冷却时间后可回收。
+func acquireSnapshotLock(path string) (func(), error) {
+	lockPath := path + ".lock"
+	for attempt := 0; attempt < 100; attempt++ {
+		f, err := os.OpenFile(lockPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if err == nil {
+			if err := f.Close(); err != nil {
+				_ = os.Remove(lockPath)
+				return nil, fmt.Errorf("forks: 关闭结构档案锁: %w", err)
+			}
+			return func() { _ = os.Remove(lockPath) }, nil
+		}
+		if !errors.Is(err, fs.ErrExist) {
+			return nil, fmt.Errorf("forks: 创建结构档案锁: %w", err)
+		}
+		if info, statErr := os.Stat(lockPath); statErr == nil && time.Since(info.ModTime()) > time.Minute {
+			_ = os.Remove(lockPath)
+			continue
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return nil, fmt.Errorf("forks: 等待结构档案锁超时")
 }
 
 // findBySourcePath 按来源库路径反查档案（IdentifyCached 降级链第 ③ 段）。
@@ -130,7 +191,8 @@ func (s *SnapshotStore) findBySourcePath(realmPath string) *StructureSnapshot {
 			continue
 		}
 		var snap StructureSnapshot
-		if json.Unmarshal(b, &snap) != nil || snap.SourcePath != abs {
+		if json.Unmarshal(b, &snap) != nil ||
+			!snapshotForkIDPat.MatchString(snap.ForkID) || snap.SourcePath != abs {
 			continue
 		}
 		if best == nil || snap.TakenAt.After(best.TakenAt) {
