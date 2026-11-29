@@ -160,6 +160,187 @@ func TestRunAOnlyCollectionDeploysToB(t *testing.T) {
 		`SELECT COUNT(*) FROM presence WHERE fork_id='delta' AND kind='collection' AND content_key='夹A'`).Scan(&n); err != nil || n != 1 {
 		t.Fatalf("B presence(夹A) = %d（err %v），期望 1", n, err)
 	}
+	second, err := b.Sync.PrepareRun()
+	if err != nil {
+		t.Fatalf("PrepareRun(补齐后): %v", err)
+	}
+	for _, tp := range second.Targets {
+		if tp.Items != 0 {
+			t.Fatalf("补齐后端 %s 仍有写计划 = %d", tp.ForkID, tp.Items)
+		}
+	}
+}
+
+func TestRunTargetEnabledAfterBaselineAbsentAutoFills(t *testing.T) {
+	aSeed := fixture.Seed{Collections: []hub.Collection{
+		{Name: "后开夹", BeatmapMD5Hashes: []string{"md5-later"}},
+	}}
+	b, _, _, _ := newRunBackend(t, aSeed, fixture.Seed{})
+	setForkRole(t, b, "delta", true, false)
+	if _, err := b.Sync.PrepareRun(); err != nil {
+		t.Fatalf("PrepareRun(Source-only): %v", err)
+	}
+	setForkRole(t, b, "delta", true, true)
+	preview, err := b.Sync.PrepareRun()
+	if err != nil {
+		t.Fatalf("PrepareRun(Target enabled): %v", err)
+	}
+	for _, tp := range preview.Targets {
+		if tp.ForkID == "delta" && tp.Items == 0 {
+			t.Fatalf("后开启 Target 应自动补齐，preview=%+v", preview)
+		}
+	}
+}
+
+func TestRunCanonicalFallbackFillsAfterSourceDisabled(t *testing.T) {
+	aSeed := fixture.Seed{Collections: []hub.Collection{
+		{Name: "中枢兜底夹", BeatmapMD5Hashes: []string{"md5-canonical"}},
+	}}
+	b, h, _, _ := newRunBackend(t, aSeed, fixture.Seed{})
+	setForkRole(t, b, "lazer", true, false)
+	setForkRole(t, b, "delta", false, false)
+	first, err := b.Sync.PrepareRun()
+	if err != nil {
+		t.Fatalf("PrepareRun(建立 canonical): %v", err)
+	}
+	if _, err := b.Sync.CommitRun(first.RunID); err != nil {
+		t.Fatalf("CommitRun(建立 canonical): %v", err)
+	}
+	setForkRole(t, b, "lazer", false, false)
+	setForkRole(t, b, "delta", false, true)
+	preview, err := b.Sync.PrepareRun()
+	if err != nil {
+		t.Fatalf("PrepareRun(canonical fallback): %v", err)
+	}
+	var deltaItems int
+	for _, tp := range preview.Targets {
+		if tp.ForkID == "delta" {
+			deltaItems = tp.Items
+		}
+	}
+	if deltaItems != 1 {
+		t.Fatalf("Source 全部关闭后 canonical fallback 应补齐 1 项，preview=%+v", preview)
+	}
+	if _, err := b.Sync.CommitRun(preview.RunID); err != nil {
+		t.Fatalf("CommitRun(canonical fallback): %v", err)
+	}
+	var n int
+	if err := h.DB().QueryRow(`SELECT COUNT(*) FROM presence WHERE fork_id='delta' AND kind='collection' AND content_key='中枢兜底夹'`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("canonical fallback 后 delta presence = %d（err %v），期望 1", n, err)
+	}
+}
+
+func TestRunBusyTargetSkipsPlanAndFreezesBaseline(t *testing.T) {
+	aSeed := fixture.Seed{}
+	bSeed := fixture.Seed{Collections: []hub.Collection{
+		{Name: "守卫夹", BeatmapMD5Hashes: []string{"md5-guarded"}},
+	}}
+	b, h, _, _ := newRunBackend(t, aSeed, bSeed)
+	// 先让两端都作为来源收集一次，建立 lazer 对该身份的缺席基线。
+	setForkRole(t, b, "lazer", true, false)
+	setForkRole(t, b, "delta", true, false)
+	initial, err := b.Sync.PrepareRun()
+	if err != nil {
+		t.Fatalf("PrepareRun(建立基线): %v", err)
+	}
+	if _, err := b.Sync.CommitRun(initial.RunID); err != nil {
+		t.Fatalf("CommitRun(建立基线): %v", err)
+	}
+	var beforeValue string
+	var beforeAt int64
+	if err := h.DB().QueryRow(`SELECT value, synced_at FROM baseline WHERE fork_id='lazer' AND kind='collection' AND identity='守卫夹' AND member=''`).Scan(&beforeValue, &beforeAt); err != nil {
+		t.Fatalf("读取 lazer 缺席基线: %v", err)
+	}
+	if beforeValue != hub.BaselineAbsent {
+		t.Fatalf("lazer 初始基线 = %q，期望 BaselineAbsent", beforeValue)
+	}
+
+	setForkRole(t, b, "lazer", false, true)
+	setForkRole(t, b, "delta", true, false)
+	rs, ok := b.Sync.(*realSync)
+	if !ok {
+		t.Fatal("真实后端 Sync 类型异常")
+	}
+	rs.deps.Guard = &guard.Guard{Enumerate: func() map[string]bool {
+		return map[string]bool{"osu!": true}
+	}}
+	preview, err := b.Sync.PrepareRun()
+	if err != nil {
+		t.Fatalf("PrepareRun(目标端运行中): %v", err)
+	}
+	var skipped bool
+	for _, sk := range preview.Skipped {
+		if sk.ForkID == "lazer" && strings.Contains(sk.Reason, "游戏运行中") {
+			skipped = true
+		}
+	}
+	if !skipped {
+		t.Fatalf("运行中的 lazer 应被跳过: %+v", preview.Skipped)
+	}
+	var sawTarget bool
+	for _, tp := range preview.Targets {
+		if tp.ForkID == "lazer" && tp.Items != 0 {
+			t.Fatalf("运行中的 lazer 不应出写计划: %+v", tp)
+		}
+		if tp.ForkID == "lazer" {
+			sawTarget = true
+		}
+	}
+	if sawTarget {
+		t.Fatalf("运行中的 lazer 不应出现在目标计划摘要: %+v", preview.Targets)
+	}
+	var afterValue string
+	var afterAt int64
+	if err := h.DB().QueryRow(`SELECT value, synced_at FROM baseline WHERE fork_id='lazer' AND kind='collection' AND identity='守卫夹' AND member=''`).Scan(&afterValue, &afterAt); err != nil {
+		t.Fatalf("读取跳过后的 lazer 基线: %v", err)
+	}
+	if afterValue != beforeValue || afterAt != beforeAt {
+		t.Fatalf("运行中目标推进了基线: before=(%q,%d) after=(%q,%d)", beforeValue, beforeAt, afterValue, afterAt)
+	}
+}
+
+func TestRunTombstoneWithBaselineRemainsRestorePending(t *testing.T) {
+	aSeed := fixture.Seed{Collections: []hub.Collection{
+		{Name: "基线删除夹", BeatmapMD5Hashes: []string{"md5-deleted"}},
+	}}
+	b, h, _, _ := newRunBackend(t, aSeed, fixture.Seed{})
+	setForkRole(t, b, "lazer", true, false)
+	setForkRole(t, b, "delta", false, false)
+	first, err := b.Sync.PrepareRun()
+	if err != nil {
+		t.Fatalf("PrepareRun(基线): %v", err)
+	}
+	if _, err := b.Sync.CommitRun(first.RunID); err != nil {
+		t.Fatalf("CommitRun(基线): %v", err)
+	}
+	// 以真实 hub 表面构造「目标端曾同步后删除」的持久状态：delta 当前快照为空，
+	// baseline 保留持有值，tombstone 标记显式删除。下一轮仍走完整收集/判定流程。
+	now := time.Now().UnixMilli()
+	if _, err := h.DB().Exec(`INSERT INTO baseline(fork_id,kind,identity,member,value,synced_at) VALUES(?,?,?,?,?,?)`,
+		"delta", string(hub.KindCollection), "基线删除夹", "", "held", now); err != nil {
+		t.Fatalf("写 collection sentinel baseline: %v", err)
+	}
+	if _, err := h.DB().Exec(`INSERT INTO baseline(fork_id,kind,identity,member,value,synced_at) VALUES(?,?,?,?,?,?)`,
+		"delta", string(hub.KindCollection), "基线删除夹", "md5-deleted", "1", now); err != nil {
+		t.Fatalf("写 collection member baseline: %v", err)
+	}
+	if _, err := h.DB().Exec(`INSERT INTO tombstone(fork_id,kind,content_key,deleted_at) VALUES(?,?,?,?)`,
+		"delta", string(hub.KindCollection), "基线删除夹", now); err != nil {
+		t.Fatalf("写 collection tombstone: %v", err)
+	}
+	setForkRole(t, b, "delta", false, true)
+	preview, err := b.Sync.PrepareRun()
+	if err != nil {
+		t.Fatalf("PrepareRun(tombstone): %v", err)
+	}
+	for _, tp := range preview.Targets {
+		if tp.ForkID == "delta" && tp.Items != 0 {
+			t.Fatalf("命中 tombstone 的 delta 不应有写计划 = %d", tp.Items)
+		}
+	}
+	if preview.Pending.Restore == 0 {
+		t.Fatalf("有基线 tombstone 的目标应进入 Restore pending: %+v", preview.Pending)
+	}
 }
 
 // TestRunSameHashSetConflictStaysPending 同一谱面身份（OnlineID 相同）

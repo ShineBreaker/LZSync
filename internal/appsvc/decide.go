@@ -53,6 +53,7 @@ type unitKey struct {
 type unitVal struct {
 	fp      string
 	payload string
+	source  string
 }
 
 // unitRow 一个判定单位的全部输入：各端当前值 + 各端基线值（仅有行的端）。
@@ -63,14 +64,17 @@ type unitRow struct {
 
 // unitDecision 判定结果。
 type unitDecision struct {
-	decided   bool            // 唯一候选 → 有决定值
-	fp        string          // 决定值指纹
-	winner    string          // 决定值来源端（fp 的首个候选来源）
-	conflict  bool            // 候选多值 → 全局冲突（任何端不动）
-	writable  map[string]bool // 目标端可写 v*（未改动/缺席/已收敛）
-	protected map[string]bool // 目标端自行改动且 ≠v* → 保护跳过
-	divergent map[string]bool // 无基线不同取值（新端异值）→ 冲突
-	forced    bool            // 用户拍板构造（勾选处置以某端为准）：弱键/tombstone 门降级为 NeedsConfirm/Restore 项而非搁置
+	decided    bool            // 唯一候选 → 有决定值
+	fp         string          // 决定值指纹
+	winner     string          // 决定值来源端（fp 的首个候选来源）
+	conflict   bool            // 候选多值 → 全局冲突（任何端不动）
+	writable   map[string]bool // 目标端可写 v*（未改动/缺席/已收敛）
+	protected  map[string]bool // 目标端自行改动且 ≠v* → 保护跳过
+	divergent  map[string]bool // 无基线不同取值（新端异值）→ 冲突
+	forced     bool            // 用户拍板构造（勾选处置以某端为准）：弱键/tombstone 门降级为 NeedsConfirm/Restore 项而非搁置
+	provenance string          // change = 来源端变化，gap = 目标端缺席补齐
+	payload    string          // canonical fallback 的决定值载荷
+	source     string          // canonical fallback 的来源端
 }
 
 // decideOutcome 引擎产物。
@@ -104,13 +108,15 @@ type decideInput struct {
 // 决定值必须落库可查：谱面集 create 按内容键、收藏 create 以 canonical
 // 行为底（成员集替换为决定集）、成绩载荷供名录交集预检。
 type canonicalIndex struct {
-	collections map[string]string // name → canonical payload JSON
-	sets        map[string]bool   // 内容键 → canonical 行存在
-	skins       map[string]string // 内容键 → canonical payload JSON（G11：交集预检要 Protected/指纹段）
-	scores      map[string]string // 组合内容键 → canonical payload JSON
-	kbs         map[string]bool   // 四段内容键 → canonical 行存在
-	settings    map[string]bool
-	presets     map[string]bool
+	collections     map[string]string // name → canonical payload JSON
+	sets            map[string]bool   // 内容键 → canonical 行存在
+	skins           map[string]string // 内容键 → canonical payload JSON（G11：交集预检要 Protected/指纹段）
+	scores          map[string]string // 组合内容键 → canonical payload JSON
+	kbs             map[string]bool   // 四段内容键 → canonical 行存在
+	settings        map[string]bool
+	presets         map[string]bool
+	units           map[unitKey][]unitVal // canonical 判定单位候选
+	beatmapVersions map[string][]string   // identity → hub 已知全部版本哈希
 }
 
 // absentEq 各类「缺席等价值」判定：实体类 = BaselineAbsent；收藏成员
@@ -125,6 +131,19 @@ func absentEq(kind string, v string) bool {
 // decideUnit 单单位三方判定（§0.3）。sources/targets 按 ForkID 排序传入
 // （胜者端取候选中序最前者——同值多端时确定性）。
 func decideUnit(key unitKey, row *unitRow, sources, targets []string) *unitDecision {
+	return decideUnitWithFallback(key, row, sources, targets, nil)
+}
+
+// decideUnitWithFallback 在没有来源端发生变化时，为缺席目标端启用 gap
+// 补齐候选。fallback 是 hub canonical 对该判定单位的候选集合，来源端当前
+// 值优先于它。gap 候选只允许写入缺席目标，已有不同取值视为已接受或受保护
+// 差异，避免补齐过程覆盖用户现有数据。
+func decideUnitWithFallback(key unitKey, row *unitRow, sources, targets []string, fallback []unitVal) *unitDecision {
+	return decideUnitWithTombs(key, row, sources, targets, fallback, nil, nil)
+}
+
+func decideUnitWithTombs(key unitKey, row *unitRow, sources, targets []string, fallback []unitVal,
+	tombs map[string]map[hub.EntityKind]map[string]int64, beatmapVersions map[string][]string) *unitDecision {
 	d := &unitDecision{
 		writable:  map[string]bool{},
 		protected: map[string]bool{},
@@ -142,7 +161,8 @@ func decideUnit(key unitKey, row *unitRow, sources, targets []string) *unitDecis
 	eq := func(a, b string) bool {
 		return a == b || (absentEq(key.kind, a) && absentEq(key.kind, b))
 	}
-	// 候选集：fp → 首个持有来源端。
+	// 候选集：fp → 首个持有来源端。来源端当前值即使没有变化，也只在
+	// 存在目标缺席时作为 gap 候选，不能改变已有目标的接受差异。
 	cands := map[string]string{}
 	if len(row.base) > 0 {
 		for _, f := range sources { // 变更来源 Δ
@@ -164,12 +184,71 @@ func decideUnit(key unitKey, row *unitRow, sources, targets []string) *unitDecis
 			}
 		}
 	}
+	changedCandidates := false
+	if len(row.base) > 0 {
+		for _, f := range sources {
+			b, hasB := row.base[f]
+			v := cur(f)
+			if hasB && !eq(v, b) && !absentEq(key.kind, v) {
+				changedCandidates = true
+			}
+		}
+	}
+	if len(cands) == 0 {
+		gap := false
+		for _, t := range targets {
+			base, hasBase := row.base[t]
+			if absentEq(key.kind, cur(t)) && (!hasBase || absentEq(key.kind, base) || tombstoneForUnit(tombs, t, key, row, beatmapVersions)) {
+				gap = true
+				break
+			}
+		}
+		if gap {
+			for _, f := range sources {
+				v := cur(f)
+				if absentEq(key.kind, v) {
+					continue
+				}
+				if _, ok := cands[v]; !ok {
+					cands[v] = f
+				}
+			}
+			if len(cands) == 0 {
+				for _, v := range fallback {
+					if absentEq(key.kind, v.fp) {
+						continue
+					}
+					if _, ok := cands[v.fp]; !ok {
+						cands[v.fp] = ""
+					}
+				}
+			}
+			if len(cands) == 1 {
+				d.provenance = "gap"
+			}
+		}
+	}
 	switch len(cands) {
 	case 0:
 		return d // 无候选 → 保留差异（各端不动）
 	case 1:
+		if d.provenance == "" {
+			d.provenance = "change"
+			if !changedCandidates {
+				d.provenance = "gap"
+			}
+		}
 		for fp, w := range cands {
 			d.decided, d.fp, d.winner = true, fp, w
+		}
+		if d.provenance == "gap" {
+			for _, v := range fallback {
+				if v.fp == d.fp {
+					d.payload = v.payload
+					d.source = v.source
+					break
+				}
+			}
 		}
 	default:
 		d.conflict = true
@@ -185,6 +264,28 @@ func decideUnit(key unitKey, row *unitRow, sources, targets []string) *unitDecis
 		seen[t] = true
 		b, hasB := row.base[t]
 		v := cur(t)
+		if d.provenance == "gap" {
+			switch {
+			case v == d.fp:
+				// 已持有决定值，已收敛。
+			case absentEq(key.kind, v) && (!hasB || absentEq(key.kind, b)):
+				d.writable[t] = true
+			case absentEq(key.kind, v) && hasB:
+				if tombstoneForUnit(tombs, t, key, row, beatmapVersions) {
+					d.writable[t] = true
+				} else {
+					d.protected[t] = true
+				}
+			case hasB && eq(v, b) && !absentEq(key.kind, b):
+				// 基线与当前都为非缺席值，属于用户已接受的差异。
+				d.protected[t] = true
+			case !hasB:
+				d.divergent[t] = true
+			default:
+				d.protected[t] = true
+			}
+			continue
+		}
 		switch {
 		case hasB && eq(v, b): // 未改动（缺席等价归一后同值）
 			if v != d.fp {
@@ -193,6 +294,9 @@ func decideUnit(key unitKey, row *unitRow, sources, targets []string) *unitDecis
 		case hasB: // 自行改动（含删除：v 为缺席值仍与基线不同）
 			if v == d.fp {
 				// 已收敛到决定值——无写无冲突
+			} else if absentEq(key.kind, v) && tombstoneForUnit(tombs, t, key, row, beatmapVersions) {
+				// tombstone 命中仍交给装配层计入恢复组，不能被保护分支静默吞掉。
+				d.writable[t] = true
 			} else {
 				d.protected[t] = true
 			}
@@ -379,6 +483,17 @@ func buildUnits(in *decideInput) (map[unitKey]*unitRow, map[string][]unitKey) {
 			}
 		}
 	}
+	// canonical 是 hub 的单一真相源。即使本轮所有 Source 都缺席，只要
+	// canonical 有该身份，也要把单位纳入判定，供目标端 gap 补齐。
+	for uk := range in.canon.units {
+		if uk.kind == hub.BaselineKindGameIni {
+			continue
+		}
+		if !in.kinds[hub.EntityKind(uk.kind)] {
+			continue
+		}
+		rowOf(uk)
+	}
 	return units, ckIx
 }
 
@@ -387,6 +502,14 @@ func decideAll(units map[unitKey]*unitRow, sources, targets []string) map[unitKe
 	out := map[unitKey]*unitDecision{}
 	for uk, row := range units {
 		out[uk] = decideUnit(uk, row, sources, targets)
+	}
+	return out
+}
+
+func decideAllWithFallback(in *decideInput, units map[unitKey]*unitRow) map[unitKey]*unitDecision {
+	out := map[unitKey]*unitDecision{}
+	for uk, row := range units {
+		out[uk] = decideUnitWithTombs(uk, row, in.sources, in.targets, in.canon.units[uk], in.tombs, in.canon.beatmapVersions)
 	}
 	return out
 }
@@ -416,6 +539,48 @@ func sortedKeys[V any](m map[string]V) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+func decisionPayload(row *unitRow, dec *unitDecision) string {
+	if dec.winner != "" {
+		return row.cur[dec.winner].payload
+	}
+	return dec.payload
+}
+
+func decisionSource(dec *unitDecision) string {
+	if dec.winner != "" {
+		return dec.winner
+	}
+	return dec.source
+}
+
+func tombstoneForUnit(tombs map[string]map[hub.EntityKind]map[string]int64, fork string, key unitKey,
+	row *unitRow, beatmapVersions map[string][]string) bool {
+	if tombs == nil {
+		return false
+	}
+	m := tombs[fork][hub.EntityKind(key.kind)]
+	if len(m) == 0 {
+		return false
+	}
+	if key.kind == string(hub.KindBeatmapSet) {
+		return identityTombstoned(tombs[fork], hub.KindBeatmapSet, row, key.identity, beatmapVersions)
+	}
+	if key.kind == string(hub.KindKeyBinding) {
+		for contentKey := range m {
+			rulesetName, variant, actionInt, _, err := hub.DecodeKeyBindingContentKey(contentKey)
+			if err == nil && hub.KeyBindingIdentityKey(rulesetName, variant, actionInt) == key.identity {
+				return true
+			}
+		}
+		return false
+	}
+	if key.kind == string(hub.KindCollection) && key.member != "" {
+		return false
+	}
+	_, ok := m[key.identity]
+	return ok
 }
 
 // ---- 装配：判定 → 逐端计划项 / ini 决定值 / 待处理计数 ----
@@ -560,7 +725,7 @@ func assemblePlans(in *decideInput, units map[unitKey]*unitRow,
 					// 补缺：身份级 tombstone（任一版本被删过）→ 恢复组；
 					// 拍板项（forced）显式恢复——Restore 置位交投放清标记。
 					if tombstoneHit(in.tombs[t], hub.KindBeatmapSet, want) ||
-						identityTombstoned(in.tombs[t], hub.KindBeatmapSet, row) {
+						identityTombstoned(in.tombs[t], hub.KindBeatmapSet, row, uk.identity, in.canon.beatmapVersions) {
 						if !dec.forced {
 							out.pending.Restore++
 							continue
@@ -573,7 +738,7 @@ func assemblePlans(in *decideInput, units map[unitKey]*unitRow,
 						}
 						addItem(t, deploy.PlanItem{
 							Kind: hub.KindBeatmapSet, ContentKey: want,
-							Action: deploy.ActionCreate, SourceFork: dec.winner,
+							Action: deploy.ActionCreate, SourceFork: decisionSource(dec),
 							Restore: true,
 							Summary: in.sum.summary(hub.KindBeatmapSet, want),
 						})
@@ -587,7 +752,7 @@ func assemblePlans(in *decideInput, units map[unitKey]*unitRow,
 					}
 					addItem(t, deploy.PlanItem{
 						Kind: hub.KindBeatmapSet, ContentKey: want,
-						Action: deploy.ActionCreate, SourceFork: dec.winner,
+						Action: deploy.ActionCreate, SourceFork: decisionSource(dec),
 						Summary: in.sum.summary(hub.KindBeatmapSet, want),
 					})
 					continue
@@ -607,15 +772,16 @@ func assemblePlans(in *decideInput, units map[unitKey]*unitRow,
 				addItem(t, deploy.PlanItem{
 					Kind: hub.KindBeatmapSet, ContentKey: want,
 					OldContentKey: cur[0], Action: deploy.ActionVersionReplace,
-					SourceFork:   dec.winner,
+					SourceFork:   decisionSource(dec),
 					NeedsConfirm: !in.evidence[uk.identity],
 					Summary:      in.sum.summary(hub.KindBeatmapSet, want),
 				})
 			}
 		case string(hub.KindRulesetSetting):
 			// 规则集可解析性全局交集（任一目标端不收 → 所有端不写）。
+			payload := decisionPayload(row, dec)
 			var rs hub.RulesetSetting
-			if err := json.Unmarshal([]byte(row.cur[dec.winner].payload), &rs); err != nil {
+			if err := json.Unmarshal([]byte(payload), &rs); err != nil {
 				out.pending.Unsupported++
 				continue
 			}
@@ -636,8 +802,8 @@ func assemblePlans(in *decideInput, units map[unitKey]*unitRow,
 				if _, held := row.cur[t]; held {
 					addItem(t, deploy.PlanItem{
 						Kind: hub.KindRulesetSetting, ContentKey: uk.identity,
-						Action: deploy.ActionUpdate, PayloadJSON: row.cur[dec.winner].payload,
-						SourceFork: dec.winner,
+						Action: deploy.ActionUpdate, PayloadJSON: payload,
+						SourceFork: decisionSource(dec),
 						Summary:    in.sum.summary(hub.KindRulesetSetting, uk.identity),
 					})
 				} else {
@@ -647,16 +813,17 @@ func assemblePlans(in *decideInput, units map[unitKey]*unitRow,
 					}
 					addItem(t, deploy.PlanItem{
 						Kind: hub.KindRulesetSetting, ContentKey: uk.identity,
-						Action: deploy.ActionCreate, PayloadJSON: row.cur[dec.winner].payload,
-						SourceFork: dec.winner,
+						Action: deploy.ActionCreate, PayloadJSON: payload,
+						SourceFork: decisionSource(dec),
 						Restore:    tombstoneHit(in.tombs[t], hub.KindRulesetSetting, uk.identity),
 						Summary:    in.sum.summary(hub.KindRulesetSetting, uk.identity),
 					})
 				}
 			}
 		case string(hub.KindModPreset):
+			payload := decisionPayload(row, dec)
 			var mp hub.ModPreset
-			if err := json.Unmarshal([]byte(row.cur[dec.winner].payload), &mp); err != nil {
+			if err := json.Unmarshal([]byte(payload), &mp); err != nil {
 				out.pending.Unsupported++
 				continue
 			}
@@ -680,8 +847,8 @@ func assemblePlans(in *decideInput, units map[unitKey]*unitRow,
 				if _, held := row.cur[t]; held {
 					addItem(t, deploy.PlanItem{
 						Kind: hub.KindModPreset, ContentKey: uk.identity,
-						Action: deploy.ActionUpdate, PayloadJSON: row.cur[dec.winner].payload,
-						SourceFork: dec.winner,
+						Action: deploy.ActionUpdate, PayloadJSON: payload,
+						SourceFork: decisionSource(dec),
 						Summary:    in.sum.summary(hub.KindModPreset, uk.identity),
 					})
 				} else {
@@ -691,21 +858,26 @@ func assemblePlans(in *decideInput, units map[unitKey]*unitRow,
 					}
 					addItem(t, deploy.PlanItem{
 						Kind: hub.KindModPreset, ContentKey: uk.identity,
-						Action: deploy.ActionCreate, PayloadJSON: row.cur[dec.winner].payload,
-						SourceFork: dec.winner,
+						Action: deploy.ActionCreate, PayloadJSON: payload,
+						SourceFork: decisionSource(dec),
 						Restore:    tombstoneHit(in.tombs[t], hub.KindModPreset, uk.identity),
 						Summary:    in.sum.summary(hub.KindModPreset, uk.identity),
 					})
 				}
 			}
 		case string(hub.KindKeyBinding):
-			wantCombos := decodeSetFP(dec.fp)
-			var tmpl hub.KeyBinding
-			if err := json.Unmarshal([]byte(row.cur[dec.winner].payload), &tmpl); err != nil {
+			payload := decisionPayload(row, dec)
+			if decisionSource(dec) == "" {
 				out.pending.Unsupported++
 				continue
 			}
-			if r := deploy.KeyBindingIntersectionReject(dec.winner, in.targets, tmpl); r != "" {
+			wantCombos := decodeSetFP(dec.fp)
+			var tmpl hub.KeyBinding
+			if err := json.Unmarshal([]byte(payload), &tmpl); err != nil {
+				out.pending.Unsupported++
+				continue
+			}
+			if r := deploy.KeyBindingIntersectionReject(decisionSource(dec), in.targets, tmpl); r != "" {
 				out.pending.Unsupported++
 				continue
 			}
@@ -730,13 +902,19 @@ func assemblePlans(in *decideInput, units map[unitKey]*unitRow,
 					kb := tmpl
 					kb.ID = deploy.NewGuidHex()
 					kb.KeyCombination = c
+					ck := hub.KeyBindingContentKey(kb.RulesetName, kb.Variant, kb.ActionInt, c)
+					dead := tombstoneHit(in.tombs[t], hub.KindKeyBinding, ck)
+					if dead && !dec.forced {
+						out.pending.Restore++
+						continue
+					}
 					payload, _ := json.Marshal(kb)
 					addItem(t, deploy.PlanItem{
-						Kind: hub.KindKeyBinding,
-						ContentKey: hub.KeyBindingContentKey(
-							kb.RulesetName, kb.Variant, kb.ActionInt, c),
-						Action: deploy.ActionCreate, PayloadJSON: string(payload),
-						SourceFork: dec.winner,
+						Kind:       hub.KindKeyBinding,
+						ContentKey: ck,
+						Action:     deploy.ActionCreate, PayloadJSON: string(payload),
+						SourceFork: decisionSource(dec),
+						Restore:    dead,
 						Summary:    in.sum.summary(hub.KindKeyBinding, uk.identity),
 					})
 				}
@@ -759,7 +937,7 @@ func assemblePlans(in *decideInput, units map[unitKey]*unitRow,
 					addItem(t, deploy.PlanItem{
 						Kind: hub.KindKeyBinding, ContentKey: ck,
 						Action:     deploy.ActionDelete,
-						SourceFork: dec.winner,
+						SourceFork: decisionSource(dec),
 						Summary:    in.sum.summary(hub.KindKeyBinding, uk.identity) + "（移除多余键位）",
 					})
 				}
@@ -814,7 +992,7 @@ func assemblePlans(in *decideInput, units map[unitKey]*unitRow,
 						addItem(t, deploy.PlanItem{
 							Kind: hub.EntityKind(uk.kind), ContentKey: uk.identity,
 							Action: deploy.ActionUpdate, PayloadJSON: payload,
-							SourceFork: dec.winner,
+							SourceFork: decisionSource(dec),
 							Summary:    in.sum.summary(hub.EntityKind(uk.kind), uk.identity),
 						})
 					}
@@ -831,14 +1009,14 @@ func assemblePlans(in *decideInput, units map[unitKey]*unitRow,
 				if uk.kind == string(hub.KindSkin) {
 					addItem(t, deploy.PlanItem{
 						Kind: hub.KindSkin, ContentKey: uk.identity,
-						Action: deploy.ActionCreate, SourceFork: dec.winner,
+						Action: deploy.ActionCreate, SourceFork: decisionSource(dec),
 						Restore: dead,
 						Summary: in.sum.summary(hub.KindSkin, uk.identity),
 					})
 				} else {
 					addItem(t, deploy.PlanItem{
 						Kind: hub.KindScore, ContentKey: uk.identity,
-						Action: deploy.ActionCreate, SourceFork: dec.winner,
+						Action: deploy.ActionCreate, SourceFork: decisionSource(dec),
 						Restore: dead,
 						Summary: in.sum.summary(hub.KindScore, uk.identity),
 					})
@@ -854,7 +1032,7 @@ func assemblePlans(in *decideInput, units map[unitKey]*unitRow,
 					m = map[string]deploy.IniValue{}
 					out.ini[t] = m
 				}
-				m[uk.identity] = deploy.IniValue{Value: dec.fp, SourceFork: dec.winner}
+				m[uk.identity] = deploy.IniValue{Value: dec.fp, SourceFork: decisionSource(dec)}
 			}
 		}
 	}
@@ -912,7 +1090,7 @@ func tombstoneHit(tombs map[hub.EntityKind]map[string]int64, kind hub.EntityKind
 
 // identityTombstoned 谱面身份任一已知版本的 tombstone 命中（目标端删过
 // 该谱面的任意版本 → 写新版本同样是「复活已删内容」，归恢复组）。
-func identityTombstoned(tombs map[hub.EntityKind]map[string]int64, kind hub.EntityKind, row *unitRow) bool {
+func identityTombstoned(tombs map[hub.EntityKind]map[string]int64, kind hub.EntityKind, row *unitRow, identity string, versions map[string][]string) bool {
 	if tombs == nil {
 		return false
 	}
@@ -925,6 +1103,11 @@ func identityTombstoned(tombs map[hub.EntityKind]map[string]int64, kind hub.Enti
 			if _, dead := m[h]; dead {
 				return true
 			}
+		}
+	}
+	for _, h := range versions[identity] {
+		if _, dead := m[h]; dead {
+			return true
 		}
 	}
 	return false
@@ -986,13 +1169,15 @@ func loadDecideInput(ctx context.Context, deps *Deps, sources, targets []string,
 		evidence:  map[string]bool{},
 		hashIdent: map[string]string{},
 		canon: &canonicalIndex{
-			collections: map[string]string{},
-			sets:        map[string]bool{},
-			skins:       map[string]string{},
-			scores:      map[string]string{},
-			kbs:         map[string]bool{},
-			settings:    map[string]bool{},
-			presets:     map[string]bool{},
+			collections:     map[string]string{},
+			sets:            map[string]bool{},
+			skins:           map[string]string{},
+			scores:          map[string]string{},
+			kbs:             map[string]bool{},
+			settings:        map[string]bool{},
+			presets:         map[string]bool{},
+			units:           map[unitKey][]unitVal{},
+			beatmapVersions: map[string][]string{},
 		},
 		sum: newSummarizer(deps.Hub),
 	}
@@ -1088,6 +1273,7 @@ ORDER BY CASE WHEN identity_key LIKE 'online:%' THEN 0 ELSE 1 END, identity_key`
 		if _, ok := in.hashIdent[h]; !ok {
 			in.hashIdent[h] = ik
 		}
+		in.canon.beatmapVersions[ik] = append(in.canon.beatmapVersions[ik], h)
 	}
 	if err := idAnchor.Err(); err != nil {
 		idAnchor.Close()
@@ -1135,27 +1321,206 @@ ORDER BY CASE WHEN identity_key LIKE 'online:%' THEN 0 ELSE 1 END, identity_key`
 	}
 	if err := load(`SELECT content_key, payload FROM collection`, func(k, p string) {
 		in.canon.collections[k] = p
+		var c hub.Collection
+		if json.Unmarshal([]byte(p), &c) == nil {
+			uk := unitKey{string(hub.KindCollection), c.Name, ""}
+			in.canon.units[uk] = append(in.canon.units[uk], unitVal{fp: "held", payload: p})
+			for _, member := range c.BeatmapMD5Hashes {
+				memberKey := unitKey{string(hub.KindCollection), c.Name, member}
+				in.canon.units[memberKey] = append(in.canon.units[memberKey], unitVal{fp: "1", payload: p})
+			}
+		}
 	}); err != nil {
 		return nil, fmt.Errorf("读 canonical 收藏: %w", err)
 	}
-	if err := load(`SELECT content_hash, payload FROM beatmap_set`, func(k, p string) {
+	if err := load(`SELECT content_hash, payload FROM beatmap_set WHERE superseded_by IS NULL`, func(k, p string) {
 		in.canon.sets[k] = true
+		var bs hub.BeatmapSet
+		if json.Unmarshal([]byte(p), &bs) == nil {
+			ik := in.hashIdent[k]
+			if ik == "" {
+				ik, _ = hub.BeatmapSetIdentityKey(&bs)
+			}
+			if ik != "" {
+				uk := unitKey{string(hub.KindBeatmapSet), ik, ""}
+				in.canon.units[uk] = append(in.canon.units[uk], unitVal{fp: encodeSetFP([]string{k}), payload: p})
+				in.canon.beatmapVersions[ik] = append(in.canon.beatmapVersions[ik], k)
+			}
+		}
 	}); err != nil {
 		return nil, fmt.Errorf("读 canonical 谱面集: %w", err)
 	}
+	if err := load(`SELECT content_hash, payload FROM beatmap_set`, func(k, _ string) {
+		in.canon.sets[k] = true
+	}); err != nil {
+		return nil, fmt.Errorf("读谱面集版本索引: %w", err)
+	}
 	if err := load(`SELECT content_hash, payload FROM skin`, func(k, p string) {
 		in.canon.skins[k] = p
+		uk := unitKey{string(hub.KindSkin), k, ""}
+		in.canon.units[uk] = append(in.canon.units[uk], unitVal{fp: "held", payload: p})
 	}); err != nil {
 		return nil, fmt.Errorf("读 canonical 皮肤: %w", err)
 	}
 	if err := load(`SELECT beatmap_hash || '|' || content_hash, payload FROM score`, func(k, p string) {
 		in.canon.scores[k] = p
+		uk := unitKey{string(hub.KindScore), k, ""}
+		in.canon.units[uk] = append(in.canon.units[uk], unitVal{fp: "held", payload: p})
 	}); err != nil {
 		return nil, fmt.Errorf("读 canonical 成绩: %w", err)
 	}
-	// 设置类三表：决定值载荷来自胜者端 presence（不走 canonical），此处
-	// 仅需存在性以外的字段无需求——kbs/settings/presets 索引留空即可，
-	// 装配面不消费它们。
+	for _, q := range []struct {
+		query string
+		kind  hub.EntityKind
+	}{
+		{`SELECT content_hash, origin_fork FROM beatmap_set`, hub.KindBeatmapSet},
+		{`SELECT beatmap_hash || '|' || content_hash, origin_fork FROM score`, hub.KindScore},
+	} {
+		rs, qerr := deps.Hub.DB().QueryContext(ctx, q.query)
+		if qerr != nil {
+			return nil, fmt.Errorf("读 canonical 来源: %w", qerr)
+		}
+		for rs.Next() {
+			var contentKey, source string
+			if err := rs.Scan(&contentKey, &source); err != nil {
+				rs.Close()
+				return nil, fmt.Errorf("扫 canonical 来源: %w", err)
+			}
+			for uk, vals := range in.canon.units {
+				if uk.kind != string(q.kind) {
+					continue
+				}
+				if q.kind == hub.KindBeatmapSet {
+					matched := false
+					for _, v := range vals {
+						if len(decodeSetFP(v.fp)) == 1 && decodeSetFP(v.fp)[0] == contentKey {
+							matched = true
+							break
+						}
+					}
+					if !matched {
+						continue
+					}
+				} else if uk.identity != contentKey {
+					continue
+				}
+				for i := range vals {
+					vals[i].source = source
+				}
+				in.canon.units[uk] = vals
+			}
+		}
+		if err := rs.Err(); err != nil {
+			rs.Close()
+			return nil, fmt.Errorf("遍历 canonical 来源: %w", err)
+		}
+		rs.Close()
+	}
+	rows, err = deps.Hub.DB().QueryContext(ctx,
+		`SELECT ruleset_name, variant, action_int, key_combination, payload, origin_fork FROM key_binding`)
+	if err != nil {
+		return nil, fmt.Errorf("读 canonical 键位: %w", err)
+	}
+	for rows.Next() {
+		var ruleset, combo, payload, source string
+		var variant, action int
+		if err := rows.Scan(&ruleset, &variant, &action, &combo, &payload, &source); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("扫 canonical 键位: %w", err)
+		}
+		var rn *string
+		if ruleset != "" {
+			rn = &ruleset
+		}
+		var v *int
+		if variant >= 0 {
+			v = &variant
+		}
+		ik := hub.KeyBindingIdentityKey(rn, v, action)
+		uk := unitKey{string(hub.KindKeyBinding), ik, ""}
+		cur := unitVal{payload: payload, source: source}
+		var kb hub.KeyBinding
+		if json.Unmarshal([]byte(payload), &kb) == nil {
+			cur.fp = encodeSetFP([]string{kb.KeyCombination})
+		} else {
+			cur.fp = encodeSetFP([]string{combo})
+		}
+		combos := []string{}
+		if len(in.canon.units[uk]) > 0 {
+			combos = decodeSetFP(in.canon.units[uk][0].fp)
+		}
+		combos = append(combos, decodeSetFP(cur.fp)...)
+		sort.Strings(combos)
+		payload0 := cur.payload
+		source0 := cur.source
+		if len(in.canon.units[uk]) > 0 && in.canon.units[uk][0].payload != "" {
+			payload0 = in.canon.units[uk][0].payload
+			source0 = in.canon.units[uk][0].source
+			if source0 != "" && source != "" && source0 != source {
+				source0 = ""
+			}
+		}
+		in.canon.units[uk] = []unitVal{{fp: encodeSetFP(combos), payload: payload0, source: source0}}
+		in.canon.kbs[hub.KeyBindingContentKey(rn, v, action, combo)] = true
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, fmt.Errorf("遍历 canonical 键位: %w", err)
+	}
+	rows.Close()
+	// 设置类 canonical 载荷用于来源端全缺席时的 gap 补齐。
+	rows, err = deps.Hub.DB().QueryContext(ctx, `SELECT ruleset_name, variant, key, payload FROM ruleset_setting`)
+	if err != nil {
+		return nil, fmt.Errorf("读 canonical 规则集设置: %w", err)
+	}
+	for rows.Next() {
+		var name, key, payload string
+		var variant int
+		if err := rows.Scan(&name, &variant, &key, &payload); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("扫 canonical 规则集设置: %w", err)
+		}
+		ck := hub.RulesetSettingContentKey(name, variant, key)
+		uk := unitKey{string(hub.KindRulesetSetting), ck, ""}
+		in.canon.settings[ck] = true
+		in.canon.units[uk] = append(in.canon.units[uk], unitVal{fp: func() string {
+			var rs hub.RulesetSetting
+			if json.Unmarshal([]byte(payload), &rs) == nil {
+				return rs.Value
+			}
+			return ""
+		}(), payload: payload})
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, fmt.Errorf("遍历 canonical 规则集设置: %w", err)
+	}
+	rows.Close()
+	rows, err = deps.Hub.DB().QueryContext(ctx, `SELECT ruleset_short_name, name, payload FROM mod_preset`)
+	if err != nil {
+		return nil, fmt.Errorf("读 canonical 模组预设: %w", err)
+	}
+	for rows.Next() {
+		var name, ruleset, payload string
+		if err := rows.Scan(&ruleset, &name, &payload); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("扫 canonical 模组预设: %w", err)
+		}
+		ck := hub.ModPresetContentKey(ruleset, name)
+		uk := unitKey{string(hub.KindModPreset), ck, ""}
+		in.canon.presets[ck] = true
+		var mp hub.ModPreset
+		fp := ""
+		if json.Unmarshal([]byte(payload), &mp) == nil {
+			fp = mp.Description + "\x00" + mp.ModsJson
+		}
+		in.canon.units[uk] = append(in.canon.units[uk], unitVal{fp: fp, payload: payload})
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, fmt.Errorf("遍历 canonical 模组预设: %w", err)
+	}
+	rows.Close()
 	return in, nil
 }
 
@@ -1169,7 +1534,7 @@ func runDecisions(ctx context.Context, deps *Deps, sources, targets []string,
 		return nil, err
 	}
 	units, _ := buildUnits(in)
-	decs := decideAll(units, in.sources, in.targets)
+	decs := decideAllWithFallback(in, units)
 	out := assemblePlans(in, units, decs)
 	out.in = in
 	return out, nil

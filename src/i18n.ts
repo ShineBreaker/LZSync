@@ -50,8 +50,16 @@ const zh: Record<string, string> = {
   "result.backup": "备份 {0}",
   "pend.unsupported": "不支持 {0}",
 
+  "run.added": "新增 {0}",
+  "run.updated": "更新 {0}",
+  "run.skipped": "跳过 {0}",
+  "run.pending": "待处理 {0}",
+  "run.unsupported": "不支持 {0}",
+  "run.runningSkipped": "运行中跳过 {0}",
+
   "cov.has": "✓",
   "cov.incoming": "将写入",
+  "cov.fillable": "可补齐",
   "cov.conflict": "冲突",
   "cov.confirm": "待确认",
   "cov.deleted": "已删除",
@@ -143,8 +151,16 @@ const en: Record<string, string> = {
   "result.backup": "Backup {0}",
   "pend.unsupported": "{0} unsupported",
 
+  "run.added": "{0} added",
+  "run.updated": "{0} updated",
+  "run.skipped": "{0} skipped",
+  "run.pending": "{0} pending",
+  "run.unsupported": "{0} unsupported",
+  "run.runningSkipped": "{0} skipped while running",
+
   "cov.has": "✓",
   "cov.incoming": "Will write",
+  "cov.fillable": "Can fill",
   "cov.conflict": "Conflict",
   "cov.confirm": "Needs confirm",
   "cov.deleted": "Deleted",

@@ -181,12 +181,12 @@ export function splitSummary(summary: string): { title: string; sub: string } {
 
 // ---------- 覆盖态词表（§4.2 悬浮层词表） ----------
 
-export function coverageWord(state: string, reason: string): string {
+export function coverageWord(state: string, reason: string, hasPreparedRun = false): string {
   switch (state) {
     case "has":
       return t("cov.has");
     case "incoming":
-      return t("cov.incoming");
+      return t(hasPreparedRun ? "cov.incoming" : "cov.fillable");
     case "conflict":
       return t("cov.conflict");
     case "confirm":

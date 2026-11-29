@@ -5,7 +5,7 @@
 import { t, trBackend } from "../i18n";
 import { CompareService } from "../mygo";
 import type { EntityKind, LibraryItem } from "../mygo";
-import { onData, staged } from "../state";
+import { onData, onRun, runView, staged } from "../state";
 import {
   clear,
   closePopover,
@@ -247,8 +247,10 @@ export function renderLibrary(root: HTMLElement, kind: EntityKind): () => void {
 
   function covPopover(it: LibraryItem): HTMLElement {
     const box = el("div");
+    const run = runView();
+    const hasPreparedRun = run.preview !== null && (run.phase === "ready" || run.phase === "committing");
     for (const f of it.Forks) {
-      const word = coverageWord(f.State, f.Reason);
+      const word = coverageWord(f.State, f.Reason, hasPreparedRun);
       const wordCls = f.State === "has" ? "ok" : f.State === "confirm" ? "warn" : f.State === "conflict" ? "err" : "";
       box.append(
         el("div", { class: "p-row" }, [
@@ -280,6 +282,10 @@ export function renderLibrary(root: HTMLElement, kind: EntityKind): () => void {
 
   listBox.classList.toggle("any-checked", staged.size > 0);
   unsubs.push(onData(() => void load()));
+  unsubs.push(onRun(() => {
+    // 运行状态改变时，悬浮词从「可补齐」切换为正式预览口径。
+    repaint();
+  }));
   unsubs.push(staged.onChange(() => {
     listBox.classList.toggle("any-checked", staged.size > 0);
   }));

@@ -76,6 +76,7 @@ export function renderHome(root: HTMLElement): () => void {
   let counts: Record<string, number> = {};
   let settingsDir = "";
   let baselineFork = "";
+  let runSummary: HTMLElement = el("div", { class: "run-summary hidden" });
 
   // ---------- 数据装载 ----------
 
@@ -399,6 +400,9 @@ export function renderHome(root: HTMLElement): () => void {
     }
     hub.append(secs);
 
+    runSummary = el("div", { class: "run-summary hidden" });
+    hub.append(runSummary);
+
     const btns = el("div", { class: "hbtns" });
     hubBtn = el("button", { class: "btn main primary" }, [text(t("btn.sync"))]);
     hubBtn.addEventListener("click", () => {
@@ -425,6 +429,8 @@ export function renderHome(root: HTMLElement): () => void {
     const v = runView();
     const anyTarget = (scope?.Forks ?? []).some((f) => f.Target);
     const noClients = cards.length === 0 && pendingClients.length === 0;
+
+    paintRunSummary(v);
 
     // 主按钮：同步 → 拉取中… → 写入 N 项 → 写入中… → 回到「同步」（§3.2 步序）。
     hubCancel.classList.toggle("hidden", v.phase !== "preparing" && v.phase !== "committing");
@@ -489,6 +495,46 @@ export function renderHome(root: HTMLElement): () => void {
         pill.className = "pill hidden";
         pill.onmouseenter = null;
       }
+    }
+  }
+
+  function paintRunSummary(v: ReturnType<typeof runView>): void {
+    clear(runSummary);
+    const preview = v.preview;
+    if (v.phase !== "ready" || !preview) {
+      runSummary.classList.add("hidden");
+      return;
+    }
+    runSummary.classList.remove("hidden");
+    for (const target of preview.Targets) {
+      let added = 0;
+      let updated = 0;
+      let skipped = 0;
+      for (const [key, count] of Object.entries(target.Breakdown ?? {})) {
+        const action = key.slice(key.lastIndexOf("|") + 1);
+        if (action === "create") added += count;
+        else if (action === "skip") skipped += count;
+        else updated += count;
+      }
+      runSummary.append(
+        el("div", { class: "run-summary-row" }, [
+          el("span", { class: "run-summary-name" }, [text(target.ForkID)]),
+          el("span", {}, [text(t("run.added", added))]),
+          el("span", {}, [text(t("run.updated", updated))]),
+          el("span", {}, [text(t("run.skipped", skipped))]),
+        ]),
+      );
+    }
+    const pending = preview.Pending;
+    const pendingTotal = pending.Conflicts + pending.NeedsConfirm + pending.Restore;
+    if (pendingTotal > 0) {
+      runSummary.append(el("div", { class: "run-summary-note" }, [text(t("run.pending", pendingTotal))]));
+    }
+    if (pending.Unsupported > 0) {
+      runSummary.append(el("div", { class: "run-summary-note" }, [text(t("run.unsupported", pending.Unsupported))]));
+    }
+    if (preview.Skipped.length > 0) {
+      runSummary.append(el("div", { class: "run-summary-note" }, [text(t("run.runningSkipped", preview.Skipped.length))]));
     }
   }
 

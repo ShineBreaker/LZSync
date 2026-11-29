@@ -117,8 +117,122 @@ func TestDecideUnitNoBaselineFillMissing(t *testing.T) {
 	_, row := unit("ruleset_setting", "k1", "",
 		map[string]unitVal{"A": {fp: "v1"}}, nil)
 	d := decideUnit(unitKey{"ruleset_setting", "k1", ""}, row, []string{"A"}, []string{"B"})
-	if !d.decided || !d.writable["B"] {
+	if !d.decided || d.provenance != "gap" || !d.writable["B"] {
 		t.Fatalf("B 应可补缺: %+v", d)
+	}
+}
+
+func TestDecideUnitBaselineAbsentTargetIsGap(t *testing.T) {
+	_, row := unit("ruleset_setting", "k1", "",
+		map[string]unitVal{"A": {fp: "v1"}},
+		map[string]string{"A": "v1", "B": hub.BaselineAbsent})
+	d := decideUnitWithFallback(unitKey{"ruleset_setting", "k1", ""}, row,
+		[]string{"A"}, []string{"B"}, nil)
+	if !d.decided || d.provenance != "gap" || d.fp != "v1" || !d.writable["B"] {
+		t.Fatalf("baseline-absent 目标应进入 gap 补齐: %+v", d)
+	}
+}
+
+func TestDecideUnitSourceChangeTakesPrecedenceOverGap(t *testing.T) {
+	_, row := unit("ruleset_setting", "k1", "",
+		map[string]unitVal{"A": {fp: "v2"}, "B": {fp: hub.BaselineAbsent}},
+		map[string]string{"A": "v1", "B": hub.BaselineAbsent})
+	d := decideUnitWithFallback(unitKey{"ruleset_setting", "k1", ""}, row,
+		[]string{"A"}, []string{"B"}, nil)
+	if !d.decided || d.provenance != "change" || !d.writable["B"] {
+		t.Fatalf("来源变化应优先于 gap: %+v", d)
+	}
+}
+
+func TestDecideUnitGapPreservesAcceptedDifference(t *testing.T) {
+	_, row := unit("ruleset_setting", "k1", "",
+		map[string]unitVal{"A": {fp: "v1"}, "B": {fp: "v2"}},
+		map[string]string{"A": "v1", "B": "v2"})
+	d := decideUnitWithFallback(unitKey{"ruleset_setting", "k1", ""}, row,
+		[]string{"A"}, []string{"B"}, nil)
+	if d.decided || d.conflict {
+		t.Fatalf("无目标缺席且来源未变化时应保留差异: %+v", d)
+	}
+
+	_, row = unit("ruleset_setting", "k1", "",
+		map[string]unitVal{"A": {fp: "v1"}, "B": {fp: "v2"}},
+		map[string]string{"A": "v1", "B": "v2"})
+	row.cur["C"] = unitVal{fp: hub.BaselineAbsent}
+	row.base["C"] = hub.BaselineAbsent
+	d = decideUnitWithFallback(unitKey{"ruleset_setting", "k1", ""}, row,
+		[]string{"A"}, []string{"B", "C"}, nil)
+	if !d.decided || !d.protected["B"] || !d.writable["C"] {
+		t.Fatalf("gap 补齐不得覆盖已接受差异: %+v", d)
+	}
+}
+
+func TestDecideUnitCanonicalFallbackFillsGap(t *testing.T) {
+	_, row := unit("ruleset_setting", "k1", "",
+		map[string]unitVal{"B": {fp: hub.BaselineAbsent}},
+		map[string]string{"B": hub.BaselineAbsent})
+	d := decideUnitWithFallback(unitKey{"ruleset_setting", "k1", ""}, row,
+		[]string{"A"}, []string{"B"}, []unitVal{{fp: "v1", payload: `{"Value":"v1"}`, source: "lazer"}})
+	if !d.decided || d.provenance != "gap" || d.winner != "" || d.source != "lazer" || d.payload == "" || !d.writable["B"] {
+		t.Fatalf("canonical fallback 应补齐空目标: %+v", d)
+	}
+}
+
+func TestDecideUnitGapDoesNotResurrectDeletedTarget(t *testing.T) {
+	_, row := unit("ruleset_setting", "k1", "",
+		map[string]unitVal{"A": {fp: "v1"}, "B": {fp: hub.BaselineAbsent}, "C": {fp: hub.BaselineAbsent}},
+		map[string]string{"A": "v1", "B": "v1", "C": hub.BaselineAbsent})
+	d := decideUnitWithFallback(unitKey{"ruleset_setting", "k1", ""}, row,
+		[]string{"A"}, []string{"B", "C"}, nil)
+	if !d.decided || d.writable["B"] || !d.protected["B"] || !d.writable["C"] {
+		t.Fatalf("gap 补齐不得复活已删除目标: %+v", d)
+	}
+}
+
+func TestDecideUnitTombstoneWithBaselineIsRestorePending(t *testing.T) {
+	_, row := unit("ruleset_setting", "k1", "",
+		map[string]unitVal{"A": {fp: "v1"}},
+		map[string]string{"A": "v1", "B": "v1"})
+	tombs := map[string]map[hub.EntityKind]map[string]int64{
+		"B": {hub.KindRulesetSetting: {"k1": 1}},
+	}
+	d := decideUnitWithTombs(unitKey{"ruleset_setting", "k1", ""}, row,
+		[]string{"A"}, []string{"B"}, nil, tombs, nil)
+	if !d.decided || d.provenance != "gap" || !d.writable["B"] {
+		t.Fatalf("有基线且命中 tombstone 的缺席目标应进入恢复候选: %+v", d)
+	}
+}
+
+func TestAssembleChangedSourceStillReportsTargetTombstone(t *testing.T) {
+	in := decideFixture(t)
+	in.kinds[hub.KindRulesetSetting] = true
+	in.sources = []string{"A"}
+	in.targets = []string{"B"}
+	in.live = map[string]bool{"B": true}
+	in.tombs["B"] = map[hub.EntityKind]map[string]int64{
+		hub.KindRulesetSetting: {"k1": 1},
+	}
+	uk, row := unit(string(hub.KindRulesetSetting), "k1", "",
+		map[string]unitVal{
+			"A": {fp: "v2", payload: `{"RulesetName":"osu","Variant":0,"Key":"k1","Value":"v2"}`},
+		},
+		map[string]string{"A": "v1", "B": "v1"})
+	decs := map[unitKey]*unitDecision{
+		uk: decideUnitWithTombs(uk, row, in.sources, in.targets, nil, in.tombs, nil),
+	}
+	out := assemblePlans(in, map[unitKey]*unitRow{uk: row}, decs)
+	if len(out.plans["B"]) != 0 || out.pending.Restore != 1 {
+		t.Fatalf("来源变化不能绕过目标 tombstone: plans=%+v pending=%+v", out.plans["B"], out.pending)
+	}
+}
+
+func TestDecideUnitGapMarksNewDivergentValue(t *testing.T) {
+	_, row := unit("ruleset_setting", "k1", "",
+		map[string]unitVal{"A": {fp: "v1"}, "B": {fp: "v2"}, "C": {fp: hub.BaselineAbsent}},
+		map[string]string{"A": "v1", "C": hub.BaselineAbsent})
+	d := decideUnitWithFallback(unitKey{"ruleset_setting", "k1", ""}, row,
+		[]string{"A"}, []string{"B", "C"}, nil)
+	if !d.decided || !d.divergent["B"] || d.protected["B"] {
+		t.Fatalf("gap 中无基线异值应标记 divergent: %+v", d)
 	}
 }
 
@@ -219,6 +333,83 @@ func TestAssembleKeyBindingSetCreateDelete(t *testing.T) {
 	}
 	assertCreatesDeletes("delta", 1, 0)
 	assertCreatesDeletes("g0v0", 1, 1)
+}
+
+func TestAssembleKeyBindingTombstoneBlocksGapCreate(t *testing.T) {
+	in := decideFixture(t)
+	in.kinds[hub.KindKeyBinding] = true
+	in.sources = []string{"lazer"}
+	in.targets = []string{"delta"}
+	in.live = map[string]bool{"delta": true}
+	ruleset := "osu"
+	variant := 0
+	identity := hub.KeyBindingIdentityKey(&ruleset, &variant, 1)
+	payload := `{"ID":"g","RulesetName":"osu","Variant":0,"ActionInt":1,"KeyCombination":"c2"}`
+	units := map[unitKey]*unitRow{
+		{string(hub.KindKeyBinding), identity, ""}: {
+			cur:  map[string]unitVal{"lazer": {fp: encodeSetFP([]string{"c2"}), payload: payload}},
+			base: map[string]string{"lazer": encodeSetFP([]string{"c1"})},
+		},
+	}
+	in.tombs["delta"] = map[hub.EntityKind]map[string]int64{
+		hub.KindKeyBinding: {hub.KeyBindingContentKey(&ruleset, &variant, 1, "c2"): 1},
+	}
+	out := assemblePlans(in, units, decideAll(units, in.sources, in.targets))
+	if len(out.plans["delta"]) != 0 || out.pending.Restore != 1 {
+		t.Fatalf("键位 tombstone 应阻止自动补齐并进入恢复组: plans=%+v pending=%+v", out.plans["delta"], out.pending)
+	}
+}
+
+func TestAssembleKeyBindingTombstoneWithBaselineRemainsRestorePending(t *testing.T) {
+	in := decideFixture(t)
+	in.kinds[hub.KindKeyBinding] = true
+	in.sources = []string{"lazer"}
+	in.targets = []string{"delta"}
+	in.live = map[string]bool{"delta": true}
+	ruleset := "osu"
+	variant := 0
+	identity := hub.KeyBindingIdentityKey(&ruleset, &variant, 1)
+	payload := `{"ID":"g","RulesetName":"osu","Variant":0,"ActionInt":1,"KeyCombination":"c2"}`
+	uk, row := unit(string(hub.KindKeyBinding), identity, "",
+		map[string]unitVal{"lazer": {fp: encodeSetFP([]string{"c2"}), payload: payload}},
+		map[string]string{"lazer": encodeSetFP([]string{"c1"}), "delta": encodeSetFP([]string{"c1"})})
+	in.tombs["delta"] = map[hub.EntityKind]map[string]int64{
+		hub.KindKeyBinding: {hub.KeyBindingContentKey(&ruleset, &variant, 1, "c2"): 1},
+	}
+	dec := decideUnitWithTombs(uk, row, in.sources, in.targets, nil, in.tombs, nil)
+	if !dec.decided || !dec.writable["delta"] || dec.protected["delta"] {
+		t.Fatalf("键位整组缺席且命中 tombstone 应允许进入恢复判定: %+v", dec)
+	}
+	out := assemblePlans(in, map[unitKey]*unitRow{uk: row}, map[unitKey]*unitDecision{uk: dec})
+	if len(out.plans["delta"]) != 0 || out.pending.Restore != 1 {
+		t.Fatalf("键位来源变化命中 tombstone 应进入恢复组: plans=%+v pending=%+v", out.plans["delta"], out.pending)
+	}
+}
+
+func TestAssembleKeyBindingGapTombstoneWithBaselineRemainsRestorePending(t *testing.T) {
+	in := decideFixture(t)
+	in.kinds[hub.KindKeyBinding] = true
+	in.sources = []string{"lazer"}
+	in.targets = []string{"delta"}
+	in.live = map[string]bool{"delta": true}
+	ruleset := "osu"
+	variant := 0
+	identity := hub.KeyBindingIdentityKey(&ruleset, &variant, 1)
+	payload := `{"ID":"g","RulesetName":"osu","Variant":0,"ActionInt":1,"KeyCombination":"c1"}`
+	uk, row := unit(string(hub.KindKeyBinding), identity, "",
+		map[string]unitVal{"lazer": {fp: encodeSetFP([]string{"c1"}), payload: payload}},
+		map[string]string{"lazer": encodeSetFP([]string{"c1"}), "delta": encodeSetFP([]string{"c1"})})
+	in.tombs["delta"] = map[hub.EntityKind]map[string]int64{
+		hub.KindKeyBinding: {hub.KeyBindingContentKey(&ruleset, &variant, 1, "c1"): 1},
+	}
+	dec := decideUnitWithTombs(uk, row, in.sources, in.targets, nil, in.tombs, nil)
+	if !dec.decided || dec.provenance != "gap" || !dec.writable["delta"] {
+		t.Fatalf("来源未变化的键位 gap 命中 tombstone 应进入恢复判定: %+v", dec)
+	}
+	out := assemblePlans(in, map[unitKey]*unitRow{uk: row}, map[unitKey]*unitDecision{uk: dec})
+	if len(out.plans["delta"]) != 0 || out.pending.Restore != 1 {
+		t.Fatalf("键位 gap 命中 tombstone 应进入恢复组: plans=%+v pending=%+v", out.plans["delta"], out.pending)
+	}
 }
 
 func TestAssembleGameIniPerKey(t *testing.T) {

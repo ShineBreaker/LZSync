@@ -405,6 +405,19 @@ select.input option { background: var(--bg-card); color: var(--text-hi); }
 .sec.off { border-style: dashed; border-color: var(--border-strong); color: var(--text-low); }
 .sec.off .n { color: var(--text-low); font-weight: 400; }
 .hub .hbtns { margin-top: auto; display: flex; gap: 8px; align-items: center; }
+.run-summary {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  color: var(--text-mid);
+  font-size: var(--fs-badge);
+  line-height: 1.6;
+}
+.run-summary-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px 8px; }
+.run-summary-row > span:not(.run-summary-name) { grid-column: 2; }
+.run-summary-name { grid-column: 1 / -1; color: var(--text-hi); font-weight: 600; }
+.run-summary-note { color: var(--text-low); }
 
 /* ---------- 待处理收件箱（§3.5） ---------- */
 .inbox { margin-top: 22px; }

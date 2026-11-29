@@ -365,9 +365,9 @@ func (s *realSync) prepareRun(ctx context.Context, sel []Selection) (RunPreview,
 		n := 0
 		bd := map[string]int{}
 		for _, it := range plan.Items {
+			bd[string(it.Kind)+"|"+string(it.Action)]++
 			if it.Action != deploy.ActionSkip {
 				n++
-				bd[string(it.Kind)+"|"+string(it.Action)]++
 			}
 		}
 		targets = append(targets, RunTargetPreview{ForkID: fid, Items: n, Breakdown: bd})
