@@ -9,6 +9,7 @@ package deploy
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -405,4 +406,74 @@ func openStore(t *testing.T) *filestore.Store {
 		t.Fatalf("filestore.Open: %v", err)
 	}
 	return store
+}
+
+// TestDeployRollbackFailureSurfaces 回滚失败必须显式上报（F-09 回归锚）：
+// 畸形列触发批内写入失败 → 回滚路径必然执行；注入 rollbackOf 失败后，
+// 返回错误必须可 errors.Is 判定 ErrRollbackIncomplete（调用方据此区分
+// 「干净回滚的普通失败」与「事务状态未知」）。旧实现静默丢弃回滚错误，
+// 本测试在旧实现下必然失败。
+func TestDeployRollbackFailureSurfaces(t *testing.T) {
+	lib := mustLib(t)
+	ctx := context.Background()
+
+	files, sets := buildManySetsFixture(t, 1)
+	scores := makeManyScores(1, sets[0].Beatmaps[0].Hash, files)
+	h := openMemHub(t)
+	applySnap(t, h, hub.Snapshot{ForkID: fixture.ForkLazer, CollectedAt: t0,
+		BeatmapSets: sets, Scores: scores})
+	store := openStore(t)
+	fillStore(t, store, files)
+
+	refB := buildMalformedScoreLib(t, lib)
+	// 谱面集 + 成绩混合计划：谱面集批先提交（成绩锚定行就位），成绩批写
+	// TotalScore 撞畸形列 → 写失败 → 回滚（与中途失败测试同一触发面）。
+	plan, err := NewPlan(refB.ForkID, batchPlanItems(sets, scores))
+	if err != nil {
+		t.Fatalf("NewPlan: %v", err)
+	}
+	plan.Target = refB
+
+	// 注入回滚失败（包级缝，测试结束恢复）。
+	oldRollback := rollbackOf
+	rollbackOf = func(r *realmc.Realm) func() error {
+		return func() error { return errors.New("注入的回滚失败") }
+	}
+	t.Cleanup(func() { rollbackOf = oldRollback })
+
+	_, err = NewRunner(Deps{Hub: h, Files: filestore.NewEngine(store)}).Deploy(ctx, plan, nil)
+	if err == nil {
+		t.Fatal("畸形列库投放应失败")
+	}
+	if !errors.Is(err, ErrRollbackIncomplete) {
+		t.Fatalf("err = %v，期望可判定 ErrRollbackIncomplete（回滚失败不得静默）", err)
+	}
+}
+
+// TestDriftGuardRollbackUnit 会话级回滚语义：幂等（只尝试一次）、失败以
+// 哨兵错误返回而非丢弃；成功提交后 defer 路径不再回滚。
+func TestDriftGuardRollbackUnit(t *testing.T) {
+	calls := 0
+	dg := &driftGuardSession{rollbackFn: func() error {
+		calls++
+		return errors.New("rb")
+	}}
+	err := dg.rollback()
+	if !errors.Is(err, ErrRollbackIncomplete) {
+		t.Fatalf("rollback err = %v，期望 ErrRollbackIncomplete", err)
+	}
+	if err := dg.rollback(); err != nil {
+		t.Fatalf("第二次 rollback 应为幂等 nil: %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("回滚尝试次数 = %d（期望 1——失败不应重复执行）", calls)
+	}
+
+	done := &driftGuardSession{done: true, rollbackFn: func() error {
+		t.Fatal("已完成的会话不应再回滚")
+		return nil
+	}}
+	if err := done.rollback(); err != nil {
+		t.Fatal(err)
+	}
 }

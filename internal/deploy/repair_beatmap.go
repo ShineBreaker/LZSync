@@ -18,6 +18,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"lzsync/internal/forks"
@@ -136,12 +137,16 @@ func readBeatmapSnaps(realm *realmc.Realm) ([]beatmapSnap, error) {
 	return w.snapshotBeatmaps()
 }
 
-func (r *Runner) repairBeatmapLeaderboards(ctx context.Context, realm *realmc.Realm, targetFork string) (int, error) {
+func (r *Runner) repairBeatmapLeaderboards(ctx context.Context, realm *realmc.Realm, targetFork string) (n int, retErr error) {
 	dg, err := beginDriftGuard(realm)
 	if err != nil {
 		return 0, err
 	}
-	defer dg.rollback()
+	defer func() {
+		if rbErr := dg.rollback(); rbErr != nil {
+			retErr = errors.Join(retErr, rbErr)
+		}
+	}()
 	w, err := prepareBeatmapSetWriter(realm)
 	if err != nil {
 		return 0, err
@@ -160,14 +165,14 @@ func (r *Runner) repairBeatmapLeaderboards(ctx context.Context, realm *realmc.Re
 	if err != nil {
 		return 0, err
 	}
-	n, err := w.applyBeatmapRepairs(reps)
+	n, err = w.applyBeatmapRepairs(reps)
 	if err != nil {
 		return 0, err
 	}
 	if err := dg.finish(); err != nil {
 		return 0, err
 	}
-	return n, nil
+	return n, nil // dg.done 已置位，defer 不再回滚
 }
 
 func (w *beatmapSetWriter) snapshotBeatmaps() ([]beatmapSnap, error) {

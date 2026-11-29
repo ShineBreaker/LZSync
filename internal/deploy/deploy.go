@@ -268,12 +268,18 @@ func (r *Runner) Deploy(ctx context.Context, plan Plan, prog ProgressFunc) (repo
 // 形态）。targetFork 用于 S8 判定（谱面集 OnlineID 携带面）；peers 是全局
 // 交集端清单（§0-B3/G6：成绩/mod/键位的静态兼容性逐端判定）。
 func (r *Runner) runBatch(ctx context.Context, realm *realmc.Realm, targetFork string, peers []string, batch []PlanItem,
-	emit func(cur, total int)) ([]ItemResult, map[int]string, map[string]int, error) {
+	emit func(cur, total int)) (appl []ItemResult, rep map[int]string, sk map[string]int, retErr error) {
 	dg, err := beginDriftGuard(realm)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	defer dg.rollback()
+	// 批失败路径统一回滚；回滚本身失败以 ErrRollbackIncomplete 并入返回
+	// 错误——「干净回滚的普通失败」与「事务状态未知」必须可区分（§3.3）。
+	defer func() {
+		if rbErr := dg.rollback(); rbErr != nil {
+			retErr = errors.Join(retErr, rbErr)
+		}
+	}()
 
 	var (
 		colW   *collectionWriter
@@ -606,7 +612,7 @@ func (r *Runner) runBatch(ctx context.Context, realm *realmc.Realm, targetFork s
 	if err := dg.finish(); err != nil {
 		return nil, nil, nil, err
 	}
-	return applied, repointed, skips, nil
+	return applied, repointed, skips, nil // dg.done 已置位，defer 不再回滚
 }
 
 // loadBeatmapSet 按内容键读取谱面集 canonical 值及其来源声明。链上任意

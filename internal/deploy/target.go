@@ -23,6 +23,11 @@ var ErrTargetOccupied = errors.New("deploy: 目标库正被其他进程占用，
 // LZSync 自身缺陷（动态会话不迁移，S3），整批回滚并上报（§3.3）。
 var ErrDriftGuard = errors.New("deploy: 写前/写后结构档案漂移（工具缺陷，请报告）")
 
+// ErrRollbackIncomplete 批事务回滚本身失败：目标库可能残留打开的写事务或
+// 部分写入，状态未知。报告必须区分「干净回滚的普通失败」与「状态未知」——
+// 继续重试或人工恢复前应先从写前备份还原本库（S2 的备份路径在报告中）。
+var ErrRollbackIncomplete = errors.New("deploy: 整批回滚未完成，目标库事务状态未知（建议从备份还原后重试）")
+
 // CheckTargetAvailable 在目标库写入前执行统一安全预检：先做逐端进程
 // 守卫，再做平台占用探测。平台实现见 lock_unix.go / lock_windows.go。
 func (r *Runner) CheckTargetAvailable(target forks.LibraryRef) error {
@@ -107,12 +112,15 @@ func touchAfterWrite(path string) error {
 	return os.Chtimes(path, now, now)
 }
 
-// driftGuardSession 是一个写事务批的骨架：开启时捕获写前结构档案，
-// Finish 时再捕获写后档案并比对（任何漂移整批回滚，S1/§3.3）。
+// rollbackOf 回滚函数注入缝（仅供单测模拟回滚失败；生产恒为 realm 自身的
+// Rollback 绑定方法）。包级变量：runBatch 内部自建会话，无法逐实例注入。
+var rollbackOf = func(r *realmc.Realm) func() error { return r.Rollback }
+
 type driftGuardSession struct {
-	r    *realmc.Realm
-	pre  *realmc.SchemaSnapshot
-	done bool
+	r          *realmc.Realm
+	pre        *realmc.SchemaSnapshot
+	done       bool
+	rollbackFn func() error
 }
 
 // beginDriftGuard 开写事务并捕获写前结构档案（要求尚未 BeginWrite）。
@@ -122,35 +130,48 @@ func beginDriftGuard(r *realmc.Realm) (*driftGuardSession, error) {
 	}
 	pre, err := r.CaptureSchemaSnapshot()
 	if err != nil {
-		r.Rollback() //nolint:errcheck // 回滚失败只能上抛原始错误
-		return nil, fmt.Errorf("deploy: 捕获写前结构档案: %w", err)
+		return nil, errors.Join(
+			fmt.Errorf("deploy: 捕获写前结构档案: %w", err),
+			wrapRollback(r.Rollback()))
 	}
-	return &driftGuardSession{r: r, pre: pre}, nil
+	return &driftGuardSession{r: r, pre: pre, rollbackFn: rollbackOf(r)}, nil
 }
 
-// finish 校验结构零漂移后提交；任何失败（写入异常由调用方先 Rollback）
-// 都保证事务已回滚。
+// wrapRollback 把回滚失败包装为哨兵错误；回滚成功（err==nil）时返回 nil。
+func wrapRollback(err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("%w: %v", ErrRollbackIncomplete, err)
+}
+
+// finish 校验结构零漂移后提交；任何失败都尝试回滚，回滚本身的失败以
+// ErrRollbackIncomplete 并入返回错误（调用方据此知道事务状态未知）。
 func (d *driftGuardSession) finish() error {
 	post, err := d.r.CaptureSchemaSnapshot()
 	if err != nil {
-		d.r.Rollback() //nolint:errcheck
-		return fmt.Errorf("deploy: 捕获写后结构档案: %w", err)
+		return errors.Join(
+			fmt.Errorf("deploy: 捕获写后结构档案: %w", err),
+			d.rollback())
 	}
 	if !d.pre.Equal(post) {
-		d.r.Rollback() //nolint:errcheck
-		return ErrDriftGuard
+		return errors.Join(ErrDriftGuard, d.rollback())
 	}
 	if err := d.r.Commit(); err != nil {
-		d.r.Rollback() //nolint:errcheck
-		return fmt.Errorf("deploy: 提交批事务: %w", err)
+		return errors.Join(
+			fmt.Errorf("deploy: 提交批事务: %w", err),
+			d.rollback())
 	}
 	d.done = true
 	return nil
 }
 
-// rollback 回滚整批（批内写入异常 / 执行期中止）。
-func (d *driftGuardSession) rollback() {
-	if !d.done {
-		d.r.Rollback() //nolint:errcheck
+// rollback 回滚整批（批内写入异常 / 执行期中止）。幂等：finish 失败路径
+// 已回滚过时不重复执行；回滚失败返回 ErrRollbackIncomplete 而非静默丢弃。
+func (d *driftGuardSession) rollback() error {
+	if d.done {
+		return nil
 	}
+	d.done = true // 只尝试一次：失败的重复回滚不会改变未知状态
+	return wrapRollback(d.rollbackFn())
 }
