@@ -245,7 +245,7 @@ var profiles = []ForkProfile{
 		ID:            "ez2lazer",
 		DataDirName:   "osu-Ez2Lazer",               // fork-ez2lazer §1.1（debug 为 osu-Ez2Lazer-development）
 		RealmFilePat:  "client_<diskVersion>.realm", // §2.2：#if DEBUG 被注释掉，release 也带版本后缀
-		ProcessNames:  []string{"Ez2Lazer"},         // EZRealmSync 守卫名单（ezrealmsync-design §5.5）
+		ProcessNames:  []string{"Ez2Lazer", "Ez2osu!"}, // release 实际进程名 + EZRealmSync 守卫名单（ezrealmsync-design §5.5）
 		DecodeVersion: decodeEz,
 		DiskVersion:   52011, // 52×1000+11（fork-ez2lazer §2.1）
 		// 默认连官方服，谱面 id 与账号 id 都在 ppy。ServerPreset 可在本机

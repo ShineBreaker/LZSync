@@ -111,7 +111,7 @@ func TestProfileStaticData(t *testing.T) {
 		},
 		{
 			id: "ez2lazer", dataDir: "osu-Ez2Lazer", realmPat: "client_<diskVersion>.realm",
-			processes: []string{"Ez2Lazer"}, serverRealm: "ppy", diskVersion: 52011,
+			processes: []string{"Ez2Lazer", "Ez2osu!"}, serverRealm: "ppy", diskVersion: 52011,
 			extTableCount: 7, extColCount: 10,
 			ownRulesets: []string{"bms"},
 		},
