@@ -13,3 +13,4 @@ mygo_windows_*.syso
 /resources/darwin/
 
 reference
+.agents/workfile
