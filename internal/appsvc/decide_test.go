@@ -6,9 +6,12 @@ package appsvc
 // ini 逐键、谱面版本替换与弱键确认、tombstone 恢复组。
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"lzsync/internal/deploy"
 	"lzsync/internal/hub"
@@ -17,27 +20,38 @@ import (
 // decideFixture 构造一份空输入面 + 内存 hub（summarizer 需要 store）。
 func decideFixture(t *testing.T) *decideInput {
 	t.Helper()
+	in, _ := decideFixtureWithHub(t)
+	return in
+}
+
+// decideFixtureWithHub 同 decideFixture，并暴露 hub store（需要灌 canonical
+// 行的测试用）。
+func decideFixtureWithHub(t *testing.T) (*decideInput, *hub.Store) {
+	t.Helper()
 	h, err := hub.Open(filepath.Join(t.TempDir(), "h.db"))
 	if err != nil {
 		t.Fatalf("hub.Open: %v", err)
 	}
 	t.Cleanup(func() { h.Close() })
 	return &decideInput{
-		presence: map[string]map[hub.EntityKind]map[string]string{},
-		baseline: map[unitKey]map[string]string{},
-		ini:      map[string]map[string]string{},
-		live:     map[string]bool{},
-		kinds:    map[hub.EntityKind]bool{},
-		tombs:    map[string]map[hub.EntityKind]map[string]int64{},
-		evidence: map[string]bool{},
+		presence:  map[string]map[hub.EntityKind]map[string]string{},
+		baseline:  map[unitKey]map[string]string{},
+		ini:       map[string]map[string]string{},
+		live:      map[string]bool{},
+		kinds:     map[hub.EntityKind]bool{},
+		tombs:     map[string]map[hub.EntityKind]map[string]int64{},
+		evidence:  map[string]bool{},
+		hashIdent: map[string]string{},
 		canon: &canonicalIndex{
 			collections: map[string]string{},
 			sets:        map[string]bool{},
+			setRep:      map[string]string{},
 			skins:       map[string]string{},
 			scores:      map[string]string{},
+			units:       map[unitKey][]unitVal{},
 		},
 		sum: newSummarizer(h),
-	}
+	}, h
 }
 
 // unit 手工装一个判定单位（cur/base 逐端给值）。
@@ -556,6 +570,123 @@ func TestBaselineRowsFreeze(t *testing.T) {
 	rows2 := baselineRows(units2, decs2, nil, func(string) map[string]bool { return fresh }, false, 7)
 	if len(rows2) != 2 || rows2[0].Value != hub.BaselineAbsent {
 		t.Fatalf("缺席端基线行 = %+v，期望 BaselineAbsent", rows2)
+	}
+}
+
+// --- 谱面集版本等价（stable-legacy §4.1 对策的判定层落地）---
+
+// seedEquivalentSets 向 hub 灌入：lazer 来源 A（难度 MD5 m1,m2）、C（m9）；
+// stable 来源 B（难度 MD5 m1,m2——与 A 同内容、集哈希不同）。返回 A/B/C
+// 三个哈希。
+func seedEquivalentSets(t *testing.T, h *hub.Store) (a, b, c string) {
+	t.Helper()
+	ctx := context.Background()
+	t0 := time.UnixMilli(1770000000000)
+	mk := func(hash string, md5s ...string) hub.BeatmapSet {
+		bs := hub.BeatmapSet{ID: "id-" + hash, Hash: hash, OnlineID: 42, Artist: "ar", Title: "ti", AuthorUsername: "au"}
+		for i, m := range md5s {
+			bs.Beatmaps = append(bs.Beatmaps, hub.Beatmap{ID: fmt.Sprintf("bm-%s-%d", hash, i), Hash: "sh-" + m, MD5Hash: m, OnlineID: 100 + i})
+		}
+		return bs
+	}
+	a, b, c = "hashA", "hashB", "hashC"
+	if _, err := h.ApplySnapshot(ctx, hub.Snapshot{ForkID: "lazer", CollectedAt: t0,
+		BeatmapSets: []hub.BeatmapSet{mk(a, "m1", "m2"), mk(c, "m9")}}); err != nil {
+		t.Fatalf("收集 lazer: %v", err)
+	}
+	if _, err := h.ApplySnapshot(ctx, hub.Snapshot{ForkID: "stable", CollectedAt: t0.Add(time.Hour),
+		BeatmapSets: []hub.BeatmapSet{mk(b, "m2", "m1")}}); err != nil {
+		t.Fatalf("收集 stable: %v", err)
+	}
+	return a, b, c
+}
+
+// TestLoadSetEquivalencePrefersRealmOrigin：难度 MD5 集合全同的 A/B 归一
+// 类，代表取非 legacy 来源的 A（stable 后到也不抢）；无等价的 C 自身。
+func TestLoadSetEquivalencePrefersRealmOrigin(t *testing.T) {
+	_, h := decideFixtureWithHub(t)
+	a, b, c := seedEquivalentSets(t, h)
+	origin, rep, err := loadSetEquivalence(context.Background(), h.DB())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if origin[a] != "lazer" || origin[b] != "stable" {
+		t.Errorf("origin = %v", origin)
+	}
+	if rep[a] != a || rep[b] != a || rep[c] != c {
+		t.Errorf("rep = %v，期望 A→A、B→A、C→C", rep)
+	}
+}
+
+// TestBuildUnitsCollapsesEquivalentSetHashes：stable 的 B 与 lazer 的 A 同
+// 版本 → 两端 fp 同为 [A]，不再是两个取值。
+func TestBuildUnitsCollapsesEquivalentSetHashes(t *testing.T) {
+	in, h := decideFixtureWithHub(t)
+	a, b, _ := seedEquivalentSets(t, h)
+	if in.canon.setOrigin, in.canon.setRep, _ = loadSetEquivalence(context.Background(), h.DB()); in.canon.setRep == nil {
+		t.Fatal("setRep 未填充")
+	}
+	in.hashIdent[a] = "online:42"
+	in.hashIdent[b] = "online:42"
+	in.sources = []string{"lazer", "stable"}
+	in.targets = []string{"lazer", "stable"}
+	in.kinds[hub.KindBeatmapSet] = true
+	in.presence["lazer"] = map[hub.EntityKind]map[string]string{hub.KindBeatmapSet: {a: `{}`}}
+	in.presence["stable"] = map[hub.EntityKind]map[string]string{hub.KindBeatmapSet: {b: `{}`}}
+	units, _ := buildUnits(in)
+	uk := unitKey{string(hub.KindBeatmapSet), "online:42", ""}
+	row := units[uk]
+	if row == nil {
+		t.Fatal("单位未建立")
+	}
+	if fp := row.cur["lazer"].fp; fp != encodeSetFP([]string{a}) {
+		t.Errorf("lazer fp = %s", fp)
+	}
+	if fp := row.cur["stable"].fp; fp != encodeSetFP([]string{a}) {
+		t.Errorf("stable fp = %s，期望折叠为代表 %s", fp, a)
+	}
+}
+
+// TestAssembleEquivalentStableCopyDoesNotReplaceLazer（现场回归：LZSync 把
+// lazer 的集投进 stable Songs/ → 重收集算出不同集哈希 → 下一轮被判
+// 「stable 自行改动」→ 791 个 version-replace 回灌 lazer）。等价折叠后：
+// lazer/delta 零计划项，缺席的 ez2lazer 拿代表 A 的 create。
+func TestAssembleEquivalentStableCopyDoesNotReplaceLazer(t *testing.T) {
+	in, h := decideFixtureWithHub(t)
+	a, b, _ := seedEquivalentSets(t, h)
+	in.canon.setOrigin, in.canon.setRep, _ = loadSetEquivalence(context.Background(), h.DB())
+	in.hashIdent[a] = "online:42"
+	in.hashIdent[b] = "online:42"
+	in.canon.sets[a] = true
+	in.canon.sets[b] = true
+	in.kinds[hub.KindBeatmapSet] = true
+	in.sources = []string{"delta", "ez2lazer", "lazer", "stable"}
+	in.targets = []string{"delta", "ez2lazer", "lazer", "stable"}
+	in.live = map[string]bool{"delta": true, "ez2lazer": true, "lazer": true, "stable": true}
+	in.evidence["online:42"] = true
+	bs := map[hub.EntityKind]map[string]string{hub.KindBeatmapSet: {}}
+	in.presence["lazer"] = map[hub.EntityKind]map[string]string{hub.KindBeatmapSet: {a: `{}`}}
+	in.presence["delta"] = map[hub.EntityKind]map[string]string{hub.KindBeatmapSet: {a: `{}`}}
+	in.presence["stable"] = map[hub.EntityKind]map[string]string{hub.KindBeatmapSet: {b: `{}`}}
+	in.presence["ez2lazer"] = bs
+	uk := unitKey{string(hub.KindBeatmapSet), "online:42", ""}
+	in.baseline[uk] = map[string]string{
+		"lazer": encodeSetFP([]string{a}), "delta": encodeSetFP([]string{a}),
+		"ez2lazer": hub.BaselineAbsent, "stable": hub.BaselineAbsent,
+	}
+	units, _ := buildUnits(in)
+	out := assemblePlans(in, units, decideAllWithFallback(in, units))
+	for _, f := range []string{"lazer", "delta", "stable"} {
+		if len(out.plans[f]) != 0 {
+			t.Errorf("%s 不应有计划项（等价副本不是新版本）: %+v", f, out.plans[f])
+		}
+	}
+	items := out.plans["ez2lazer"]
+	if len(items) != 1 || items[0].Action != deploy.ActionCreate || items[0].ContentKey != a {
+		t.Fatalf("ez2lazer 计划 = %+v，期望 create 代表 %s", items, a)
+	}
+	if out.pending.Conflicts != 0 {
+		t.Errorf("不应计冲突: %+v", out.pending)
 	}
 }
 

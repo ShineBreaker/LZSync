@@ -26,10 +26,13 @@ package appsvc
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"lzsync/internal/deploy"
@@ -110,6 +113,8 @@ type decideInput struct {
 type canonicalIndex struct {
 	collections     map[string]string // name → canonical payload JSON
 	sets            map[string]bool   // 内容键 → canonical 行存在
+	setOrigin       map[string]string // 内容键 → origin_fork（legacy 来源载荷不进 realm 端，P0-2）
+	setRep          map[string]string // 内容键 → 等价类代表哈希（难度 MD5 集合全同的各哈希中优先非 legacy 来源者；无等价即自身）
 	skins           map[string]string // 内容键 → canonical payload JSON（G11：交集预检要 Protected/指纹段）
 	scores          map[string]string // 组合内容键 → canonical payload JSON
 	kbs             map[string]bool   // 四段内容键 → canonical 行存在
@@ -388,9 +393,11 @@ func buildUnits(in *decideInput) (map[unitKey]*unitRow, map[string][]unitKey) {
 					uk := unitKey{string(kind), ik, ""}
 					r := rowOf(uk)
 					hashes := decodeSetFP(r.cur[fork].fp)
-					hashes = append(hashes, ck)
+					// 判定值用等价类代表哈希组 fp（难度 MD5 集合全同的各哈希同一
+					// 版本）；同端同时持有等价两哈希时折叠为一个。
+					hashes = append(hashes, in.canon.setRepOf(ck))
 					sort.Strings(hashes)
-					r.cur[fork] = unitVal{fp: encodeSetFP(hashes)}
+					r.cur[fork] = unitVal{fp: encodeSetFP(slices.Compact(hashes))}
 					ix(kind, ck, uk)
 				}
 			case hub.KindRulesetSetting:
@@ -1171,6 +1178,8 @@ func loadDecideInput(ctx context.Context, deps *Deps, sources, targets []string,
 		canon: &canonicalIndex{
 			collections:     map[string]string{},
 			sets:            map[string]bool{},
+			setOrigin:       map[string]string{},
+			setRep:          map[string]string{},
 			skins:           map[string]string{},
 			scores:          map[string]string{},
 			kbs:             map[string]bool{},
@@ -1303,6 +1312,15 @@ ORDER BY CASE WHEN identity_key LIKE 'online:%' THEN 0 ELSE 1 END, identity_key`
 	}
 	idRows.Close()
 
+	// 谱面集版本等价（stable-legacy §4.1：lazer 集哈希是导入时缓存、谱面
+	// 在线更新后不重算——同内容的 stable 目录复算出不同哈希）。难度 MD5
+	// 集合全同的各集哈希视为同一版本，选代表哈希组判定值 fp；否则 stable
+	// 端的等价副本会被当成「新版本」回灌 realm 端。同时取各哈希的
+	// origin_fork：legacy 来源的载荷（无 Guid/星数/日期）不进 realm 端。
+	if in.canon.setOrigin, in.canon.setRep, err = loadSetEquivalence(ctx, deps.Hub.DB()); err != nil {
+		return nil, err
+	}
+
 	// canonical 索引。
 	load := func(q string, fn func(key, payload string)) error {
 		rs, err := deps.Hub.DB().QueryContext(ctx, q)
@@ -1343,7 +1361,10 @@ ORDER BY CASE WHEN identity_key LIKE 'online:%' THEN 0 ELSE 1 END, identity_key`
 			}
 			if ik != "" {
 				uk := unitKey{string(hub.KindBeatmapSet), ik, ""}
-				in.canon.units[uk] = append(in.canon.units[uk], unitVal{fp: encodeSetFP([]string{k}), payload: p})
+				// 等价类只登记代表哈希的候选（非代表哈希与之同版本，不重复入列）。
+				if in.canon.setRep[k] == k {
+					in.canon.units[uk] = append(in.canon.units[uk], unitVal{fp: encodeSetFP([]string{k}), payload: p})
+				}
 				in.canon.beatmapVersions[ik] = append(in.canon.beatmapVersions[ik], k)
 			}
 		}
@@ -1522,6 +1543,104 @@ ORDER BY CASE WHEN identity_key LIKE 'online:%' THEN 0 ELSE 1 END, identity_key`
 	}
 	rows.Close()
 	return in, nil
+}
+
+// loadSetEquivalence 谱面集版本等价面（stable-legacy §4.1 对策的判定层
+// 落地）：为每个集哈希算「难度 MD5 集合」签名（排序后拼接），签名相同的
+// 哈希归一个等价类并选代表哈希。签名取自 beatmap_set.payload 的 Beatmaps
+// ——不能取 beatmap 表：难度行按内容哈希 insert-if-absent，同 .osu 的
+// stable 副本在 beatmap 表零行（真机 797 个 stable 来源集即如此）。
+// 代表选取：非 legacy 来源优先（realm 来源载荷带 Guid/星数/日期，legacy
+// 载荷没有）→ first_seen 最早 → 字典序最小（确定性）。没有带 MD5 难度的
+// 哈希不参与等价，代表即自身。返回 (哈希 → origin_fork, 哈希 → 代表哈希)。
+func loadSetEquivalence(ctx context.Context, db *sql.DB) (map[string]string, map[string]string, error) {
+	origin := map[string]string{}
+	firstSeen := map[string]int64{}
+	md5s := map[string][]string{}
+	rows, err := db.QueryContext(ctx, `
+SELECT s.content_hash, s.origin_fork, s.first_seen,
+       (SELECT group_concat(json_extract(b.value, '$.MD5Hash'), ',')
+          FROM json_each(json_extract(s.payload, '$.Beatmaps')) b)
+  FROM beatmap_set s`)
+	if err != nil {
+		return nil, nil, fmt.Errorf("读谱面集难度签名: %w", err)
+	}
+	for rows.Next() {
+		var h, of string
+		var fs int64
+		var list sql.NullString
+		if err := rows.Scan(&h, &of, &fs, &list); err != nil {
+			rows.Close()
+			return nil, nil, fmt.Errorf("扫谱面集难度签名: %w", err)
+		}
+		origin[h] = of
+		firstSeen[h] = fs
+		if !list.Valid || list.String == "" {
+			continue
+		}
+		for _, m := range strings.Split(list.String, ",") {
+			if m = strings.TrimSpace(m); m != "" {
+				md5s[h] = append(md5s[h], m)
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, nil, fmt.Errorf("遍历谱面集难度签名: %w", err)
+	}
+	rows.Close()
+
+	// 签名分组选代表。
+	bySig := map[string][]string{}
+	for h, list := range md5s {
+		if len(list) == 0 {
+			continue
+		}
+		sort.Strings(list)
+		bySig[strings.Join(list, "\x00")] = append(bySig[strings.Join(list, "\x00")], h)
+	}
+	rep := map[string]string{}
+	for h := range origin {
+		rep[h] = h // 默认自身（无等价 / 无签名）
+	}
+	for _, members := range bySig {
+		best := members[0]
+		for _, h := range members[1:] {
+			if setRepBetter(h, best, origin, firstSeen) {
+				best = h
+			}
+		}
+		for _, h := range members {
+			rep[h] = best
+		}
+	}
+	return origin, rep, nil
+}
+
+// setRepBetter 判定哈希 a 是否比 b 更适合作等价类代表：非 legacy 来源
+// 优先 → first_seen 最早 → 字典序最小。
+func setRepBetter(a, b string, origin map[string]string, firstSeen map[string]int64) bool {
+	legacy := func(h string) bool {
+		if p, ok := forks.Profile(origin[h]); ok {
+			return p.Storage == forks.StorageLegacy
+		}
+		return false
+	}
+	if la, lb := legacy(a), legacy(b); la != lb {
+		return lb // b 是 legacy 而 a 不是 → a 更好
+	}
+	if firstSeen[a] != firstSeen[b] {
+		return firstSeen[a] < firstSeen[b]
+	}
+	return a < b
+}
+
+// setRepOf 取集哈希的等价类代表（未登记即自身）。
+func (c *canonicalIndex) setRepOf(h string) string {
+	if r, ok := c.setRep[h]; ok && r != "" {
+		return r
+	}
+	return h
 }
 
 // runDecisions 引擎入口：装载 → 提值 → 判定 → 装配。包级函数以便
