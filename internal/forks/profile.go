@@ -39,6 +39,16 @@ type IniKeyPolicy struct {
 	Locked []string // 红灯硬锁定键（Token/Username 等，永不同步、UI 不可勾选）
 }
 
+// EmbeddedDefault describes fork-local embedded state that must exist on a
+// newly projected row. Values are kept as data so the deploy core does not
+// encode a fork's model types or defaults.
+type EmbeddedDefault struct {
+	ParentClass string
+	Property    string
+	Class       string
+	Float64     map[string]float64
+}
+
 // ForkProfile 是单个 fork 的静态差异声明（design.md §4.3）。
 type ForkProfile struct {
 	ID           string // "lazer" | "delta" | "ez2lazer" | "g0v0" | "stable"
@@ -65,6 +75,8 @@ type ForkProfile struct {
 	BeatmapServerRealm string
 	// ExtColumns 本 fork 在官方基线之外追加的列（表名 → 列名；Ez 的 10 列）。
 	ExtColumns map[string][]string
+	// EmbeddedDefaults 是投放时需要创建的 fork-local embedded 记录及其默认值。
+	EmbeddedDefaults []EmbeddedDefault
 	// ExtTables 本 fork 专有表（Ez 7 张技能表）。
 	ExtTables []string
 	// OwnRulesets 专有规则集 ShortName（Ez: bms；g0v0 市场规则集 ShortName
@@ -263,6 +275,17 @@ var profiles = []ForkProfile{
 			"BeatmapSet": {"ExternalContentRoot", "HostingKind"},
 			"Ruleset":    {"LastAppliedXxySrVersion", "LastAppliedManiaSkillVersion"},
 		},
+		EmbeddedDefaults: []EmbeddedDefault{{
+			ParentClass: "Beatmap",
+			Property:    "EzRatingData",
+			Class:       "EzRatingData",
+			Float64: map[string]float64{
+				"OfficialSR": -1, "OfficialPP": -1,
+				"SunnySR": -1, "SunnyPP": -1,
+				"PppSR": -1, "PppPP": -1,
+				"MinaSR": -1, "MinaPP": -1,
+			},
+		}},
 		// 7 张技能系列表，全部是派生分析缓存、可由 Ez 重算（fork-ez2lazer §2.5）。
 		ExtTables: []string{
 			"EzBeatmapSkillValue", "EzPlayerSkillValue", "EzDanEstimate",
