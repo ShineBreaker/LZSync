@@ -12,6 +12,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -32,6 +33,14 @@ func gimmickEnv(t *testing.T) (*hub.Store, forks.LibraryRef, *filestore.Store, f
 	seed, err := fixture.DeltaGimmickSeed()
 	if err != nil {
 		t.Fatalf("DeltaGimmickSeed: %v", err)
+	}
+	// hub 载荷带 Guid（realm 端投影的真实形态；缺 Guid 的载荷是 legacy 端
+	// 投影，写入器按 SetLegacyGradePayload 跳过）。确定性派生，源库行同 Guid。
+	for i := range seed.BeatmapSets {
+		seed.BeatmapSets[i].ID = fmt.Sprintf("65%06d-1111-4111-8111-111111111111", i)
+		for j := range seed.BeatmapSets[i].Beatmaps {
+			seed.BeatmapSets[i].Beatmaps[j].ID = fmt.Sprintf("66%06d-2222-4222-8222-%012d", i, j)
+		}
 	}
 	refSrc, err := fixture.Build(ctx, fixture.Spec{
 		ForkID: fixture.ForkDelta, SchemaVersion: fixture.VersionDelta,

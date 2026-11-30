@@ -407,3 +407,42 @@ func TestKeyBindingActionAllowedIntersection(t *testing.T) {
 		t.Errorf("源端自身域越界拒绝不应加前缀: %q", r)
 	}
 }
+
+// TestSetLegacyOriginReject legacy 来源谱面集载荷的全局交集拒绝：只有
+// Storage==Legacy 的注册 fork 命中；realm 端与未登记来源放行。
+func TestSetLegacyOriginReject(t *testing.T) {
+	if r := SetLegacyOriginReject("stable"); r == "" {
+		t.Fatal("stable（legacy 端）来源应被拒绝")
+	}
+	for _, f := range []string{"lazer", "delta", "ez2lazer", "g0v0", "", "not-a-fork"} {
+		if r := SetLegacyOriginReject(f); r != "" {
+			t.Errorf("来源 %q 不应拒绝: %s", f, r)
+		}
+	}
+}
+
+// TestSetLegacyGradePayload 载荷级判定：任一难度缺 Guid 即 legacy 级；
+// 全带 Guid 的 realm 投影放行。
+func TestSetLegacyGradePayload(t *testing.T) {
+	good := hub.BeatmapSet{Beatmaps: []hub.Beatmap{{ID: "a"}, {ID: "b"}}}
+	if SetLegacyGradePayload(good) {
+		t.Error("全带 Guid 的载荷不应判 legacy 级")
+	}
+	bad := hub.BeatmapSet{Beatmaps: []hub.Beatmap{{ID: "a"}, {ID: ""}}}
+	if !SetLegacyGradePayload(bad) {
+		t.Error("缺 Guid 的难度应判 legacy 级")
+	}
+}
+
+// TestSkinIntersectionRejectEmptyID 皮肤载荷缺 Guid → 拒绝（legacy 端目录
+// 投影，realm Skin 以 Guid 为主键）。
+func TestSkinIntersectionRejectEmptyID(t *testing.T) {
+	sk := hub.Skin{ID: "", Hash: "h", Name: "legacy skin"}
+	if r := SkinIntersectionReject(sk, []string{"lazer"}); r == "" {
+		t.Fatal("缺 Guid 的皮肤载荷应被拒绝")
+	}
+	sk.ID = "11111111-2222-3333-4444-555555555555"
+	if r := SkinIntersectionReject(sk, []string{"lazer"}); r != "" {
+		t.Errorf("带 Guid 的正常皮肤不应拒绝: %s", r)
+	}
+}

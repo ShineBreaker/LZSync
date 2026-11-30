@@ -131,6 +131,14 @@ func (w *skinWriter) exec(sk hub.Skin, action Action, restore bool) (applied, sk
 	if w.absent {
 		return applied{}, skipStat{reason: w.absentWhy, count: 1}, "", nil
 	}
+	// 载荷缺 Guid（legacy 端目录投影）：Skin 以 Guid 为主键，空主键第二行
+	// 即撞。按跳过计数（判定面 SkinIntersectionReject 的对偶兜底）。
+	if sk.ID == "" {
+		return applied{}, skipStat{
+			reason: fmt.Sprintf("皮肤 %q 载荷缺 Guid（legacy 端目录投影），realm 端不投放", sk.Name),
+			count:  1,
+		}, "", nil
+	}
 	if sk.Protected {
 		return applied{}, skipStat{reason: fmt.Sprintf("皮肤 %q 是 Protected 内置皮肤（固定 Guid 四端自备，不投放）", sk.Name), count: 1}, "", nil
 	}

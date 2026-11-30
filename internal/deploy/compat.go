@@ -265,10 +265,14 @@ func ScoreIntersectionReject(sc hub.Score, peers []string) string {
 }
 
 // SkinIntersectionReject 皮肤对全部目标端的兼容性预检（§0.2-B1 收全的
-// 出口对偶）：Protected 内置皮肤与命中任一已注册 fork 专有指纹的皮肤
-// 永不导出（它们是宿主 fork 的固定自备物，跨端投放无收益且会污染目标
-// 皮肤库）。peers 形参为同构签名留位——规则本身与端无关。
+// 出口对偶）：Protected 内置皮肤、命中任一已注册 fork 专有指纹的皮肤、
+// 以及缺 Guid 的载荷（legacy 端目录投影——realm Skin 行以 Guid 为主键，
+// 空主键第二行即撞）永不导出。peers 形参为同构签名留位——规则本身与端
+// 无关。
 func SkinIntersectionReject(sk hub.Skin, peers []string) string {
+	if sk.ID == "" {
+		return fmt.Sprintf("皮肤 %q 载荷缺 Guid（legacy 端目录投影），realm 端不投放", sk.Name)
+	}
 	if sk.Protected {
 		return fmt.Sprintf("皮肤 %q 是 Protected 内置皮肤（固定 Guid 四端自备，不投放）", sk.Name)
 	}
@@ -283,6 +287,30 @@ func SkinIntersectionReject(sk hub.Skin, peers []string) string {
 		}
 	}
 	return ""
+}
+
+// SetLegacyOriginReject 谱面集载荷来源为 legacy（文件系统）端时的全局
+// 交集拒绝（§0-B3「任一端拒绝即不向任何端导出」）：legacy 收集器从
+// osu!.db / Songs 解析的载荷没有难度 Guid、星数、日期（投放后客户端尚未
+// 导入时连 BeatmapID 都是 0），写进 realm 端要么撞空 Guid 主键整批回滚
+// （真机 Ez2Lazer 现场：第 4 批起每轮中止，皮肤等后续板块永远 NotRun），
+// 要么落下客户端会去"修正"的空壳行。非 legacy / 未登记来源放行。
+func SetLegacyOriginReject(originFork string) string {
+	if p, ok := forks.Profile(originFork); ok && p.Storage == forks.StorageLegacy {
+		return fmt.Sprintf("谱面集载荷来自 legacy 端 %s（无难度 Guid/星数/日期），realm 端不投放；请在 realm 端导入后再同步", originFork)
+	}
+	return ""
+}
+
+// SetLegacyGradePayload 载荷级同款判定（写入器兜底，不依赖 hub 的
+// origin_fork）：任一难度缺 Guid 即视为 legacy 级载荷。
+func SetLegacyGradePayload(bs hub.BeatmapSet) bool {
+	for i := range bs.Beatmaps {
+		if bs.Beatmaps[i].ID == "" {
+			return true
+		}
+	}
+	return false
 }
 
 // ModPresetIntersectionReject 模组预设对全部目标端的兼容性预检

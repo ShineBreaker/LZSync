@@ -1038,6 +1038,8 @@ func TestDeployDoesNotClearResolvedBeatmapOnlineID(t *testing.T) {
 	if err != nil {
 		t.Fatalf("MaterializeSet: %v", err)
 	}
+	set.ID = "44444444-4444-4444-8444-444444444444"
+	set.Beatmaps[0].ID = "44444445-5555-4555-8555-555555555555"
 	ref, err := fixture.Build(ctx, fixture.Spec{
 		ForkID: fixture.ForkG0v0, SchemaVersion: fixture.VersionG0v0,
 		DataDir: t.TempDir(),

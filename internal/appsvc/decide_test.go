@@ -45,6 +45,7 @@ func decideFixtureWithHub(t *testing.T) (*decideInput, *hub.Store) {
 		canon: &canonicalIndex{
 			collections: map[string]string{},
 			sets:        map[string]bool{},
+			setOrigin:   map[string]string{},
 			setRep:      map[string]string{},
 			skins:       map[string]string{},
 			scores:      map[string]string{},
@@ -512,7 +513,7 @@ func TestAssembleTombstoneGoesToRestore(t *testing.T) {
 	in.sources = []string{"A"}
 	in.targets = []string{"A", "B"}
 	in.live = map[string]bool{"A": true, "B": true}
-	in.canon.skins["sk1"] = `{"Hash":"sk1","Name":"s"}`
+	in.canon.skins["sk1"] = `{"ID":"11111111-2222-3333-4444-555555555555","Hash":"sk1","Name":"s"}`
 	in.tombs["B"] = map[hub.EntityKind]map[string]int64{
 		hub.KindSkin: {"sk1": 123},
 	}
@@ -687,6 +688,69 @@ func TestAssembleEquivalentStableCopyDoesNotReplaceLazer(t *testing.T) {
 	}
 	if out.pending.Conflicts != 0 {
 		t.Errorf("不应计冲突: %+v", out.pending)
+	}
+}
+
+// --- legacy 来源载荷不进 realm 端（全局交集预检）---
+
+// TestAssembleLegacyOriginSetIsUnsupported：决定值哈希来自 legacy 端（无
+// 难度 Guid/星数/日期）→ 整个单位不向任何目标导出，计不支持（§0-B3）。
+// 现场对应：stable 客户端自动更新了谱面 → 判为 stable 变更 → 要用 stable
+// 载荷 version-replace lazer。
+func TestAssembleLegacyOriginSetIsUnsupported(t *testing.T) {
+	in := decideFixture(t)
+	in.kinds[hub.KindBeatmapSet] = true
+	in.sources = []string{"lazer", "stable"}
+	in.targets = []string{"ez2lazer", "lazer", "stable"}
+	in.live = map[string]bool{"ez2lazer": true, "lazer": true, "stable": true}
+	in.evidence["online:7"] = true
+	in.canon.sets["legacyH"] = true
+	in.canon.setOrigin["legacyH"] = "stable"
+	uk := unitKey{string(hub.KindBeatmapSet), "online:7", ""}
+	units := map[unitKey]*unitRow{uk: {
+		cur: map[string]unitVal{
+			"lazer":  {fp: `["lazerH"]`},
+			"stable": {fp: `["legacyH"]`},
+		},
+		base: map[string]string{
+			"lazer": `["lazerH"]`, "ez2lazer": hub.BaselineAbsent, "stable": hub.BaselineAbsent,
+		},
+	}}
+	out := assemblePlans(in, units, decideAll(units, in.sources, in.targets))
+	for _, f := range []string{"ez2lazer", "lazer"} {
+		if len(out.plans[f]) != 0 {
+			t.Errorf("%s 不应有计划项: %+v", f, out.plans[f])
+		}
+	}
+	if out.pending.Unsupported != 1 {
+		t.Errorf("Unsupported = %d，期望 1", out.pending.Unsupported)
+	}
+}
+
+// TestAssembleLegacySkinIsUnsupported：皮肤载荷缺 Guid（legacy 目录投影）
+// → 不出计划、计不支持；带 Guid 的同批皮肤照常 create。
+func TestAssembleLegacySkinIsUnsupported(t *testing.T) {
+	in := decideFixture(t)
+	in.kinds[hub.KindSkin] = true
+	in.sources = []string{"stable"}
+	in.targets = []string{"ez2lazer", "stable"}
+	in.live = map[string]bool{"ez2lazer": true, "stable": true}
+	in.canon.skins["legacySkin"] = `{"Hash":"legacySkin","Name":"junk.osk_FILES"}`
+	in.canon.skins["goodSkin"] = `{"ID":"11111111-2222-3333-4444-555555555555","Hash":"goodSkin","Name":"good"}`
+	units := map[unitKey]*unitRow{
+		{string(hub.KindSkin), "legacySkin", ""}: {cur: map[string]unitVal{"stable": {fp: "held"}}},
+		{string(hub.KindSkin), "goodSkin", ""}:   {cur: map[string]unitVal{"stable": {fp: "held"}}},
+	}
+	out := assemblePlans(in, units, decideAll(units, in.sources, in.targets))
+	var got []string
+	for _, it := range out.plans["ez2lazer"] {
+		got = append(got, it.ContentKey)
+	}
+	if len(got) != 1 || got[0] != "goodSkin" {
+		t.Fatalf("ez2lazer 皮肤计划 = %v，期望仅 goodSkin", got)
+	}
+	if out.pending.Unsupported != 1 {
+		t.Errorf("Unsupported = %d，期望 1", out.pending.Unsupported)
 	}
 }
 

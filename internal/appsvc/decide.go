@@ -713,6 +713,12 @@ func assemblePlans(in *decideInput, units map[unitKey]*unitRow,
 				continue
 			}
 			want := hashes[0]
+			// 全局交集预检（§0-B3）：legacy 来源载荷对 realm 端不可接受 →
+			// 整个单位不向任何目标导出（含同为缺席的 realm 目标），计不支持。
+			if r := deploy.SetLegacyOriginReject(in.canon.setOrigin[want]); r != "" {
+				out.pending.Unsupported++
+				continue
+			}
 			for _, t := range in.targets {
 				if !dec.writable[t] {
 					continue

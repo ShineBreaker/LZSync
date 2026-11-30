@@ -232,6 +232,15 @@ func (w *beatmapSetWriter) exec(bs hub.BeatmapSet, oldKey string, scope idScope,
 			count:  1,
 		}, "", nil
 	}
+	// 载荷级兜底（判定面 SetLegacyOriginReject 的对偶）：legacy 端投影的
+	// 难度行没有 Guid，按 Guid 主键新建第二行即撞主键整批回滚。按跳过
+	// 计数而非上抛，不让一条坏载荷拖垮同批其余项。
+	if SetLegacyGradePayload(bs) {
+		return applied{}, skipStat{
+			reason: fmt.Sprintf("谱面集 %s 载荷难度缺 Guid（legacy 端投影），realm 端不投放", hashPrefix(bs.Hash)),
+			count:  1,
+		}, "", nil
+	}
 	if action == ActionVersionReplace {
 		return w.execVersionReplace(bs, oldKey, scope)
 	}

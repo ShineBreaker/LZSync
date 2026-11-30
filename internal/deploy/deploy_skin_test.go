@@ -633,3 +633,69 @@ func TestDeploySkinSoftDeleteGuard(t *testing.T) {
 		}
 	})
 }
+
+// TestDeploySkinSkipLegacyGradePayload 写入器兜底：皮肤载荷缺 Guid（legacy
+// 端 Skins/ 目录投影——真机 stable 的 15 个皮肤与 3 个 .osk_FILES 残骸皆
+// 如此）按跳过计数，不撞空主键、不拖垮同批正常皮肤。
+func TestDeploySkinSkipLegacyGradePayload(t *testing.T) {
+	lib := mustLib(t)
+	ctx := context.Background()
+
+	files, skins := buildSkinFixture(t)
+	legacy, err := fixture.MaterializeSkin("junk.osk_FILES", "someone", []fixture.SkinFileMaterial{
+		{Filename: "skin.ini", Bytes: []byte("[General]\nName:junk.osk_FILES\n")},
+	}, files)
+	if err != nil {
+		t.Fatalf("MaterializeSkin(legacy): %v", err)
+	}
+	// legacy 级形态：ID 空（projectLegacySkin 不设 ID）。
+	legacySkin := hub.Skin{Hash: legacy.Hash, Name: legacy.Name, Creator: legacy.Creator, Files: legacy.Files}
+
+	refB, err := fixture.Build(ctx, fixture.Spec{
+		ForkID: fixture.ForkLazer, SchemaVersion: fixture.VersionLazer,
+		DataDir: t.TempDir(), Seed: fixture.Seed{},
+	})
+	if err != nil {
+		t.Fatalf("fixture.Build(B): %v", err)
+	}
+	h := openMemHub(t)
+	applySnap(t, h, hub.Snapshot{ForkID: fixture.ForkDelta, CollectedAt: t0,
+		Skins: []hub.Skin{legacySkin, skins[0]}})
+	store, err := filestore.Open(filepath.Join(t.TempDir(), "store"))
+	if err != nil {
+		t.Fatalf("filestore.Open: %v", err)
+	}
+	fillStore(t, store, files)
+	plan, err := NewPlan(refB.ForkID, []PlanItem{
+		{Kind: hub.KindSkin, ContentKey: legacySkin.Hash, Action: ActionCreate, Summary: "legacy"},
+		{Kind: hub.KindSkin, ContentKey: skins[0].Hash, Action: ActionCreate, Summary: "good"},
+	})
+	if err != nil {
+		t.Fatalf("NewPlan: %v", err)
+	}
+	plan.Target = refB
+	report, err := NewRunner(Deps{Hub: h, Files: filestore.NewEngine(store)}).Deploy(ctx, plan, nil)
+	if err != nil {
+		t.Fatalf("Deploy: %v", err)
+	}
+	if len(report.FailedBatches) != 0 || len(report.Applied) != 1 || report.Applied[0].ContentKey != skins[0].Hash {
+		t.Fatalf("Applied = %+v Failed=%+v（期望仅正常皮肤落地）", report.Applied, report.FailedBatches)
+	}
+	skipped := 0
+	for _, st := range report.Skipped {
+		if strings.Contains(st.Reason, "载荷缺 Guid") {
+			skipped += st.Count
+		}
+	}
+	if skipped != 1 {
+		t.Errorf("缺 Guid 皮肤跳过计数 = %d（期望 1），Skipped=%+v", skipped, report.Skipped)
+	}
+	withSetReader(t, lib, refB.RealmPath, func(sr *setReader) {
+		if _, ok := readSkinRow(t, sr, legacySkin.Hash); ok {
+			t.Error("缺 Guid 皮肤不应落地目标库")
+		}
+		if _, ok := readSkinRow(t, sr, skins[0].Hash); !ok {
+			t.Error("正常皮肤应落地目标库")
+		}
+	})
+}

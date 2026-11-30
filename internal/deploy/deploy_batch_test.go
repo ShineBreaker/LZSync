@@ -477,3 +477,71 @@ func TestDriftGuardRollbackUnit(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestDeployLegacyGradeSetSkippedNotFatal 写入器兜底（现场回归
+// 2026-11-30：stable 来源载荷难度 Guid 全空 → 第二难度撞空主键 → 整批回滚
+// → Deploy 中止 → 皮肤等后续板块永远 NotRun）：同批里缺 Guid 的 legacy 级
+// 载荷按跳过计数，不撞主键、不拖垮同批正常项、不构成失败批。
+func TestDeployLegacyGradeSetSkippedNotFatal(t *testing.T) {
+	lib := mustLib(t)
+	ctx := context.Background()
+
+	files, sets := buildManySetsFixture(t, 2)
+	legacy, err := fixture.MaterializeSet(7999, "Legacy Artist", "Legacy Title", "mapperB",
+		[]fixture.DiffMaterial{
+			{Name: "Easy", OsuBytes: []byte("legacy set easy osu bytes")},
+			{Name: "Insane", OsuBytes: []byte("legacy set insane osu bytes")},
+		}, nil, files)
+	if err != nil {
+		t.Fatalf("MaterializeSet(legacy): %v", err)
+	}
+	// legacy 级形态：两难度 Guid 皆空（stable 目录投影，投放后未导入）。
+	if !SetLegacyGradePayload(legacy) {
+		t.Fatal("夹具构造失败：legacy 集应判 legacy 级")
+	}
+	h := openMemHub(t)
+	applySnap(t, h, hub.Snapshot{ForkID: fixture.ForkLazer, CollectedAt: t0,
+		BeatmapSets: []hub.BeatmapSet{legacy, sets[0], sets[1]}})
+	store := openStore(t)
+	fillStore(t, store, files)
+
+	refB, err := fixture.Build(ctx, fixture.Spec{
+		ForkID: fixture.ForkLazer, SchemaVersion: fixture.VersionLazer,
+		DataDir: t.TempDir(), Seed: fixture.Seed{},
+	})
+	if err != nil {
+		t.Fatalf("fixture.Build(B): %v", err)
+	}
+	plan, err := NewPlan(refB.ForkID, batchPlanItems([]hub.BeatmapSet{legacy, sets[0], sets[1]}, nil))
+	if err != nil {
+		t.Fatalf("NewPlan: %v", err)
+	}
+	plan.Target = refB
+	report, err := NewRunner(Deps{Hub: h, Files: filestore.NewEngine(store)}).Deploy(ctx, plan, nil)
+	if err != nil {
+		t.Fatalf("Deploy 不应整体失败（legacy 级载荷按跳过）: %v", err)
+	}
+	if len(report.FailedBatches) != 0 {
+		t.Fatalf("不应有失败批: %+v", report.FailedBatches)
+	}
+	if len(report.Applied) != 2 {
+		t.Fatalf("Applied = %+v（期望同批 2 个正常集落地）", report.Applied)
+	}
+	skipped := 0
+	for _, st := range report.Skipped {
+		if strings.Contains(st.Reason, "载荷难度缺 Guid") {
+			skipped += st.Count
+		}
+	}
+	if skipped != 1 {
+		t.Errorf("legacy 级载荷跳过计数 = %d（期望 1），Skipped=%+v", skipped, report.Skipped)
+	}
+	withSetReader(t, lib, refB.RealmPath, func(sr *setReader) {
+		if got := classRowCount(t, sr, "BeatmapSet"); got != 2 {
+			t.Errorf("BeatmapSet 行数 = %d（期望 2——legacy 集未落地）", got)
+		}
+		if _, ok := sr.readSetProjection(legacy.Hash); ok {
+			t.Error("legacy 级集不应落地目标库")
+		}
+	})
+}
