@@ -191,6 +191,22 @@ EzEnumHealthMode: Lazer=0, StableClassic=1, O2JamEasy=31, O2JamNormal=32,
 
 编码约定（注释原文）：共享低段 0=Lazer、1=StableClassic；规则集私有档 = 规则集 OnlineID × 10 起（Mania=3 → 31..39），其他规则集取自己的段（如 4x）。**官方库没有 JudgeMode/HealthMode 概念，任何非 0 值的语义官方都不存在。**
 
+### 2.8 EzRatingData embedded（ez 12 引入；2026-11-30 真机库取证）
+
+来源：本机 Ez2Lazer 2026.1115（ez 12）真实库 `client_52012.realm` 只读结构 dump（`cmd/schemadump`），非源码摘录（reference/ 已不在）。磁盘 schema 为 **52012**（52×1000+12）——§2.1 的 `EZ_REALM_SCHEMA_VERSION = 11` 已过时一条。
+
+| 项 | 取值 |
+|---|---|
+| 类 | `EzRatingData`，**RLM_CLASS_EMBEDDED**（无主键、随宿主行存取） |
+| 宿主列 | `Beatmap.EzRatingData`（Object 类型，单值链接，非集合） |
+| 列（8 个 double） | `OfficialSR`、`OfficialPP`、`SunnySR`、`SunnyPP`、`PppSR`、`PppPP`、`MinaSR`、`MinaPP` |
+| 客户端默认值 | 八列全为 **-1**（未算）；真机库中客户端随后异步回填 Official/Sunny/Ppp/Mina 各对的 SR/PP |
+| 行数 | 与 `Beatmap` 行 1:1（真机 931/931，修复后 null=0） |
+
+**客户端行为（2026-11-30 现场回归）**：选歌筛选（`EzRulesetReadout.StoredStar`）与启动回填（`populateMissingSunnyStarRatings`）对 `Beatmap.EzRatingData` **无条件解引用**——外部工具新建的 `Beatmap` 行若缺该 embedded 记录，客户端启动即 NullReference。
+
+**对同步工具的要求**：向 Ez 库新建 `Beatmap` 行必须同事务创建 `EzRatingData` embedded 并写八列 -1（工具只能写客户端默认值，不得发明评级）。本仓库把它登记为 `internal/forks` 的 `ForkProfile.EmbeddedDefaults`（数据驱动，deploy 内核不认识 Ez 模型），投放新建行时创建、`RepairBeatmapLeaderboards` 对既有缺失行补齐。
+
 ---
 
 ## 3. 设置差异（问题 3）
@@ -373,3 +389,4 @@ public static string GetStoragePath(this IFileInfo fileInfo)
 2. DIVA（ProjectDIVA）规则集 DLL 的存在、ShortName 与 OnlineID 取值（不在 Ez2Lazer 仓库；需到目标机器数据目录 `rulesets/` 验证）。
 3. `Ez2Lazer` 客户端更新渠道（Velopack Ez feed）的实际 URL——代码中未见硬编码，未确认（与本调研目标关系弱）。
 4. Ez 库中实际存在的 `StatisticsJson` 自定义键集合、Ez 独有 mod acronym 集合——需对真实用户库取样统计（本调研只有源码证据：官方侧解析会失败这一事实成立）。
+5. **ez 12（2026.1115）相对本文 §2 的整体漂移未重新调研**，2026-11-30 真机 `client_52012.realm` dump 可见的差异：① `EzRatingData` embedded（已补录 §2.8）；② 表族变化——新增 `EzAnalysisState`（pk `SystemId`，2 列）与 `EzChartDan`（pk `ID`，14 列），§2.5 列出的 `EzPlayerSkillValue` / `EzDanEstimate` / `EzPlayerSkillHistoryPoint` / `EzPlayerDanSkillsetValue` / `EzBeatmapChartDan` 在真机库中**不存在**（疑为 ez 12 合并 `EZ_ANALYSIS_STORAGE_REDESIGN` 后改走独立 sqlite）；③ 内置 Protected 皮肤现为 7 个：官方 4 个 + `[Ez] "Ez2Circle" (2025)`（Guid `fc372386-381d-4f8e-897a-c1d89ef39f9c`）、`[Ez] "Pro Style" (2026)`（`1e70839c-c0d8-4dbf-b747-0c08c89d412b`）、`[SBI] "Strength Bond Intensity" (2026)`（`fc372386-381d-4f8e-897a-c1d89ef39f2c`）——后两个 GUID 可补进 `ForkProfile.OwnSkins`。`internal/forks` 的 `DiskVersion` 仍为 52011：Ez 身份靠 `ExtTables` 指纹（`EzBeatmapSkillValue` 仍在）与文件名版本编码判定，功能未受影响，但 fixture 与 profile 的版本号待随重新调研一并抬到 52012。
