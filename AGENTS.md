@@ -8,21 +8,21 @@ LZSync：管理同一台机器上多个 osu!lazer fork（官方 lazer、DeltaLaz
 
 ## 目录
 
-| 路径 | 内容 |
-|---|---|
-| `internal/realmc` | purego→realm-core C API 纯绑定层（不 import 任何领域包） |
-| `internal/forks` | 四端 ForkProfile 注册表与身份识别（全部 fork 知识只存在于此包数据） |
-| `internal/hub` | SQLite 中枢（版本链/tombstone/origin_fork/对账查询） |
-| `internal/{collect,deploy}` | 收集/投放编排 |
-| `internal/{filestore,guard}` | 内容寻址仓与链接分级、进程守卫与备份 |
-| `internal/{diff,fixture,itests}` | 对账查询、测试库构造器、集成验收断言 |
-| `internal/appsvc` + `src/` + `main.go` | mygo Bind 服务层与 vanilla TS 前端（同步台 / 资料库 / 设置，UI 规范见 `docs/ui-spec.md`） |
-| `docs/design.md` | 施工蓝图：**§0 产品行为模型（B1-B12、三方判定、一轮流程、G 差距清单）优先级最高**，其后 18 硬约束 + HB1-HB4；改同步行为/内核前必读 |
-| `docs/research/` | 四端差异的唯一事实源（自包含，reference/ 已删除） |
-| `GLOSSARY.md` / `docs/adr/` | 领域术语表与架构决策记录 |
-| `justfile` / `manifest.scm` / `lzsync.scm` | 开发指令封装 / guix 开发环境（direnv use guix 加载）/ guix 打包定义（`guix build -f lzsync.scm`） |
-| `scripts/fetch-librealm.sh` / `build-librealm.sh` | native 库可复现获取（钉死 realm-core 20.1.1）/ CI 三平台构建 |
-| `.github/workflows/release.yml` | 推 `v*` tag 即发版：deb/rpm/AppImage/exe/dmg（CHANGELOG.md 摘 notes） |
+| 路径                                              | 内容                                                                                                                               |
+| ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `internal/realmc`                                 | purego→realm-core C API 纯绑定层（不 import 任何领域包）                                                                           |
+| `internal/forks`                                  | 四端 ForkProfile 注册表与身份识别（全部 fork 知识只存在于此包数据）                                                                |
+| `internal/hub`                                    | SQLite 中枢（版本链/tombstone/origin_fork/对账查询）                                                                               |
+| `internal/{collect,deploy}`                       | 收集/投放编排                                                                                                                      |
+| `internal/{filestore,guard}`                      | 内容寻址仓与链接分级、进程守卫与备份                                                                                               |
+| `internal/{diff,fixture,itests}`                  | 对账查询、测试库构造器、集成验收断言                                                                                               |
+| `internal/appsvc` + `src/` + `main.go`            | mygo Bind 服务层与 vanilla TS 前端（同步台 / 资料库 / 设置，UI 规范见 `docs/ui-spec.md`）                                          |
+| `docs/design.md`                                  | 施工蓝图：**§0 产品行为模型（B1-B12、三方判定、一轮流程、G 差距清单）优先级最高**，其后 18 硬约束 + HB1-HB4；改同步行为/内核前必读 |
+| `docs/research/`                                  | 四端差异的唯一事实源（自包含，reference/ 已删除）                                                                                  |
+| `GLOSSARY.md` / `docs/adr/`                       | 领域术语表与架构决策记录                                                                                                           |
+| `justfile` / `manifest.scm` / `lzsync.scm`        | 开发指令封装 / guix 开发环境（direnv use guix 加载）/ guix 打包定义（`guix build -f lzsync.scm`）                                  |
+| `scripts/fetch-librealm.sh` / `build-librealm.sh` | native 库可复现获取（钉死 realm-core 20.1.1）/ CI 三平台构建                                                                       |
+| `.github/workflows/release.yml`                   | 推 `v*` tag 即发版：deb/rpm/AppImage/exe/dmg（CHANGELOG.md 摘 notes）                                                              |
 
 ## 常用命令（justfile，门禁）
 
@@ -50,7 +50,7 @@ just dev         # mygo dev 热重载（vite 5173）
 ## 协作约定
 
 - 修改前先读本文件、`docs/design.md` 相关章节与 `GLOSSARY.md` 术语。
-- 保持改动最小化，沿用现有风格；完成一小部分即 commit 一次（规范见 `~/.config/git/gitmessage`，带 Assisted-by trailer，不自动 push）。
+- 保持改动最小化，沿用现有风格；完成一小部分即 commit 一次（规范见 `~/.config/git/gitmessage`）。
 - 必须使用 direnv 套件来进行环境管理，若 manifest.scm 存在时则优先利用它来管理环境（改 manifest.scm 后 `direnv reload` 生效；webview 运行库与工具链全部声明其中）。
 
 ## 已知坑
