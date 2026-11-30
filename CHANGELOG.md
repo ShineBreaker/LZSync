@@ -5,6 +5,29 @@
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-01
+
+同步引擎三处语义修正（谱面集版本等价、legacy 载荷全局交集、批失败边界）与 Ez2Lazer ez 12 兼容修复。起因是五端同步后 Ez2Lazer 零皮肤、谱面集只落到 168/3243——根因是一条 stable 回环而非皮肤本身（ADR-0004「2026-11-30 语义修正」）。
+
+### 新增
+
+- **谱面集版本等价**：难度 MD5 集合全同的集哈希视为同一版本，判定值取等价类代表（优先 realm 来源）。lazer 的集哈希是导入缓存、谱面更新后不重算，stable 目录复算会得到不同哈希；此前二者被当成两个版本，投进 stable 的集被重收集成「新版本」要回灌 lazer（真机 791 个 version-replace），现归零。
+- **ForkProfile.EmbeddedDefaults**：fork 本地 embedded 记录以数据声明（deploy 内核不认识具体 fork），投放新建行时同事务创建；Ez2Lazer 首条登记 `Beatmap.EzRatingData`（八列 -1）。
+- `cmd/schemadump`：只读导出 realm 结构（embedded 宿主、EzRatingData 缺失统计）的诊断工具。
+
+### 修复
+
+- **Ez2Lazer ez 12 启动崩溃**：LZSync 投放新建的 Beatmap 行缺 `EzRatingData` embedded，客户端选歌筛选与启动回填无条件解引用即 NullReference。现新建行必带；`RepairBeatmapLeaderboards` 对既有缺失行补齐（幂等）。
+- **legacy 来源载荷不进 realm 端**：stable 投影的谱面集/皮肤没有 Guid、星数、日期，写入 realm 按空 Guid 主键新建第二行即撞、整批回滚。现按全局交集计不支持（「请在 realm 端导入后再同步」），写入器以缺 Guid 兜底跳过、不拖垮同批。
+- **单项级批失败只停同板块**：此前任一批失败 `Deploy` 整端中止且不上报失败批，谱面集之后排队的皮肤/成绩/键位整轮不执行（Ez2Lazer 零皮肤的直接原因）。现系统性失败（取消 / DriftGuard / 回滚未完成 / 事务环境）仍整端中止，批内单项写入异常且干净回滚只放弃同 kind 后续批；主页面该端显示 ✕ 并给出失败批摘要。
+- **计划项确定性排序**：按（板块切批顺序，内容键）排序后切批，批成员不再每轮随机，「从失败处重续」可复现。
+- **守卫**：识别 `Ez2osu!` 进程名。
+
+### 构建与发布
+
+- **版本号**：`mygo.config.ts` 与 `lzsync.scm` 同步升至 `1.4.0`。
+- **验证**：四道门禁全绿；真实 hub 只读复判：lazer 谱面集写入 791→0、Ez2Lazer 计划载荷全部 realm 来源、任一端计划零 legacy 级载荷。
+
 ## [1.3.0] - 2026-11-30
 
 同步目标缺口补齐与一批写入安全加固：收集、投放、文件仓和守卫链路的错误上报与边界检查收紧。
