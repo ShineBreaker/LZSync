@@ -81,6 +81,7 @@ type beatmapSetWriter struct {
 	usageCK, userCK, diffCK, usCK                  uint32
 	setCols, bmCols, mdCols, fileCols, rulesetCols map[string]int64
 	usageCols, userCols, diffCols, usCols          map[string]int64
+	embeddedDefaults                               []embeddedDefaultWriter
 	setPK, bmPK, filePK                            bool
 	absent                                         bool
 	absentWhy                                      string
@@ -89,7 +90,14 @@ type beatmapSetWriter struct {
 	diffSkips map[string]int
 }
 
-func prepareBeatmapSetWriter(r *realmc.Realm) (*beatmapSetWriter, error) {
+type embeddedDefaultWriter struct {
+	property int64
+	class    uint32
+	columns  map[string]int64
+	values   map[string]float64
+}
+
+func prepareBeatmapSetWriter(r *realmc.Realm, forkID string) (*beatmapSetWriter, error) {
 	w := &beatmapSetWriter{r: r, diffSkips: map[string]int{}}
 	w.setCols, w.bmCols, w.mdCols = map[string]int64{}, map[string]int64{}, map[string]int64{}
 	w.fileCols, w.rulesetCols = map[string]int64{}, map[string]int64{}
@@ -137,6 +145,37 @@ func prepareBeatmapSetWriter(r *realmc.Realm) (*beatmapSetWriter, error) {
 		for _, name := range c.want {
 			if key, err := r.FindProperty(ck, name); err == nil {
 				c.cols[name] = key
+			}
+		}
+	}
+	if profile, ok := forks.Profile(forkID); ok {
+		for _, spec := range profile.EmbeddedDefaults {
+			if spec.ParentClass != "Beatmap" {
+				continue
+			}
+			// 父列直接按 class key 寻址：白名单只管同步列，fork 本地
+			// embedded 列不在其中。
+			prop, err := r.FindProperty(w.bmCK, spec.Property)
+			if err != nil {
+				continue
+			}
+			class, err := r.FindClass(spec.Class)
+			if err != nil {
+				continue
+			}
+			columns := make(map[string]int64, len(spec.Float64))
+			for name := range spec.Float64 {
+				key, err := r.FindProperty(class, name)
+				if err != nil {
+					columns = nil
+					break
+				}
+				columns[name] = key
+			}
+			if columns != nil && len(columns) == len(spec.Float64) {
+				w.embeddedDefaults = append(w.embeddedDefaults, embeddedDefaultWriter{
+					property: prop, class: class, columns: columns, values: spec.Float64,
+				})
 			}
 		}
 	}
@@ -1144,6 +1183,9 @@ func (w *beatmapSetWriter) createBeatmap(bm hub.Beatmap, setObj, rsObj realmObje
 			}
 		}
 	}
+	if err := w.initializeEmbeddedDefaults(bmObj); err != nil {
+		return fail(fmt.Errorf("deploy: 初始化难度 %s 端本地记录: %w", bm.DifficultyName, err))
+	}
 
 	if err := w.r.SetLinkedObject(bmObj, w.bmCols["Ruleset"], rsObj); err != nil {
 		return fail(fmt.Errorf("deploy: 链难度 %s → Ruleset: %w", bm.DifficultyName, err))
@@ -1219,6 +1261,105 @@ func (w *beatmapSetWriter) createBeatmap(bm hub.Beatmap, setObj, rsObj realmObje
 		return fail(fmt.Errorf("deploy: 链难度 %s → BeatmapSet: %w", bm.DifficultyName, err))
 	}
 	return bmObj, nil
+}
+
+func (w *beatmapSetWriter) initializeEmbeddedDefaults(obj realmObjectPtr) error {
+	for _, spec := range w.embeddedDefaults {
+		embedded, err := w.r.SetEmbedded(obj, spec.property)
+		if err != nil {
+			return err
+		}
+		for name, value := range spec.values {
+			if err := w.r.SetFloat64(embedded, spec.columns[name], value); err != nil {
+				w.r.ReleaseObject(embedded)
+				return fmt.Errorf("写 %s: %w", name, err)
+			}
+		}
+		w.r.ReleaseObject(embedded)
+	}
+	return nil
+}
+
+// forEachBeatmapMissingEmbedded 遍历目标库全部 BeatmapSet → Beatmaps，
+// 对每个难度行找出缺失的 embedded 默认记录（按 Profile 声明顺序），交给
+// visit 处理；返回访问过的难度行数。len(embeddedDefaults)==0 时直接返回。
+func (w *beatmapSetWriter) forEachBeatmapMissingEmbedded(visit func(bm realmObjectPtr, missing []embeddedDefaultWriter) error) (int, error) {
+	if len(w.embeddedDefaults) == 0 {
+		return 0, nil
+	}
+	visited := 0
+	err := w.r.ForEach(w.setCK, func(setObj realmObjectPtr) error {
+		lst, err := w.r.GetList(setObj, w.setCols["Beatmaps"])
+		if err != nil {
+			return err
+		}
+		defer lst.Close()
+		n, err := lst.Size()
+		if err != nil {
+			return err
+		}
+		for i := uint64(0); i < n; i++ {
+			bm, err := lst.GetLinkedObject(i)
+			if err != nil {
+				return err
+			}
+			if bm == nil {
+				continue
+			}
+			visited++
+			var missing []embeddedDefaultWriter
+			for _, spec := range w.embeddedDefaults {
+				embedded, err := w.r.GetLinkedObject(bm, spec.property)
+				if err != nil {
+					w.r.ReleaseObject(bm)
+					return err
+				}
+				if embedded == nil {
+					missing = append(missing, spec)
+				} else {
+					w.r.ReleaseObject(embedded)
+				}
+			}
+			if len(missing) > 0 {
+				if err := visit(bm, missing); err != nil {
+					w.r.ReleaseObject(bm)
+					return err
+				}
+			}
+			w.r.ReleaseObject(bm)
+		}
+		return nil
+	})
+	return visited, err
+}
+
+// countMissingEmbeddedDefaults 统计缺失任一 embedded 默认记录的难度行数
+// （只读探测：决定修复是否需要备份与写事务）。
+func (w *beatmapSetWriter) countMissingEmbeddedDefaults() (int, error) {
+	missing := 0
+	_, err := w.forEachBeatmapMissingEmbedded(func(realmObjectPtr, []embeddedDefaultWriter) error {
+		missing++
+		return nil
+	})
+	return missing, err
+}
+
+// repairMissingEmbeddedDefaults 为缺失的难度行按声明补建 embedded 默认记录
+// （客户端默认值，不是工具发明的取值），返回修复的行数。
+func (w *beatmapSetWriter) repairMissingEmbeddedDefaults() (int, error) {
+	fixed := 0
+	_, err := w.forEachBeatmapMissingEmbedded(func(bm realmObjectPtr, missing []embeddedDefaultWriter) error {
+		saved := w.embeddedDefaults
+		w.embeddedDefaults = missing
+		err := w.initializeEmbeddedDefaults(bm)
+		w.embeddedDefaults = saved
+		if err != nil {
+			return err
+		}
+		fixed++
+		return nil
+	})
+	return fixed, err
 }
 
 // createMetadata 新建一行 BeatmapMetadata（C2 白名单全列：标量 + Author

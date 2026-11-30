@@ -88,7 +88,11 @@ func (r *Runner) RepairBeatmapLeaderboards(ctx context.Context, target forks.Lib
 	if err != nil {
 		return 0, fmt.Errorf("deploy: 打开目标库 %s: %w", target.RealmPath, err)
 	}
-	snaps, err := readBeatmapSnaps(ro)
+	snaps, err := readBeatmapSnaps(ro, target.ForkID)
+	missingEmbedded, embeddedErr := countMissingEmbeddedDefaults(ro, target.ForkID)
+	if err == nil {
+		err = embeddedErr
+	}
 	if closeErr := ro.Close(); closeErr != nil && err == nil {
 		err = fmt.Errorf("deploy: 关闭目标库只读句柄: %w", closeErr)
 	}
@@ -99,7 +103,7 @@ func (r *Runner) RepairBeatmapLeaderboards(ctx context.Context, target forks.Lib
 	if err != nil {
 		return 0, err
 	}
-	if len(reps) == 0 {
+	if len(reps) == 0 && missingEmbedded == 0 {
 		return 0, nil
 	}
 	if _, err := backupTarget(r.deps.Backups, target.RealmPath); err != nil {
@@ -126,15 +130,23 @@ func (r *Runner) RepairBeatmapLeaderboards(ctx context.Context, target forks.Lib
 	return n, nil
 }
 
-func readBeatmapSnaps(realm *realmc.Realm) ([]beatmapSnap, error) {
+func readBeatmapSnaps(realm *realmc.Realm, forkID string) ([]beatmapSnap, error) {
 	if err := realm.BeginRead(); err != nil {
 		return nil, err
 	}
-	w, err := prepareBeatmapSetWriter(realm)
+	w, err := prepareBeatmapSetWriter(realm, forkID)
 	if err != nil || w == nil || w.absent {
 		return nil, err
 	}
 	return w.snapshotBeatmaps()
+}
+
+func countMissingEmbeddedDefaults(realm *realmc.Realm, forkID string) (int, error) {
+	w, err := prepareBeatmapSetWriter(realm, forkID)
+	if err != nil || w == nil || w.absent {
+		return 0, err
+	}
+	return w.countMissingEmbeddedDefaults()
 }
 
 func (r *Runner) repairBeatmapLeaderboards(ctx context.Context, realm *realmc.Realm, targetFork string) (n int, retErr error) {
@@ -147,7 +159,7 @@ func (r *Runner) repairBeatmapLeaderboards(ctx context.Context, realm *realmc.Re
 			retErr = errors.Join(retErr, rbErr)
 		}
 	}()
-	w, err := prepareBeatmapSetWriter(realm)
+	w, err := prepareBeatmapSetWriter(realm, targetFork)
 	if err != nil {
 		return 0, err
 	}
@@ -169,6 +181,11 @@ func (r *Runner) repairBeatmapLeaderboards(ctx context.Context, realm *realmc.Re
 	if err != nil {
 		return 0, err
 	}
+	ezN, err := w.repairMissingEmbeddedDefaults()
+	if err != nil {
+		return 0, err
+	}
+	n += ezN
 	if err := dg.finish(); err != nil {
 		return 0, err
 	}

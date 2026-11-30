@@ -307,3 +307,65 @@ func TestEzCompatFullChain(t *testing.T) {
 		}
 	})
 }
+
+// TestEzDeployCreatesEzRatingDataOnNewRows：真实 Ez2Lazer 2026.1115（ez 12）
+// 现场回归——LZSync 投放新建的 Beatmap 行缺 EzRatingData embedded，客户端
+// 启动回填与选歌筛选无条件解引用即 NullReference。全链：空 Ez 座 + lazer
+// 标准集 → 收集 → 计划（Ez 侧全部为 create）→ 投放 → 读回每个新难度行都
+// 带 EzRatingData 且八列为客户端默认 -1（fork-ez2lazer §2.8）。
+func TestEzDeployCreatesEzRatingDataOnNewRows(t *testing.T) {
+	lib := mustLib(t)
+	ctx := context.Background()
+	e := newEnv(t)
+
+	refEz := buildLib(t, fixture.ForkEz2Lazer, fixture.VersionEzDisk, fixture.Seed{})
+	e.collectInto(refEz)
+	lazerSeed, err := fixture.StandardSeed()
+	if err != nil {
+		t.Fatalf("StandardSeed: %v", err)
+	}
+	refLazer := buildLib(t, fixture.ForkLazer, fixture.VersionLazer, lazerSeed)
+	e.collectInto(refLazer)
+
+	plan, err := deploy.BuildPlan(ctx, e.hub, refEz, deploy.BuildOptions{Files: e.engine.Store})
+	if err != nil {
+		t.Fatalf("BuildPlan: %v", err)
+	}
+	wantSet := lazerSeed.BeatmapSets[0]
+	var setCreates int
+	for _, it := range plan.Items {
+		if it.Kind == hub.KindBeatmapSet && it.ContentKey == wantSet.Hash && it.Action == deploy.ActionCreate {
+			setCreates++
+		}
+	}
+	if setCreates != 1 {
+		t.Fatalf("标准集计划 create 项 = %d，期望 1（plan=%+v）", setCreates, plan.Items)
+	}
+	runner := deploy.NewRunner(deploy.Deps{
+		Hub: e.hub, Files: e.engine, Backups: e.backups, Guard: hermeticGuard(),
+	})
+	report, err := runner.Deploy(ctx, plan, nil)
+	if err != nil {
+		t.Fatalf("Deploy: %v（report=%+v）", err, report)
+	}
+	if len(report.FailedBatches) != 0 || len(report.NotRun) != 0 {
+		t.Fatalf("失败/未执行段非空: %+v / %+v", report.FailedBatches, report.NotRun)
+	}
+
+	withRO(t, lib, refEz.RealmPath, func(r *realmc.Realm) {
+		for _, bm := range wantSet.Beatmaps {
+			bmObj := findRowByString(t, r, "Beatmap", "Hash", bm.Hash)
+			ez, err := r.GetLinkedObject(bmObj, propKey(t, r, "Beatmap", "EzRatingData"))
+			if err != nil || ez == nil {
+				t.Fatalf("新建难度 %s 的 EzRatingData = %v err=%v（客户端会 NullReference）", bm.DifficultyName, ez, err)
+			}
+			for _, col := range []string{
+				"OfficialSR", "OfficialPP", "SunnySR", "SunnyPP", "PppSR", "PppPP", "MinaSR", "MinaPP",
+			} {
+				assertRealmFloat64(t, r, ez, "EzRatingData", col, -1, "新建难度 EzRatingData 客户端默认值")
+			}
+			r.ReleaseObject(ez)
+			r.ReleaseObject(bmObj)
+		}
+	})
+}

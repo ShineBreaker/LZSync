@@ -299,7 +299,7 @@ func (r *Runner) runBatch(ctx context.Context, realm *realmc.Realm, targetFork s
 		}
 		colMissing = colW.missingColumns()
 	case hub.KindBeatmapSet:
-		if setW, err = prepareBeatmapSetWriter(realm); err != nil {
+		if setW, err = prepareBeatmapSetWriter(realm, targetFork); err != nil {
 			return nil, nil, nil, err
 		}
 		setMissing = setW.missingColumns()
