@@ -6,5 +6,5 @@
 ;; - librealm（build/native/）日常直接取钉死产物；仅重建 realm-core 时才需
 ;;   scripts/fetch-librealm.sh 头注里的 gcc-toolchain@13 等重型工具，不进日常环境。
 (specifications->manifest
- (list "go" "bun" "just"
+ (list "go" "bun-bin" "just"
        "webkitgtk-for-gtk3" "glib" "gtk+" "libsecret"))
