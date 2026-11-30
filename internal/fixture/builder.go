@@ -542,6 +542,35 @@ func seedOneBeatmap(s *seeder, bm hub.Beatmap, set hub.BeatmapSet, setObj unsafe
 	}
 	s.r.ReleaseObject(usObj)
 
+	// EzRatingData embedded（仅 Ez 镜像有此类：真实客户端每个 Beatmap 行
+	// 都带、八个 double 列默认 -1，fork-ez2lazer §2.8）。客户端在选歌筛选
+	// 与启动回填处无条件解引用，投放新建行缺失即 NullReference。
+	if ezCk, err := s.class("EzRatingData"); err == nil {
+		ezKey, err := s.prop("Beatmap", "EzRatingData")
+		if err != nil {
+			return fail(err)
+		}
+		ezObj, err := s.r.SetEmbedded(bmObj, ezKey)
+		if err != nil {
+			return fail(err)
+		}
+		ezProps, err := s.r.Properties(ezCk)
+		if err != nil {
+			s.r.ReleaseObject(ezObj)
+			return fail(err)
+		}
+		for _, p := range ezProps {
+			if p.Type != realmc.PropTypeDouble {
+				continue
+			}
+			if err := s.r.SetFloat64(ezObj, p.Key, -1); err != nil {
+				s.r.ReleaseObject(ezObj)
+				return fail(err)
+			}
+		}
+		s.r.ReleaseObject(ezObj)
+	}
+
 	// Metadata 独立行（每难度一份）+ Author embedded + UserTags 列表。
 	md := bm.Metadata
 	if md.Title == "" && md.Artist == "" {

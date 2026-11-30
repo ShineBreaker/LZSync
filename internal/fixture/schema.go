@@ -165,15 +165,18 @@ func officialClasses(withOnlineAsset bool) []cl {
 	return classes
 }
 
-// applyEzExtensions 把 Ez 的 10 扩展列 + 7 张技能表并入官方基线
-// （fork-ez2lazer §2.4/§2.5；HostingKindInt 的 MapTo 磁盘名 = "HostingKind"）。
+// applyEzExtensions 把 Ez 的 10 扩展列 + 7 张技能表 + EzRatingData embedded
+// 并入官方基线（fork-ez2lazer §2.4/§2.5/§2.8；HostingKindInt 的 MapTo
+// 磁盘名 = "HostingKind"）。EzRatingData 由 ez 12 引入，客户端在选歌筛选
+// 与启动回填处无条件解引用，投放新建的 Beatmap 行必须携带。
 func applyEzExtensions(classes []cl) []cl {
 	byName := make(map[string]*cl, len(classes))
 	for i := range classes {
 		byName[classes[i].Name] = &classes[i]
 	}
 	byName["Beatmap"].Properties = append(byName["Beatmap"].Properties,
-		pd("XxyStarRating"), pd("PerformancePoints"), pb("HasVideo"), pb("HasStoryboard"))
+		pd("XxyStarRating"), pd("PerformancePoints"), pb("HasVideo"), pb("HasStoryboard"),
+		plink("EzRatingData", "EzRatingData"))
 	byName["Score"].Properties = append(byName["Score"].Properties,
 		pi("JudgeMode"), pi("HealthMode"))
 	byName["BeatmapSet"].Properties = append(byName["BeatmapSet"].Properties,
@@ -182,6 +185,10 @@ func applyEzExtensions(classes []cl) []cl {
 		pi("LastAppliedXxySrVersion"), pi("LastAppliedManiaSkillVersion"))
 
 	return append(classes, []cl{
+		{Name: "EzRatingData", Embedded: true, Properties: []p{ // §2.8
+			pd("OfficialSR"), pd("OfficialPP"), pd("SunnySR"), pd("SunnyPP"),
+			pd("PppSR"), pd("PppPP"), pd("MinaSR"), pd("MinaPP"),
+		}},
 		{Name: "EzBeatmapSkillValue", Properties: []p{ // §2.5
 			pu("ID"), ps("BeatmapHash"), pu("BeatmapId"), ps("SystemId"), ps("SkillId"),
 			pd("Value"), pi("AlgorithmVersion"), pt("ComputedAt"),

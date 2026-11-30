@@ -135,8 +135,8 @@ func TestSchemaForG0v0(t *testing.T) {
 
 func TestSchemaForEz52011(t *testing.T) {
 	m := classMap(t, ForkEz2Lazer, VersionEzDisk)
-	if len(m) != 23 {
-		t.Fatalf("ez 52011 class 数 = %d，期望 23（官方 16 含 embedded + Ez 7 表）", len(m))
+	if len(m) != 24 {
+		t.Fatalf("ez 52011 class 数 = %d，期望 24（官方 16 含 embedded + Ez 7 表 + EzRatingData embedded）", len(m))
 	}
 	// 10 扩展列（fork-ez2lazer §2.4）。
 	for _, tc := range []struct{ class, col string }{
@@ -155,10 +155,14 @@ func TestSchemaForEz52011(t *testing.T) {
 		"EzBeatmapSkillValue", "EzPlayerSkillValue", "EzDanEstimate",
 		"EzPlayerSkillHistoryPoint", "EzBeatmapChartSkillInfo",
 		"EzPlayerDanSkillsetValue", "EzBeatmapChartDan",
+		"EzRatingData",
 	} {
 		if _, ok := m[c]; !ok {
 			t.Errorf("ez 52011 缺技能表 %s", c)
 		}
+	}
+	if got := m["Beatmap"]["EzRatingData"]; got != realmc.PropTypeObject {
+		t.Errorf("Beatmap.EzRatingData 类型 = %d，期望 Object（指向 embedded EzRatingData）", got)
 	}
 	if got := m["Beatmap"]["XxyStarRating"]; got != PropTypeDouble {
 		t.Errorf("Beatmap.XxyStarRating 类型 = %d，期望 Double", got)
