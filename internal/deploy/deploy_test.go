@@ -87,6 +87,37 @@ func TestNewPlanValidation(t *testing.T) {
 	}
 }
 
+// TestNewPlanSortsByBatchOrder 计划项按（§3.3 批切分顺序，内容键）稳定
+// 排序：装配层遍历 map 出项，不排序则同一计划每轮批成员随机，「从失败处
+// 重续」不可复现。入参切片不动（排序副本）。
+func TestNewPlanSortsByBatchOrder(t *testing.T) {
+	in := []PlanItem{
+		{Kind: hub.KindScore, ContentKey: "s1", Action: ActionCreate},
+		{Kind: hub.KindSkin, ContentKey: "k2", Action: ActionCreate},
+		{Kind: hub.KindBeatmapSet, ContentKey: "b9", Action: ActionCreate},
+		{Kind: hub.KindSkin, ContentKey: "k1", Action: ActionCreate},
+		{Kind: hub.KindCollection, ContentKey: "c1", Action: ActionCreate},
+		{Kind: hub.KindBeatmapSet, ContentKey: "b1", Action: ActionCreate},
+	}
+	plan, err := NewPlan("lazer", in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, it := range plan.Items {
+		got = append(got, string(it.Kind)+"/"+it.ContentKey)
+	}
+	want := []string{"collection/c1", "beatmap_set/b1", "beatmap_set/b9", "skin/k1", "skin/k2", "score/s1"}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("计划项顺序 = %v，期望 %v", got, want)
+		}
+	}
+	if in[0].ContentKey != "s1" {
+		t.Error("入参切片不应被原地排序")
+	}
+}
+
 func TestGuidRoundtrip(t *testing.T) {
 	cases := []string{
 		"00000000-0000-0000-0000-000000000000",

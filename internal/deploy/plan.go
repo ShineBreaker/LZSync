@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strconv"
 
 	"lzsync/internal/filestore"
@@ -118,7 +119,34 @@ func NewPlan(targetFork string, items []PlanItem) (Plan, error) {
 				it.Kind, it.ContentKey)
 		}
 	}
-	return Plan{TargetFork: targetFork, Items: items}, nil
+	return Plan{TargetFork: targetFork, Items: sortedItems(items)}, nil
+}
+
+// kindBatchOrder 是 §3.3 的批切分顺序（splitKindBatches 同序），计划项
+// 按此再按内容键稳定排序：批的组成对同一计划恒定，「从失败处重续」
+// 才可复现（装配层遍历 map 出项，不排序则每轮批成员随机）。
+var kindBatchOrder = map[hub.EntityKind]int{
+	hub.KindCollection:     0,
+	hub.KindBeatmapSet:     1,
+	hub.KindSkin:           2,
+	hub.KindScore:          3,
+	hub.KindKeyBinding:     4,
+	hub.KindRulesetSetting: 5,
+	hub.KindModPreset:      6,
+}
+
+// sortedItems 返回按 (批切分顺序, 内容键) 稳定排序的副本；入参切片不动。
+func sortedItems(items []PlanItem) []PlanItem {
+	out := make([]PlanItem, len(items))
+	copy(out, items)
+	sort.SliceStable(out, func(i, j int) bool {
+		ki, kj := kindBatchOrder[out[i].Kind], kindBatchOrder[out[j].Kind]
+		if ki != kj {
+			return ki < kj
+		}
+		return out[i].ContentKey < out[j].ContentKey
+	})
+	return out
 }
 
 // BuildOptions BuildPlan 的勾选输入（§6.2 默认勾选规则的用户侧自由度）。
