@@ -82,34 +82,33 @@ func batchPlanItems(sets []hub.BeatmapSet, scores []hub.Score) []PlanItem {
 	return items
 }
 
-// buildMalformedScoreLib 畸形列目标库：delta 镜像 + Score.TotalScore 列
-// 声明为 String（正常 Int）。写入器 SetInt64 落到该列即类型错误 → 批内
-// 写入异常 → 整批回滚（S1）。库不播种（空库）——规则集行由写入器的
-// resolveRulesetObj 官方四规则集缺行新建面落地（§5.1）。
-func buildMalformedScoreLib(t *testing.T, lib *realmc.Library) forks.LibraryRef {
+// buildMalformedColumnLib 畸形列目标库：指定 fork 镜像 + 指定列声明为
+// 给定类型（与正常类型不同）。写入器或现场复核一碰到该列即类型错误 →
+// 批内写入异常 → 整批回滚（S1）。库不播种（空库）。
+func buildMalformedColumnLib(t *testing.T, lib *realmc.Library, forkID string, version uint64, class, col string, typ realmc.PropType) forks.LibraryRef {
 	t.Helper()
-	schema, err := fixture.SchemaFor(fixture.ForkDelta, fixture.VersionDelta)
+	schema, err := fixture.SchemaFor(forkID, version)
 	if err != nil {
-		t.Fatalf("SchemaFor(delta): %v", err)
+		t.Fatalf("SchemaFor(%s): %v", forkID, err)
 	}
 	hit := false
 	for i := range schema.Classes {
-		if schema.Classes[i].Name != "Score" {
+		if schema.Classes[i].Name != class {
 			continue
 		}
 		for j := range schema.Classes[i].Properties {
-			if schema.Classes[i].Properties[j].Name == "TotalScore" {
-				schema.Classes[i].Properties[j].Type = realmc.PropTypeString
+			if schema.Classes[i].Properties[j].Name == col {
+				schema.Classes[i].Properties[j].Type = typ
 				hit = true
 			}
 		}
 	}
 	if !hit {
-		t.Fatal("夹具构造失败：delta 镜像未找到 Score.TotalScore 列")
+		t.Fatalf("夹具构造失败：%s 镜像未找到 %s.%s 列", forkID, class, col)
 	}
 	dir := t.TempDir()
 	path := filepath.Join(dir, "client.realm")
-	r, err := lib.OpenWithSchema(path, schema, fixture.VersionDelta)
+	r, err := lib.OpenWithSchema(path, schema, version)
 	if err != nil {
 		t.Fatalf("建畸形列库: %v", err)
 	}
@@ -117,16 +116,26 @@ func buildMalformedScoreLib(t *testing.T, lib *realmc.Library) forks.LibraryRef 
 		t.Fatalf("关闭畸形列库: %v", err)
 	}
 	return forks.LibraryRef{
-		ForkID: fixture.ForkDelta, DataDir: dir, RealmPath: path,
-		DiskVersion: fixture.VersionDelta, VersionSource: forks.VersionFromOpen,
+		ForkID: forkID, DataDir: dir, RealmPath: path,
+		DiskVersion: version, VersionSource: forks.VersionFromOpen,
 	}
+}
+
+// buildMalformedScoreLib 畸形列目标库：delta 镜像 + Score.TotalScore 列
+// 声明为 String（正常 Int）。写入器 SetInt64 落到该列即类型错误 → 批内
+// 写入异常 → 整批回滚（S1）。库不播种（空库）——规则集行由写入器的
+// resolveRulesetObj 官方四规则集缺行新建面落地（§5.1）。
+func buildMalformedScoreLib(t *testing.T, lib *realmc.Library) forks.LibraryRef {
+	t.Helper()
+	return buildMalformedColumnLib(t, lib, fixture.ForkDelta, fixture.VersionDelta, "Score", "TotalScore", realmc.PropTypeString)
 }
 
 // TestDeployBatchModelMidwayFailure 畸形列触发中途批失败（§7-M2-6）：
 // 51 集（2 批）+ 501 成绩（2 批）→ 谱面集批 0/1 先提交（已提交批保留），
-// 成绩批 2 写 TotalScore 撞畸形列 → 整批回滚（Score 零行）并停止，批 3
-// 未执行 → 报告三段式：Applied=51 谱面集 / FailedBatches=[{2, 500 项,
-// 原因含列名}] / NotRun=1 项。
+// 成绩批 2 写 TotalScore 撞畸形列 → 整批回滚（Score 零行），同 kind 批 3
+// 未执行（成绩之后无其他 kind）→ 报告三段式：Applied=51 谱面集 /
+// FailedBatches=[{2, 500 项, 原因含列名}] / NotRun=1 项；Deploy 不返回
+// error（单项级失败，干净回滚）。
 func TestDeployBatchModelMidwayFailure(t *testing.T) {
 	lib := mustLib(t)
 	ctx := context.Background()
@@ -148,8 +157,8 @@ func TestDeployBatchModelMidwayFailure(t *testing.T) {
 	plan.Target = refB
 
 	report, err := NewRunner(Deps{Hub: h, Files: filestore.NewEngine(store)}).Deploy(ctx, plan, nil)
-	if err == nil {
-		t.Fatal("畸形列库投放应中途失败")
+	if err != nil {
+		t.Fatalf("单项级批失败不得整端中止（已提交批有效，失败事实在报告里）: %v", err)
 	}
 
 	// 三段式之「已提交批」：51 项全部为谱面集 create。
@@ -175,9 +184,22 @@ func TestDeployBatchModelMidwayFailure(t *testing.T) {
 	if !strings.Contains(fb.Reason, "TotalScore") {
 		t.Errorf("失败原因不含畸形列线索: %s", fb.Reason)
 	}
-	// 三段式之「未执行批清单」：第 501 个成绩（批 3）。
+	// 三段式之「未执行批清单」：第 501 个成绩（批 3，同 kind 后续批）。
 	if len(report.NotRun) != 1 || report.NotRun[0].Kind != hub.KindScore {
 		t.Fatalf("NotRun = %+v（期望恰 1 项成绩——批 3 未执行）", report.NotRun)
+	}
+	// 失败批在跳过统计里留痕（只看 Skipped 的界面也能察觉）+ 摘要非空。
+	var failedSkipped int
+	for _, st := range report.Skipped {
+		if strings.Contains(st.Reason, "整批回滚") {
+			failedSkipped += st.Count
+		}
+	}
+	if failedSkipped != batchScoreThreshold {
+		t.Errorf("失败批跳过计数 = %d（期望 %d）, Skipped=%+v", failedSkipped, batchScoreThreshold, report.Skipped)
+	}
+	if report.PartialFailureSummary() == "" {
+		t.Error("PartialFailureSummary 不应为空")
 	}
 	// 备份在首批前已生成（S2），与批失败无关。
 	if report.BackupPath == "" {
@@ -333,8 +355,8 @@ func TestDeployBatchModelResume(t *testing.T) {
 	runner := NewRunner(Deps{Hub: h, Files: filestore.NewEngine(store)})
 
 	report1, err := runner.Deploy(ctx, plan, nil)
-	if err == nil {
-		t.Fatal("撞 Guid 主键的投放应中途失败")
+	if err != nil {
+		t.Fatalf("单项级批失败不得整端中止（失败事实在报告里）: %v", err)
 	}
 	if len(report1.Applied) != len(sets) {
 		t.Fatalf("P1 Applied = %d（期望 %d——谱面集批已提交）", len(report1.Applied), len(sets))
@@ -544,4 +566,110 @@ func TestDeployLegacyGradeSetSkippedNotFatal(t *testing.T) {
 			t.Error("legacy 级集不应落地目标库")
 		}
 	})
+}
+
+// TestDeployItemFailureContinuesOtherKinds 单项级批失败不中止其他板块
+// （§3.3 修订；现场回归 2026-11-30：Ez2Lazer 谱面集第 4 批撞空 Guid 主键
+// → Deploy 整端中止 → 皮肤批永远 NotRun）：目标库 BeatmapSet.Hash 列畸形
+// → 谱面集批 0 整批回滚、同 kind 批 1 计 NotRun；皮肤批照跑并落地。
+func TestDeployItemFailureContinuesOtherKinds(t *testing.T) {
+	lib := mustLib(t)
+	ctx := context.Background()
+
+	files, sets := buildManySetsFixture(t, 2*batchSetThreshold+1) // 101 集 → 3 批
+	skinFiles, skins := buildSkinFixture(t)
+	for k, v := range skinFiles {
+		files[k] = v
+	}
+	h := openMemHub(t)
+	applySnap(t, h, hub.Snapshot{ForkID: fixture.ForkLazer, CollectedAt: t0, BeatmapSets: sets, Skins: skins})
+	store := openStore(t)
+	fillStore(t, store, files)
+
+	refB := buildMalformedColumnLib(t, lib, fixture.ForkLazer, fixture.VersionLazer, "BeatmapSet", "Hash", realmc.PropTypeInt)
+	items := batchPlanItems(sets, nil)
+	for _, sk := range skins {
+		items = append(items, PlanItem{Kind: hub.KindSkin, ContentKey: sk.Hash, Action: ActionCreate, Summary: "skin"})
+	}
+	plan, err := NewPlan(refB.ForkID, items)
+	if err != nil {
+		t.Fatalf("NewPlan: %v", err)
+	}
+	plan.Target = refB
+
+	report, err := NewRunner(Deps{Hub: h, Files: filestore.NewEngine(store)}).Deploy(ctx, plan, nil)
+	if err != nil {
+		t.Fatalf("单项级失败不应整端中止: %v", err)
+	}
+	// 失败批 = 谱面集批 0；NotRun = 谱面集批 1/2（51 项，同 kind）。
+	if len(report.FailedBatches) != 1 || report.FailedBatches[0].BatchIndex != 0 {
+		t.Fatalf("FailedBatches = %+v（期望恰 1 批且为批 0）", report.FailedBatches)
+	}
+	if len(report.NotRun) != batchSetThreshold+1 {
+		t.Fatalf("NotRun = %d 项（期望 %d——同 kind 批 1/2）", len(report.NotRun), batchSetThreshold+1)
+	}
+	for _, it := range report.NotRun {
+		if it.Kind != hub.KindBeatmapSet {
+			t.Fatalf("NotRun 应只含同 kind 项: %+v", it)
+		}
+	}
+	// 其他 kind 照跑：两个皮肤 applied。
+	if len(report.Applied) != 2 || report.Applied[0].Kind != hub.KindSkin || report.Applied[1].Kind != hub.KindSkin {
+		t.Fatalf("Applied = %+v（期望 2 个皮肤）", report.Applied)
+	}
+	if report.PartialFailureSummary() == "" {
+		t.Error("PartialFailureSummary 不应为空")
+	}
+	withSetReader(t, lib, refB.RealmPath, func(sr *setReader) {
+		if got := classRowCount(t, sr, "BeatmapSet"); got != 0 {
+			t.Errorf("BeatmapSet 行数 = %d（期望 0——失败批回滚、同 kind 后续批未执行）", got)
+		}
+		for _, sk := range skins {
+			if _, ok := readSkinRow(t, sr, sk.Hash); !ok {
+				t.Errorf("皮肤 %s 应落地（其他 kind 不受谱面集失败影响）", sk.Hash)
+			}
+		}
+	})
+}
+
+// TestPartialFailureSummary 纯函数面：无失败批为空串；有失败批给出批数、
+// 项数与首个原因（主页面只以 error 字符串呈现失败，摘要必须自足）。
+func TestPartialFailureSummary(t *testing.T) {
+	if s := (Report{}).PartialFailureSummary(); s != "" {
+		t.Fatalf("无失败批应为空串: %q", s)
+	}
+	r := Report{FailedBatches: []BatchFailure{
+		{BatchIndex: 0, Reason: "撞主键", Items: make([]PlanItem, 50)},
+		{BatchIndex: 1, Reason: "另一原因", Items: make([]PlanItem, 3)},
+	}}
+	s := r.PartialFailureSummary()
+	for _, want := range []string{"2 批", "53 项", "撞主键", "其他板块已继续"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("摘要 %q 缺 %q", s, want)
+		}
+	}
+}
+
+// TestBatchFailureSystematic 分类：取消 / DriftGuard / 回滚未完成 / 事务
+// 环境错误为系统性（整端中止）；批内项写入异常为单项级。
+func TestBatchFailureSystematic(t *testing.T) {
+	ctx := context.Background()
+	item := fmt.Errorf("批内项 x: %w", errors.New("realm: 撞主键"))
+	if batchFailureSystematic(ctx, item) {
+		t.Error("批内项写入异常不应判系统性")
+	}
+	for _, sys := range []error{
+		errors.Join(ErrDriftGuard, errors.New("rb")),
+		fmt.Errorf("%w: %v", ErrRollbackIncomplete, errors.New("rb")),
+		fmt.Errorf("%w: 开写事务: %w", ErrBatchSystem, errors.New("busy")),
+	} {
+		if !batchFailureSystematic(ctx, sys) {
+			t.Errorf("%v 应判系统性", sys)
+		}
+	}
+	cctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if !batchFailureSystematic(cctx, item) {
+		t.Error("用户取消应判系统性")
+	}
 }

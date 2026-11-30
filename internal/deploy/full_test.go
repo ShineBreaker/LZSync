@@ -249,14 +249,18 @@ func TestDeployBatchRollback(t *testing.T) {
 	}
 	runner := NewRunner(Deps{Hub: h})
 	report, err := runner.Deploy(ctx, plan, nil)
-	if err == nil {
-		t.Fatal("畸形列库投放应失败")
-	}
-	if !strings.Contains(err.Error(), "TIMESTAMP") && !strings.Contains(err.Error(), "LastModified") {
-		t.Errorf("失败原因不含列类型线索: %v", err)
+	if err != nil {
+		t.Fatalf("单项级批失败不得整端中止（失败事实在报告里）: %v", err)
 	}
 	if len(report.FailedBatches) != 1 || len(report.FailedBatches[0].Items) != 2 {
 		t.Fatalf("FailedBatches = %+v（期望 1 批 2 项）", report.FailedBatches)
+	}
+	reason := report.FailedBatches[0].Reason
+	if !strings.Contains(reason, "TIMESTAMP") && !strings.Contains(reason, "LastModified") {
+		t.Errorf("失败原因不含列类型线索: %s", reason)
+	}
+	if report.PartialFailureSummary() == "" {
+		t.Error("PartialFailureSummary 不应为空")
 	}
 	if len(report.NotRun) != 0 {
 		t.Errorf("单批计划 NotRun 应为空: %+v", report.NotRun)

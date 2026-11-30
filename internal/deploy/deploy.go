@@ -52,6 +52,36 @@ type BatchFailure struct {
 	Items      []PlanItem
 }
 
+// batchItemFailureSkip 单项级批失败在 Report.Skipped 里的原因前缀（失败批
+// 的整批项数按此计数，让只看跳过统计的界面也能察觉「有批被回滚」）。
+const batchItemFailureSkip = "批内项写入失败，整批回滚（同板块后续批未执行，其他板块已继续）"
+
+// batchFailureSystematic 判定批失败是否为系统性失败（§3.3：整端中止）：
+// 用户取消、DriftGuard 漂移、回滚未完成、事务环境本身出错。与之相对的
+// 批内项写入异常（干净回滚）是单项级失败——只放弃同 kind 后续批。
+func batchFailureSystematic(ctx context.Context, err error) bool {
+	return ctx.Err() != nil ||
+		errors.Is(err, ErrDriftGuard) ||
+		errors.Is(err, ErrRollbackIncomplete) ||
+		errors.Is(err, ErrBatchSystem)
+}
+
+// PartialFailureSummary 单项级批失败的人话摘要（空串 = 无失败批）。供只
+// 以 error 字符串呈现失败的调用方（主页面一轮同步的 ForkRunReport.Error）
+// 使用：Deploy 对单项级失败不返回 error（已提交批照常重收集、推进基线），
+// 失败事实由此进入报告。
+func (r Report) PartialFailureSummary() string {
+	if len(r.FailedBatches) == 0 {
+		return ""
+	}
+	n := 0
+	for _, fb := range r.FailedBatches {
+		n += len(fb.Items)
+	}
+	return fmt.Sprintf("%d 批（%d 项）写入失败已回滚，同板块后续批未执行、其他板块已继续；首个原因: %s",
+		len(r.FailedBatches), n, r.FailedBatches[0].Reason)
+}
+
 // RepointedItem 执行期改判：现场复核与计划不符的项（§3.3——预览与执行
 // 之间目标库可能漂移，绝不按计划快照盲目写入）。
 type RepointedItem struct {
@@ -202,11 +232,17 @@ func (r *Runner) Deploy(ctx context.Context, plan Plan, prog ProgressFunc) (repo
 		}
 	}
 
-	// 阶段 4：逐批执行。批失败 → 整批回滚并停止；已提交批保留（§3.3）。
+	// 阶段 4：逐批执行。批失败 → 整批回滚；已提交批保留（§3.3）。
 	// peers = 全局交集面（§0-B3/G6）：写入形态须满足全部目标端。
 	peers := intersectionPeers(plan)
 	var skipped = map[string]int{}
+	// abandoned：已因单项级失败放弃的 kind（同 kind 后续批不再执行；其他
+	// kind 继续——谱面集某批坏掉不该让皮肤/成绩/键位整轮 NotRun）。
+	abandoned := map[hub.EntityKind]bool{}
 	for bi, batch := range batches {
+		if abandoned[batch[0].Kind] {
+			continue // 同 kind 已失败并回滚：剩余批计入 NotRun（已批量登记）
+		}
 		if err := ctx.Err(); err != nil { // 批间取消点
 			report.NotRun = flatten(batches[bi:])
 			report.GimmickWarnings = appliedGimmickWarnings(plan, report.Applied)
@@ -225,10 +261,24 @@ func (r *Runner) Deploy(ctx context.Context, plan Plan, prog ProgressFunc) (repo
 			report.FailedBatches = append(report.FailedBatches, BatchFailure{
 				BatchIndex: bi, Reason: err.Error(), Items: batch,
 			})
-			report.NotRun = flatten(batches[bi+1:])
 			report.Skipped = sortedSkips(skipped)
 			report.GimmickWarnings = appliedGimmickWarnings(plan, report.Applied)
-			return report, err
+			if batchFailureSystematic(ctx, err) {
+				// 系统性失败（取消 / DriftGuard / 回滚未完成 / 事务环境）：
+				// 后续全部批 NotRun，整端中止，错误上抛（§3.3 原语义）。
+				report.NotRun = flatten(batches[bi+1:])
+				return report, err
+			}
+			// 单项级失败且干净回滚：只放弃同 kind 的后续批，其他 kind 照跑。
+			kind := batch[0].Kind
+			abandoned[kind] = true
+			for _, rest := range batches[bi+1:] {
+				if rest[0].Kind == kind {
+					report.NotRun = append(report.NotRun, rest...)
+				}
+			}
+			skipped[batchItemFailureSkip] += len(batch)
+			continue
 		}
 		report.Applied = append(report.Applied, applied...)
 		for it, reason := range repointed {

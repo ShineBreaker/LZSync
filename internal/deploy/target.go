@@ -28,6 +28,12 @@ var ErrDriftGuard = errors.New("deploy: 写前/写后结构档案漂移（工具
 // 继续重试或人工恢复前应先从写前备份还原本库（S2 的备份路径在报告中）。
 var ErrRollbackIncomplete = errors.New("deploy: 整批回滚未完成，目标库事务状态未知（建议从备份还原后重试）")
 
+// ErrBatchSystem 批级系统性失败（开写事务 / 捕获结构档案 / 提交事务本身
+// 出错，而非批内某一项的写入异常）：与目标库事务环境有关、后续批大概率
+// 同样失败，Deploy 遇到即整端中止（§3.3）。与之相对的「批内项写入异常
+// 且干净回滚」是单项级失败，只停同 kind 后续批，其他 kind 继续。
+var ErrBatchSystem = errors.New("deploy: 批事务环境失败")
+
 // CheckTargetAvailable 在目标库写入前执行统一安全预检：先做逐端进程
 // 守卫，再做平台占用探测。平台实现见 lock_unix.go / lock_windows.go。
 func (r *Runner) CheckTargetAvailable(target forks.LibraryRef) error {
@@ -126,12 +132,12 @@ type driftGuardSession struct {
 // beginDriftGuard 开写事务并捕获写前结构档案（要求尚未 BeginWrite）。
 func beginDriftGuard(r *realmc.Realm) (*driftGuardSession, error) {
 	if err := r.BeginWrite(); err != nil {
-		return nil, fmt.Errorf("deploy: 开写事务: %w", err)
+		return nil, fmt.Errorf("%w: 开写事务: %w", ErrBatchSystem, err)
 	}
 	pre, err := r.CaptureSchemaSnapshot()
 	if err != nil {
 		return nil, errors.Join(
-			fmt.Errorf("deploy: 捕获写前结构档案: %w", err),
+			fmt.Errorf("%w: 捕获写前结构档案: %w", ErrBatchSystem, err),
 			wrapRollback(r.Rollback()))
 	}
 	return &driftGuardSession{r: r, pre: pre, rollbackFn: rollbackOf(r)}, nil
@@ -151,7 +157,7 @@ func (d *driftGuardSession) finish() error {
 	post, err := d.r.CaptureSchemaSnapshot()
 	if err != nil {
 		return errors.Join(
-			fmt.Errorf("deploy: 捕获写后结构档案: %w", err),
+			fmt.Errorf("%w: 捕获写后结构档案: %w", ErrBatchSystem, err),
 			d.rollback())
 	}
 	if !d.pre.Equal(post) {
@@ -159,7 +165,7 @@ func (d *driftGuardSession) finish() error {
 	}
 	if err := d.r.Commit(); err != nil {
 		return errors.Join(
-			fmt.Errorf("deploy: 提交批事务: %w", err),
+			fmt.Errorf("%w: 提交批事务: %w", ErrBatchSystem, err),
 			d.rollback())
 	}
 	d.done = true

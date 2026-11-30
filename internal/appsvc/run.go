@@ -424,6 +424,18 @@ func (s *realSync) CommitRun(runID string) (RunReport, error) {
 	for _, fid := range run.order {
 		role := run.roles[fid]
 		fr := ForkRunReport{ForkID: fid, Source: role.Source, Target: role.Target}
+		// addError 记本端的首个错误，后续错误以「；」追加（单项级批失败
+		// 摘要与 ini/重收集错误可并存，都是用户需要看到的事实）。
+		addError := func(msg string) {
+			if msg == "" {
+				return
+			}
+			if fr.Error == "" {
+				fr.Error = msg
+				return
+			}
+			fr.Error += "；" + msg
+		}
 		if cr, ok := run.collectReports[fid]; ok {
 			fr.Collect = cr
 		}
@@ -464,6 +476,9 @@ func (s *realSync) CommitRun(runID string) (RunReport, error) {
 				report.Forks = append(report.Forks, fr)
 				continue
 			}
+			// 单项级批失败（干净回滚，其他板块已继续）：已提交批照常重收集
+			// 与推进基线，失败事实进 ForkRunReport.Error 让主页面可见。
+			addError(rep.PartialFailureSummary())
 			realmOK = true
 			report.Pending.Unsupported += intersectionSkipCount(rep)
 		}
@@ -481,14 +496,12 @@ func (s *realSync) CommitRun(runID string) (RunReport, error) {
 				// ini 快照，写成功的端补记新鲜度好让处置单位基线推进）。
 				if rerr := s.refreshIniSnapshot(run.refs[fid]); rerr != nil {
 					freshIni[fid] = false
-					if fr.Error == "" {
-						fr.Error = fmt.Sprintf("ini 写入成功但快照重读失败：%s", rerr.Error())
-					}
+					addError(fmt.Sprintf("ini 写入成功但快照重读失败：%s", rerr.Error()))
 				} else {
 					freshIni[fid] = true
 				}
 			} else {
-				fr.Error = gerr.Error()
+				addError(gerr.Error())
 				freshIni[fid] = false // ini 写入失败 → 该端 ini 基线不动
 			}
 		}
@@ -497,9 +510,7 @@ func (s *realSync) CommitRun(runID string) (RunReport, error) {
 		if role.Target && !realmOK {
 			if ref, ok := run.refs[fid]; ok {
 				if n, rerr := s.dRunner().RepairBeatmapLeaderboards(ctx, ref); rerr != nil {
-					if fr.Error == "" {
-						fr.Error = rerr.Error()
-					}
+					addError(rerr.Error())
 				} else if n > 0 {
 					realmOK = true
 					if fr.Deploy == nil {
@@ -523,9 +534,7 @@ func (s *realSync) CommitRun(runID string) (RunReport, error) {
 				fr.Collect = &cr
 			} else {
 				fresh[fid] = false // 重收集失败 → 最终值不可信，基线不动
-				if fr.Error == "" {
-					fr.Error = fmt.Sprintf("投放成功但重收集失败：%s", cerr.Error())
-				}
+				addError(fmt.Sprintf("投放成功但重收集失败：%s", cerr.Error()))
 			}
 		}
 		report.Forks = append(report.Forks, fr)
