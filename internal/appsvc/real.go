@@ -402,7 +402,77 @@ func buildCard(ref forks.LibraryRef, running map[string]bool) LibraryCard {
 			}
 		}
 	}
+	card.Readable, card.LockFiles, card.ManagementDir, card.DiskFree = healthOf(ref, card.RealmSize)
+	card.CopyMode = hasCopiedFiles(card.FilesDir)
+	switch {
+	case !card.Readable:
+		card.HealthNote = "库文件不可读（路径失效或权限不足）"
+	case card.DiskFree > 0 && card.DiskFree < 512<<20:
+		card.HealthNote = "数据目录所在卷剩余不足 512 MB（写前备份可能失败）"
+	case card.LockFiles == 0 && card.ManagementDir:
+		card.HealthNote = "缺 .lock 伴生文件（游戏可能从未在此开库）"
+	case card.CopyMode:
+		card.HealthNote = "files/ 含复制形态文件（该端不走链接共享，投放将复制）"
+	}
 	return card
+}
+
+// healthOf 库卡片的健康探测（§6.1）：库文件可读（O_RDONLY 打开即关——
+// 不碰 realm 会话，避免锁与伴生文件副作用）、伴生文件状态、所在卷剩余
+// 空间。stable 端（无 realm）以 osu!.db 的体量判断可读性。
+func healthOf(ref forks.LibraryRef, size int64) (readable bool, locks int, management bool, free int64) {
+	if size == 0 {
+		return false, 0, false, 0
+	}
+	if f, err := os.Open(ref.RealmPath); err == nil {
+		f.Close()
+		readable = true
+	} else if p, ok := forks.Profile(ref.ForkID); ok && p.Storage == forks.StorageLegacy {
+		if f, err := os.Open(filepath.Join(ref.DataDir, "osu!.db")); err == nil {
+			f.Close()
+			readable = true
+		}
+	}
+	if entries, err := os.ReadDir(ref.DataDir); err == nil {
+		for _, e := range entries {
+			switch {
+			case e.Name() == "client.realm.lock" || strings.HasSuffix(e.Name(), ".realm.lock"):
+				locks++
+			case e.IsDir() && strings.HasSuffix(e.Name(), ".realm.management"):
+				management = true
+			}
+		}
+	}
+	free = diskFree(ref.DataDir)
+	return readable, locks, management, free
+}
+
+// hasCopiedFiles files/ 里是否存在实体文件（非链接）——有即该端投放会
+// 退化为复制形态（§5.3 分级的结果面）。采样上限 2000 条，避免大库卡顿。
+func hasCopiedFiles(dir string) bool {
+	if dir == "" {
+		return false
+	}
+	seen := 0
+	copied := false
+	_ = filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			return nil
+		}
+		seen++
+		if d.Type()&os.ModeSymlink == 0 {
+			copied = true
+			return filepath.SkipAll
+		}
+		if seen >= 2000 {
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	return copied
 }
 
 // versionLabel 组装版本显示（Ez 解码呈现「52011 = 官方 52 + Ez 11」，§6.1）。

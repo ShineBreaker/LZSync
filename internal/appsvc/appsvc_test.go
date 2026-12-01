@@ -18,6 +18,7 @@ import (
 
 	"lzsync/internal/deploy"
 	"lzsync/internal/diff"
+	"lzsync/internal/filestore"
 	"lzsync/internal/forks"
 	"lzsync/internal/guard"
 	"lzsync/internal/hub"
@@ -1010,5 +1011,53 @@ func TestRestoreBackupChecksGuardBeforeRestore(t *testing.T) {
 	syncer.deps.Guard.Enumerate = func() map[string]bool { return map[string]bool{"osu!": true} }
 	if err := syncer.RestoreBackup("lazer", filepath.Join(dir, "outside.realm")); !errors.Is(err, guard.ErrGameRunning) {
 		t.Fatalf("守卫阻止恢复 = %v，期望 ErrGameRunning", err)
+	}
+}
+
+// TestLibraryCardHealth 库卡片健康检查（§6.1）：可读性 / 伴生文件 / 剩余
+// 空间 / files/ 复制形态四项都有取值；库改名成不可读时 HealthNote 如实提示。
+func TestLibraryCardHealth(t *testing.T) {
+	_, h, _ := newRealForTest(t, t.TempDir())
+	_ = h
+	dir := t.TempDir()
+	realm := filepath.Join(dir, "client.realm")
+	if err := os.WriteFile(realm, []byte("fake realm bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(realm+".lock", []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(realm+".management", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	card := buildCard(forks.LibraryRef{
+		ForkID: "lazer", DataDir: dir, RealmPath: realm, DiskVersion: 52,
+		VersionSource: forks.VersionFromOpen,
+	}, map[string]bool{})
+	if !card.Readable || card.LockFiles != 1 || !card.ManagementDir || card.DiskFree <= 0 {
+		t.Fatalf("健康项 = readable=%v locks=%d mgmt=%v free=%d", card.Readable, card.LockFiles, card.ManagementDir, card.DiskFree)
+	}
+	if card.HealthNote != "" {
+		t.Errorf("健康库不应有提示: %q", card.HealthNote)
+	}
+	// 复制形态文件 → 提示；删库 → 不可读。
+	filesDir := filestore.ResolveFilesDir(realm)
+	sub := filepath.Join(filesDir, "ab", "cd")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sub, "abcdef"), []byte("blob"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	card = buildCard(forks.LibraryRef{ForkID: "lazer", DataDir: dir, RealmPath: realm, DiskVersion: 52}, map[string]bool{})
+	if !card.CopyMode || card.HealthNote == "" {
+		t.Fatalf("含复制形态文件应提示: copy=%v note=%q", card.CopyMode, card.HealthNote)
+	}
+	if err := os.Remove(realm); err != nil {
+		t.Fatal(err)
+	}
+	card = buildCard(forks.LibraryRef{ForkID: "lazer", DataDir: dir, RealmPath: realm}, map[string]bool{})
+	if card.Readable || card.HealthNote == "" {
+		t.Fatalf("库缺失应判不可读并提示: readable=%v note=%q", card.Readable, card.HealthNote)
 	}
 }

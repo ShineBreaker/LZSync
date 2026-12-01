@@ -808,3 +808,11 @@ select.input option { background: var(--bg-card); color: var(--text-hi); }
   font-family: ui-monospace, monospace; font-size: var(--fs-badge);
   color: var(--text-low); white-space: pre-wrap; word-break: break-all;
 }
+/* 库卡健康提示（§6.1） */
+.cwarn {
+  display: inline-block; margin-right: 6px;
+  width: 14px; height: 14px; line-height: 14px; text-align: center;
+  border-radius: 50%; background: var(--warn); color: #1a1a1a;
+  font-size: 10px; font-weight: 800; vertical-align: middle;
+}
+.csub.warn { color: var(--warn); }

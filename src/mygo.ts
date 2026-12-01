@@ -260,6 +260,21 @@ export interface LibraryCard {
   RunningNames: string[];
   /** 已注册（Discover 发现或手动注册） */
   Registered: boolean;
+  /**
+   * 健康检查（§6.1 库卡片「健康检查：可读性探测 / 伴生文件状态 / 剩余空间」）。
+   * Readable：库文件可打开读（O_RDONLY 探测，不碰 realm——避免锁与
+   * 伴生文件副作用）；CopyMode：files/ 里有复制形态的实体文件（投放
+   * 时该端将退化为复制，§5.3 分级）；LockFiles / ManagementDir：伴生
+   * 文件状态（S10 不同步它们，但缺失时提示游戏从未在此开库）；
+   * DiskFree：数据目录所在卷剩余字节（写前空间预警）。
+   */
+  Readable: boolean;
+  CopyMode: boolean;
+  LockFiles: number;
+  ManagementDir: boolean;
+  DiskFree: number;
+  /** 人话提示（空 = 无异常） */
+  HealthNote: string;
 }
 
 /**

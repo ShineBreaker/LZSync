@@ -33,6 +33,7 @@ const zh: Record<string, string> = {
   "lane.write": "写入",
 
   "client.running": "运行中",
+  "client.health": "健康",
   "client.scan": "扫描",
   "client.pickDir": "选择文件夹…",
   "client.restore": "还原…",
@@ -51,6 +52,8 @@ const zh: Record<string, string> = {
   "result.updated": "更新 {0}",
   "result.skipped": "跳过 {0}",
   "result.backup": "备份 {0}",
+  "result.failed": "{0} 批回滚",
+  "result.resume": "重续",
   "pend.unsupported": "不支持 {0}",
 
   "run.added": "新增 {0}",
@@ -155,6 +158,7 @@ const en: Record<string, string> = {
   "lane.write": "Write",
 
   "client.running": "Running",
+  "client.health": "Health",
   "client.scan": "Scan",
   "client.pickDir": "Choose folder…",
   "client.restore": "Restore…",
@@ -173,6 +177,8 @@ const en: Record<string, string> = {
   "result.updated": "{0} updated",
   "result.skipped": "{0} skipped",
   "result.backup": "Backup {0}",
+  "result.failed": "{0} batches rolled back",
+  "result.resume": "Resume",
   "pend.unsupported": "{0} unsupported",
 
   "run.added": "{0} added",

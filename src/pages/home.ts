@@ -210,6 +210,13 @@ export function renderHome(root: HTMLElement): () => void {
         text(card.ProcessRunning ? `${sub} · ${t("client.running")}` : sub),
       ]),
     );
+    // 健康检查（§6.1）：库不可读 / 空间不足 / 缺伴生文件 / files/ 含复制
+    // 形态时给一个小圆点，人话原因进悬浮（ui-spec：错误原文只在悬浮层）。
+    if (card.HealthNote) {
+      const warn = el("span", { class: "cwarn", title: card.HealthNote }, [text("!")]);
+      main.append(el("div", { class: "csub warn" }, [text(card.HealthNote)]));
+      main.insertBefore(warn, main.firstChild);
+    }
     const menu = el("span", { class: "cmenu" }, [icon("dots")]);
     menu.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -560,6 +567,23 @@ export function renderHome(root: HTMLElement): () => void {
       const backup = fr.Deploy.BackupPath || fr.Deploy.GameIni?.BackupPath || "";
       if (backup) {
         box.append(el("div", { class: "p-reason", style: "padding-left:0" }, [text(t("result.backup", backup.split("/").pop() ?? backup))]));
+      }
+      // 失败批（§3.3 三段式）：失败批整批已回滚、同板块后续批未执行；
+      // 重跑一轮即从失败处重续（计划项按内容键幂等，已提交项自然判
+      // 「已存在 → 跳过」）。这里的按钮就是那个入口。
+      const failed = fr.Deploy.FailedBatches?.length ?? 0;
+      if (failed > 0) {
+        const resume = el("button", { class: "btn small" }, [text(t("result.resume"))]) as HTMLButtonElement;
+        resume.addEventListener("click", (e) => {
+          e.stopPropagation();
+          void startAll();
+        });
+        box.append(
+          el("div", { class: "p-row" }, [
+            el("span", { class: "p-word", style: "color:var(--danger)" }, [text(t("result.failed", failed))]),
+            resume,
+          ]),
+        );
       }
     }
     if (unsupported > 0) {
