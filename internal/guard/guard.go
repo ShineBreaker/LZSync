@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -31,6 +32,10 @@ var ErrGameRunning = errors.New("guard: 目标游戏进程正在运行，请先�
 // 进程名为 g0v0! 带感叹号，不可想当然去掉）。
 type Guard struct {
 	ProcessNames []string
+	// Extras 用户按端补充的进程名（forkID → 名单，§6.4）：EnsureClearFork
+	// 把它并入该端 Profile.ProcessNames 一起检测；Running() 把全部补充名
+	// 并入全局检测。SetExtras 可在运行期更新（设置页即时生效）。
+	Extras map[string][]string
 
 	// Enumerate 进程枚举注入缝（nil = 平台枚举）。itests 注入恒空枚举
 	// 保证 hermetic：EnsureClearFork 按 ForkProfile 名单检测时，宿主机上
@@ -40,7 +45,30 @@ type Guard struct {
 
 // NewGuard 创建守卫。
 func NewGuard(processNames []string) *Guard {
-	return &Guard{ProcessNames: processNames}
+	return &Guard{ProcessNames: processNames, Extras: map[string][]string{}}
+}
+
+// SetExtras 替换用户补充的按端进程名（nil/空 = 清空）。拷贝入参，调用方
+// 持有的切片后续改动不影响守卫。
+func (g *Guard) SetExtras(extras map[string][]string) {
+	m := make(map[string][]string, len(extras))
+	for fork, names := range extras {
+		var kept []string
+		for _, n := range names {
+			if n = strings.TrimSpace(n); n != "" {
+				kept = append(kept, n)
+			}
+		}
+		if len(kept) > 0 {
+			m[fork] = kept
+		}
+	}
+	g.Extras = m
+}
+
+// ExtraNamesFor 某端用户补充的进程名（nil = 无）。
+func (g *Guard) ExtraNamesFor(forkID string) []string {
+	return g.Extras[forkID]
 }
 
 // NewNoScanGuard 返回不做进程枚举的恒放行守卫——测试的 hermetic 形态：
@@ -50,10 +78,14 @@ func NewNoScanGuard() *Guard {
 	return &Guard{Enumerate: func() map[string]bool { return nil }}
 }
 
-// Running 返回当前正在运行的名单内进程名（全平台枚举）。返回按名排序，
-// 便于错误消息稳定可断言。
+// Running 返回当前正在运行的名单内进程名（全平台枚举；含用户补充的全部
+// 端外名单）。返回按名排序，便于错误消息稳定可断言。
 func (g *Guard) Running() []string {
-	return g.RunningAmong(g.ProcessNames)
+	names := append([]string(nil), g.ProcessNames...)
+	for _, ex := range g.Extras {
+		names = append(names, ex...)
+	}
+	return g.RunningAmong(names)
 }
 
 // RunningAmong 返回给定进程名名单中当前正在运行的进程名（逐端守卫，
@@ -124,7 +156,11 @@ func (g *Guard) EnsureClearFor(names []string) error {
 // ProcessNames 为空（如 delta 进程名未记录）= 该端无可检测进程，恒放行。
 func (g *Guard) EnsureClearFork(forkID string) error {
 	if p, ok := forks.Profile(forkID); ok {
-		return g.EnsureClearFor(p.ProcessNames)
+		names := p.ProcessNames
+		if ex := g.Extras[forkID]; len(ex) > 0 {
+			names = append(append([]string(nil), names...), ex...)
+		}
+		return g.EnsureClearFor(names)
 	}
 	return g.EnsureClear()
 }
@@ -205,6 +241,10 @@ const backupStamp = "20060102T150405.000Z"
 // Backups 是集中管理的时间戳备份目录（hub 目录布局下的 backups/，§3.4）。
 type Backups struct {
 	Dir string
+	// Keep 每端保留份数（§6.4「备份保留策略」）：>0 时每次成功备份后把
+	// 同一源文件名的最旧备份（含 .sha256）移出份数的部分删除；0 = 不清理。
+	// 「写前有备份」不受影响：最新一份就是本次写入的基准。
+	Keep int
 }
 
 // OpenBackups 打开（不存在则创建）备份目录。
@@ -262,7 +302,46 @@ func (b *Backups) BackupFile(srcPath string) (string, error) {
 	if err := os.WriteFile(dst+".sha256", []byte(digest), 0o644); err != nil {
 		return "", fmt.Errorf("guard: 写备份摘要 %s: %w", dst, err)
 	}
+	if b.Keep > 0 {
+		if pruned, err := b.prune(filepath.Base(srcPath), b.Keep); err != nil {
+			return dst, fmt.Errorf("guard: 备份已生成 %s，但清理超额备份失败: %w", dst, err)
+		} else if pruned > 0 {
+			log.Printf("guard: 按保留策略清理 %s 的 %d 份旧备份（保留 %d）", filepath.Base(srcPath), pruned, b.Keep)
+		}
+	}
 	return dst, nil
+}
+
+// prune 把 base 同名备份（base.<UTC 时间戳> 与其 .sha256）按时间戳降序
+// 保留 keep 份，其余删除；返回删除的备份份数。时间戳字典序即时间序
+// （backupStamp 定长）。
+func (b *Backups) prune(base string, keep int) (int, error) {
+	entries, err := os.ReadDir(b.Dir)
+	if err != nil {
+		return 0, err
+	}
+	prefix := base + "."
+	var stamps []string
+	for _, e := range entries {
+		n := e.Name()
+		if e.IsDir() || !strings.HasPrefix(n, prefix) || strings.HasSuffix(n, ".sha256") ||
+			strings.HasSuffix(n, ".lzsync-tmp") {
+			continue
+		}
+		stamps = append(stamps, strings.TrimPrefix(n, prefix))
+	}
+	sort.Sort(sort.Reverse(sort.StringSlice(stamps)))
+	removed := 0
+	for _, st := range stamps[keep:] {
+		if err := os.Remove(filepath.Join(b.Dir, prefix+st)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return removed, err
+		}
+		if err := os.Remove(filepath.Join(b.Dir, prefix+st+".sha256")); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return removed, err
+		}
+		removed++
+	}
+	return removed, nil
 }
 
 func (b *Backups) validateBackupPath(path string) error {

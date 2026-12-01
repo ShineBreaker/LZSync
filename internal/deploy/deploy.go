@@ -17,10 +17,14 @@ import (
 
 // Deps 是 Runner 的协作依赖。
 type Deps struct {
-	Hub     *hub.Store
-	Files   *filestore.Engine // M1 收藏夹无 files 依赖，可为 nil；M2 起必填
-	Backups *guard.Backups    // nil 时备份退化为库同目录时间戳副本（S2 退化语义）
-	Guard   *guard.Guard      // nil 时跳过进程名扫描——占用探测以 .lock 非阻塞
+	// BatchSizes 每批上限按实体类覆盖（§3.3 / §6.4 高级项）；nil 或 ≤0 =
+	// 内置默认。map 为引用类型：设置页运行期改值对已构造的 Runner 即时
+	// 生效（每次 Deploy 切批时读取）。
+	BatchSizes map[hub.EntityKind]int
+	Hub        *hub.Store
+	Files      *filestore.Engine // M1 收藏夹无 files 依赖，可为 nil；M2 起必填
+	Backups    *guard.Backups    // nil 时备份退化为库同目录时间戳副本（S2 退化语义）
+	Guard      *guard.Guard      // nil 时跳过进程名扫描——占用探测以 .lock 非阻塞
 	// 探测 + 写会话打开为最终防线（S5：写会话打开本身是最强占用探测）
 }
 
@@ -172,7 +176,7 @@ func (r *Runner) Deploy(ctx context.Context, plan Plan, prog ProgressFunc) (repo
 			return report, fmt.Errorf("deploy: 写入面暂支持收藏夹、谱面集、皮肤、成绩与设置类三类（键位/规则集设置/模组预设），计划含 %q（后续块扩面）", it.Kind)
 		}
 	}
-	batches := splitKindBatches(plan.Items)
+	batches := r.splitBatches(plan.Items)
 	total := len(batches)
 	emit := func(stage Stage, b, cur, n int) {
 		if prog != nil {
@@ -844,7 +848,50 @@ func planFileHashes(ctx context.Context, h *hub.Store, plan Plan) ([]string, err
 // 皮肤 → 成绩 → 设置类三类（键位 → 规则集设置 → 模组预设）：成绩挂接
 // 的难度索引惰性构建于谱面写入之后（§5.2-3 ??= 语义，本次刚同步进来的
 // 难度也能挂上）；设置类三类间无顺序依赖，恒定序便于报告断言。
+// splitBatches 按 Runner 的批大小配置切批（§3.3 默认值可由设置页高级项
+// 覆盖：Deps.BatchSizes 按 kind 取值，缺省/≤0 用内置默认）。
+func (r *Runner) splitBatches(items []PlanItem) [][]PlanItem {
+	sizes := map[hub.EntityKind]int{
+		hub.KindCollection:     batchCollectionSize,
+		hub.KindBeatmapSet:     batchBeatmapSetSize,
+		hub.KindSkin:           batchSkinSize,
+		hub.KindScore:          batchScoreSize,
+		hub.KindKeyBinding:     batchKeyBindingSize,
+		hub.KindRulesetSetting: batchRulesetSettingSize,
+		hub.KindModPreset:      batchModPresetSize,
+	}
+	for kind, n := range r.deps.BatchSizes {
+		if n > 0 {
+			sizes[kind] = n
+		}
+	}
+	return splitKindBatchesWith(items, func(k hub.EntityKind) int { return sizes[k] })
+}
+
+// splitKindBatches 内置默认批大小切批（测试与无配置路径）。
 func splitKindBatches(items []PlanItem) [][]PlanItem {
+	return splitKindBatchesWith(items, func(k hub.EntityKind) int {
+		switch k {
+		case hub.KindCollection:
+			return batchCollectionSize
+		case hub.KindBeatmapSet:
+			return batchBeatmapSetSize
+		case hub.KindSkin:
+			return batchSkinSize
+		case hub.KindScore:
+			return batchScoreSize
+		case hub.KindKeyBinding:
+			return batchKeyBindingSize
+		case hub.KindRulesetSetting:
+			return batchRulesetSettingSize
+		default:
+			return batchModPresetSize
+		}
+	})
+}
+
+// splitKindBatchesWith 按给定的每批上限切批：同 kind 连续成段。
+func splitKindBatchesWith(items []PlanItem, sizeOf func(hub.EntityKind) int) [][]PlanItem {
 	var cols, sets, skins, scores, kbs, rsettings, presets []PlanItem
 	for _, it := range items {
 		switch it.Kind {
@@ -864,13 +911,13 @@ func splitKindBatches(items []PlanItem) [][]PlanItem {
 			cols = append(cols, it)
 		}
 	}
-	return append(append(append(append(splitBatches(cols, batchCollectionSize),
-		splitBatches(sets, batchBeatmapSetSize)...),
-		splitBatches(skins, batchSkinSize)...),
-		splitBatches(scores, batchScoreSize)...),
-		append(append(splitBatches(kbs, batchKeyBindingSize),
-			splitBatches(rsettings, batchRulesetSettingSize)...),
-			splitBatches(presets, batchModPresetSize)...)...)
+	return append(append(append(append(splitBatches(cols, sizeOf(hub.KindCollection)),
+		splitBatches(sets, sizeOf(hub.KindBeatmapSet))...),
+		splitBatches(skins, sizeOf(hub.KindSkin))...),
+		splitBatches(scores, sizeOf(hub.KindScore))...),
+		append(append(splitBatches(kbs, sizeOf(hub.KindKeyBinding)),
+			splitBatches(rsettings, sizeOf(hub.KindRulesetSetting))...),
+			splitBatches(presets, sizeOf(hub.KindModPreset))...)...)
 }
 
 func splitBatches(items []PlanItem, size int) [][]PlanItem {

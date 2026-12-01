@@ -1257,7 +1257,19 @@ func loadDecideInput(ctx context.Context, deps *Deps, sources, targets []string,
 				return nil, fmt.Errorf("读 %s 的 ini 快照: %w", fid, err)
 			}
 			if ok {
-				in.ini[fid] = vals
+				// 只判同步面内的键：非共有 / 红灯（旧快照可能残留）/ 用户
+				// 关闭（§6.4）的键不建单位，自然不出决定值。
+				filtered := make(map[string]string, len(vals))
+				for k, v := range vals {
+					if !inisettings.IsShared(k) || inisettings.IsUserDisabled(k) {
+						continue
+					}
+					if p, ok := forks.Profile(fid); ok && inisettings.IsRedLight(p, k) {
+						continue
+					}
+					filtered[k] = v
+				}
+				in.ini[fid] = filtered
 			}
 		}
 	}

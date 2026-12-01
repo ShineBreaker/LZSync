@@ -25,7 +25,7 @@ var sharedKeys = map[string]bool{
 	"DimLevel": true, "BlurLevel": true, "EditorDim": true, "LightenDuringBreaks": true,
 	"ShowStoryboard": true, "KeyOverlay": true,
 	"GameplayLeaderboard": true, "PositionalHitsoundsLevel": true, "AlwaysPlayFirstComboBreak": true,
-	"FloatingComments": true,
+	"FloatingComments":  true,
 	"HUDVisibilityMode": true, "ShowHealthDisplayWhenCantFail": true, "FadePlayfieldWhenHealthLow": true,
 	"MouseDisableButtons": true, "MouseDisableWheel": true, "ConfineMouseMode": true,
 	"AudioOffset": true, "VolumeInactive": true,
@@ -33,46 +33,67 @@ var sharedKeys = map[string]bool{
 	"MenuParallax": true, "MenuParallaxScale": true,
 	"Prefer24HourTime": true, "BeatmapDetailTab": true, "BeatmapLeaderboardSortMode": true,
 	"BeatmapDetailModsFilter": true,
-	"Username": true, "ReleaseStream": true, "SavePassword": true, "SaveUsername": true,
+	"Username":                true, "ReleaseStream": true, "SavePassword": true, "SaveUsername": true,
 	"DisplayStarsMinimum": true, "DisplayStarsMaximum": true,
 	"SongSelectGroupMode": true, "SongSelectSortingMode": true, "RandomSelectAlgorithm": true,
 	"ModSelectHotkeyStyle": true, "ShowFpsDisplay": true, "ChatDisplayHeight": true,
-	"BeatmapListingCardSize": true,
+	"BeatmapListingCardSize":  true,
 	"ToolbarClockDisplayMode": true, "SongSelectBackgroundBlur": true, "Version": true,
-	"ShowFirstRunSetup": true,
+	"ShowFirstRunSetup":     true,
 	"ShowConvertedBeatmaps": true, "Skin": true, "ScreenshotFormat": true,
 	"ScreenshotCaptureMenuCursor": true, "BeatmapSkins": true,
 	"BeatmapColours": true, "BeatmapHitsounds": true, "IncreaseFirstObjectVisibility": true,
-	"ScoreDisplayMode": true,
+	"ScoreDisplayMode":    true,
 	"ExternalLinkWarning": true, "PreferNoVideo": true, "Scaling": true,
 	"ScalingPositionX": true, "ScalingPositionY": true, "ScalingSizeX": true,
 	"ScalingSizeY": true, "ScalingBackgroundDim": true, "UIScale": true, "IntroSequence": true,
 	"NotifyOnUsernameMentioned": true,
-	"NotifyOnPrivateMessage": true, "NotifyOnFriendPresenceChange": true,
+	"NotifyOnPrivateMessage":    true, "NotifyOnFriendPresenceChange": true,
 	"UIHoldActivationDelay": true, "HitLighting": true,
 	"StarFountains": true, "MenuBackgroundSource": true, "GameplayDisableWinKey": true,
 	"SeasonalBackgroundMode": true,
-	"EditorWaveformOpacity": true, "EditorShowHitMarkers": true, "EditorAutoSeekOnPlacement": true,
-	"DiscordRichPresence": true,
+	"EditorWaveformOpacity":  true, "EditorShowHitMarkers": true, "EditorAutoSeekOnPlacement": true,
+	"DiscordRichPresence":       true,
 	"ShowOnlineExplicitContent": true, "LastProcessedMetadataId": true, "SafeAreaConsiderations": true,
 	"ComboColourNormalisationAmount": true, "ProfileCoverExpanded": true, "EditorLimitedDistanceSnap": true,
 	"ReplaySettingsOverlay": true, "ReplayPlaybackControlsExpanded": true,
 	"AutomaticallyDownloadMissingBeatmaps": true,
-	"EditorShowSpeedChanges": true, "TouchDisableGameplayTaps": true, "ModSelectTextSearchStartsActive": true,
+	"EditorShowSpeedChanges":               true, "TouchDisableGameplayTaps": true, "ModSelectTextSearchStartsActive": true,
 	"UserOnlineStatus": true, "MultiplayerRoomFilter": true, "HideCountryFlags": true,
 	"EditorTimelineShowTimingChanges": true,
-	"EditorTimelineShowTicks": true, "AlwaysShowHoldForMenuButton": true, "EditorContractSidebars": true,
-	"EditorScaleOrigin": true,
+	"EditorTimelineShowTicks":         true, "AlwaysShowHoldForMenuButton": true, "EditorContractSidebars": true,
+	"EditorScaleOrigin":    true,
 	"EditorRotationOrigin": true, "EditorTimelineShowBreaks": true,
 	"EditorAdjustExistingObjectsOnTimingChanges": true,
-	"AlwaysRequireHoldingForPause": true, "MultiplayerShowInProgressFilter": true,
-	"MultiplayerShowFullFilter": true,
+	"AlwaysRequireHoldingForPause":               true, "MultiplayerShowInProgressFilter": true,
+	"MultiplayerShowFullFilter":          true,
 	"BeatmapListingFeaturedArtistFilter": true, "ShowMobileDisclaimer": true, "EditorShowStoryboard": true,
 	"EditorSubmissionNotifyOnDiscussionReplies": true, "EditorSubmissionLoadInBrowserAfterSubmission": true,
 	"WasSupporter": true, "LastOnlineTagsPopulation": true, "AutomaticallyAdjustBeatmapOffset": true,
-	"DashboardSortMode": true,
+	"DashboardSortMode":     true,
 	"DashboardDisplayStyle": true,
 }
+
+// userDisabled 用户在设置页关闭同步的共有键（§6.4「白名单管理：默认集 +
+// 用户增删」）。只能减：加键意味着把共有集/红灯键之外的东西拉进同步面，
+// S10 不允许。由装配方在启动与设置变更时经 SetUserDisabled 注入；
+// 进程内单例（与 forks 注册表同款形态）。
+var userDisabled = map[string]bool{}
+
+// SetUserDisabled 替换用户关闭的键集（nil = 清空）。非共有键静默忽略
+// （它们本就不在任何同步面）。
+func SetUserDisabled(keys []string) {
+	m := map[string]bool{}
+	for _, k := range keys {
+		if sharedKeys[k] {
+			m[k] = true
+		}
+	}
+	userDisabled = m
+}
+
+// IsUserDisabled 该共有键是否被用户关闭同步。
+func IsUserDisabled(key string) bool { return userDisabled[key] }
 
 // SharedKeys 返回四端共有键集合的拷贝（快照口径：含红灯键的结构事实集；
 // 同步面请用 CollectableKeys/SyncableKeys）。
@@ -115,7 +136,7 @@ func isOwn(p forks.ForkProfile, key string) bool {
 func CollectableKeys(p forks.ForkProfile) map[string]bool {
 	out := make(map[string]bool, len(sharedKeys))
 	for k := range sharedKeys {
-		if IsRedLight(p, k) || isOwn(p, k) {
+		if IsRedLight(p, k) || isOwn(p, k) || userDisabled[k] {
 			continue
 		}
 		out[k] = true

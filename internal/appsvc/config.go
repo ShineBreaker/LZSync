@@ -62,13 +62,38 @@ const syncConfigVersion = 1
 
 // syncConfig config.json 的落盘形态。
 type syncConfig struct {
-	Version  int                `json:"version"`
-	Forks    []ForkRole         `json:"forks"`
-	Sections map[Section]bool   `json:"sections"`
-	Ignored  []string           `json:"ignored"` // 用户移除过的 RealmPath，自动发现不再加回
+	Version  int              `json:"version"`
+	Forks    []ForkRole       `json:"forks"`
+	Sections map[Section]bool `json:"sections"`
+	Ignored  []string         `json:"ignored"` // 用户移除过的 RealmPath，自动发现不再加回
 	// BaselineFork 基准端（§3.5 收件箱外环 + 冲突处置默认参照端）：
 	// 空 = 未设；设置页可改。默认 lazer（官方端）。
 	BaselineFork string `json:"baseline_fork"`
+	// Advanced 设置页「高级」项（design §6.4）。全部可缺省：零值 = 内置
+	// 默认行为，旧版程序读到多出的字段按未知字段忽略（向前兼容）。
+	Advanced advancedConfig `json:"advanced"`
+}
+
+// advancedConfig 设置页高级项的落盘形态。
+type advancedConfig struct {
+	// GuardExtra 用户按端补充的进程名（§6.4「守卫名单内置 + 用户补充」，
+	// 应对 delta 等可执行名未登记的端）：forkID → 进程名。
+	GuardExtra map[string][]string `json:"guard_extra,omitempty"`
+	// BackupKeep 备份保留份数（0 = 不清理，全部保留）。每端每次写前备份
+	// 一份；超过份数时在同一端的最旧备份被移除（S2 的「写前有备份」不
+	// 受影响——最新一份永远是本次写入的基准）。
+	BackupKeep int `json:"backup_keep,omitempty"`
+	// LinkMode 链接策略偏好（§5.3）：auto（默认分级：符号 → 硬 → 复制）/
+	// copy（强制复制）/ link（强制链接：符号 → 硬，都不可用即报错不降级）。
+	LinkMode string `json:"link_mode,omitempty"`
+	// BatchSizes 每批上限按实体类覆盖（§3.3「默认值可在设置页高级项调整」）；
+	// 缺省或 ≤0 = 内置默认。
+	BatchSizes map[string]int `json:"batch_sizes,omitempty"`
+	// IniKeysDisabled 用户关闭同步的 game.ini 共有键（§6.4「白名单管理：
+	// 默认集 + 用户增删，红灯键硬锁定」）。红灯键本就不可同步，不在
+	// 此面；只能减不能加——加键意味着把四端共有集之外/红灯键拉进同步
+	// 面，S10 不允许。
+	IniKeysDisabled []string `json:"ini_keys_disabled,omitempty"`
 }
 
 // configStore 同步范围配置的持久化载体（Deps.DataDir/config.json）。
@@ -86,10 +111,10 @@ func defaultSyncConfig() syncConfig {
 		sections[s] = true
 	}
 	return syncConfig{
-		Version:  syncConfigVersion,
-		Forks:    []ForkRole{},
-		Sections: sections,
-		Ignored:  []string{},
+		Version:      syncConfigVersion,
+		Forks:        []ForkRole{},
+		Sections:     sections,
+		Ignored:      []string{},
 		BaselineFork: "lazer",
 	}
 }
@@ -149,8 +174,59 @@ func loadSyncConfig(dataDir string) (*configStore, error) {
 	if cfg.BaselineFork == "" {
 		cfg.BaselineFork = "lazer" // 默认官方端
 	}
+	if cfg.Advanced.GuardExtra == nil {
+		cfg.Advanced.GuardExtra = map[string][]string{}
+	}
+	if cfg.Advanced.BatchSizes == nil {
+		cfg.Advanced.BatchSizes = map[string]int{}
+	}
+	if cfg.Advanced.IniKeysDisabled == nil {
+		cfg.Advanced.IniKeysDisabled = []string{}
+	}
+	if cfg.Advanced.LinkMode == "" {
+		cfg.Advanced.LinkMode = "auto"
+	}
 	c.cfg = cfg
 	return c, nil
+}
+
+// advanced 返回高级项的深拷贝（调用方改动不落盘，须经 mutateAdvanced）。
+func (c *configStore) advanced() advancedConfig {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return cloneAdvanced(c.cfg.Advanced)
+}
+
+// mutateAdvanced 在锁内修改高级项并原子落盘；fn 返回错误即不落盘。
+func (c *configStore) mutateAdvanced(fn func(a *advancedConfig) error) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	next := cloneAdvanced(c.cfg.Advanced)
+	if err := fn(&next); err != nil {
+		return err
+	}
+	prev := c.cfg.Advanced
+	c.cfg.Advanced = next
+	if err := c.save(); err != nil {
+		c.cfg.Advanced = prev
+		return err
+	}
+	return nil
+}
+
+// cloneAdvanced 深拷贝（map/slice 字段独立）。
+func cloneAdvanced(a advancedConfig) advancedConfig {
+	out := a
+	out.GuardExtra = make(map[string][]string, len(a.GuardExtra))
+	for k, v := range a.GuardExtra {
+		out.GuardExtra[k] = append([]string(nil), v...)
+	}
+	out.BatchSizes = make(map[string]int, len(a.BatchSizes))
+	for k, v := range a.BatchSizes {
+		out.BatchSizes[k] = v
+	}
+	out.IniKeysDisabled = append([]string(nil), a.IniKeysDisabled...)
+	return out
 }
 
 func (c *configStore) path() string {
@@ -288,7 +364,7 @@ func (c *configStore) applyScope(scope SyncScope, realmPathOf func(forkID string
 // registerFork upsert 一个端（Register/AssignFork 共用）：新条目默认
 // Source/Target 皆开，已有条目保角色只更新 RealmPath；RealmPath 从
 // ignored 移除。stable 端（StorageLegacy）的安装目录写入 RealmPath 字段
-//（字段名历史遗留，newRealBackend 回填侧按端类型还原为 DataDir）。
+// （字段名历史遗留，newRealBackend 回填侧按端类型还原为 DataDir）。
 func (c *configStore) registerFork(ref forks.LibraryRef) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()

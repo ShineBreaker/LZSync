@@ -24,6 +24,7 @@ import (
 	"lzsync/internal/filestore"
 	"lzsync/internal/forks"
 	"lzsync/internal/hub"
+	"lzsync/internal/inisettings"
 	"lzsync/internal/realmc"
 )
 
@@ -117,6 +118,10 @@ func newRealBackend(deps Deps, prog ProgressSink) (*Backend, error) {
 	if err != nil {
 		return nil, err
 	}
+	// 高级项在装配任何 Runner 之前就位（§6.4）：批大小 map 建一次、
+	// 后续只就地改值，已构造的 Runner 持同一引用即时生效。
+	deps.BatchSizes = map[hub.EntityKind]int{}
+	applyAdvanced(&deps, cfg.advanced())
 	reg := &registry{byID: map[string]forks.LibraryRef{}}
 	// 配置端清单回注册表（身份取配置；版本重新探测走 Scan）。
 	for _, role := range cfg.scope().Forks {
@@ -1145,7 +1150,7 @@ func (s *realSync) dRunner() *deploy.Runner {
 	if s.dRun == nil {
 		s.dRun = deploy.NewRunner(deploy.Deps{
 			Hub: s.deps.Hub, Files: s.deps.Files,
-			Backups: s.deps.Backups, Guard: s.deps.Guard,
+			Backups: s.deps.Backups, Guard: s.deps.Guard, BatchSizes: s.deps.BatchSizes,
 		})
 	}
 	return s.dRun
@@ -1280,6 +1285,126 @@ func (s *realSettings) SetBaseline(forkID string) error {
 	return s.cfg.setBaseline(forkID, known)
 }
 
+// applyAdvanced 把高级项施加到依赖面（§6.4）：守卫补充名单 / 备份保留 /
+// 链接策略 / 批大小（就地改 map）/ game.ini 键开关。装配时与设置变更时
+// 各调一次；deps 各字段可为 nil。
+func applyAdvanced(deps *Deps, a advancedConfig) {
+	if deps.Guard != nil {
+		deps.Guard.SetExtras(a.GuardExtra)
+	}
+	if deps.Backups != nil {
+		deps.Backups.Keep = a.BackupKeep
+	}
+	if deps.Files != nil {
+		switch filestore.LinkPolicy(a.LinkMode) {
+		case filestore.PolicyCopy, filestore.PolicyLink:
+			deps.Files.Policy = filestore.LinkPolicy(a.LinkMode)
+		default:
+			deps.Files.Policy = filestore.PolicyAuto
+		}
+	}
+	if deps.BatchSizes != nil {
+		for k := range deps.BatchSizes {
+			delete(deps.BatchSizes, k)
+		}
+		for kind, n := range a.BatchSizes {
+			if n > 0 {
+				deps.BatchSizes[hub.EntityKind(kind)] = n
+			}
+		}
+	}
+	inisettings.SetUserDisabled(a.IniKeysDisabled)
+}
+
+// iniKeysCatalog game.ini 键目录：全部共有键，标注红灯（四端任一红灯即
+// 标——红灯键硬锁定，UI 只显示不可勾）与用户关闭态；按字母序。
+func iniKeysCatalog(disabled map[string]bool) []IniKeyInfo {
+	shared := inisettings.SharedKeys()
+	out := make([]IniKeyInfo, 0, len(shared))
+	for k := range shared {
+		red := false
+		for _, p := range forks.All() {
+			if inisettings.IsRedLight(p, k) {
+				red = true
+				break
+			}
+		}
+		out = append(out, IniKeyInfo{Key: k, Disabled: disabled[k], RedLight: red})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
+	return out
+}
+
+// GetAdvanced 高级项 + game.ini 键目录。
+func (s *realSettings) GetAdvanced() (AdvancedSettings, error) {
+	a := s.cfg.advanced()
+	disabled := map[string]bool{}
+	for _, k := range a.IniKeysDisabled {
+		disabled[k] = true
+	}
+	return AdvancedSettings{
+		GuardExtra:      a.GuardExtra,
+		BackupKeep:      a.BackupKeep,
+		LinkMode:        a.LinkMode,
+		BatchSizes:      a.BatchSizes,
+		IniKeysDisabled: a.IniKeysDisabled,
+		IniKeys:         iniKeysCatalog(disabled),
+	}, nil
+}
+
+// SetAdvanced 校验 → 落盘 → 即时生效。
+func (s *realSettings) SetAdvanced(a AdvancedSettings) error {
+	switch filestore.LinkPolicy(a.LinkMode) {
+	case filestore.PolicyAuto, filestore.PolicyCopy, filestore.PolicyLink:
+	default:
+		return fmt.Errorf("appsvc: 未知链接策略 %q（可选 auto / copy / link）", a.LinkMode)
+	}
+	if a.BackupKeep < 0 {
+		return errors.New("appsvc: 备份保留份数不能为负")
+	}
+	for kind, n := range a.BatchSizes {
+		switch hub.EntityKind(kind) {
+		case hub.KindCollection, hub.KindBeatmapSet, hub.KindSkin, hub.KindScore,
+			hub.KindKeyBinding, hub.KindRulesetSetting, hub.KindModPreset:
+		default:
+			return fmt.Errorf("appsvc: 批大小含未知实体类型 %q", kind)
+		}
+		if n < 1 {
+			return fmt.Errorf("appsvc: %s 的批大小必须 ≥ 1（got %d）", kind, n)
+		}
+	}
+	for fork, names := range a.GuardExtra {
+		if len(names) == 0 {
+			continue
+		}
+		if _, ok := forks.Profile(fork); !ok {
+			return fmt.Errorf("appsvc: 守卫补充名单含未知端 %q", fork)
+		}
+		for _, n := range names {
+			if strings.TrimSpace(n) == "" {
+				return fmt.Errorf("appsvc: %s 的守卫补充名单含空进程名", fork)
+			}
+		}
+	}
+	for _, k := range a.IniKeysDisabled {
+		if !inisettings.IsShared(k) {
+			return fmt.Errorf("appsvc: game.ini 键 %q 不在四端共有集内，无法作为开关项（红灯键本就永不同步）", k)
+		}
+	}
+	if err := s.cfg.mutateAdvanced(func(cfg *advancedConfig) error {
+		cfg.GuardExtra = cloneAdvanced(advancedConfig{GuardExtra: a.GuardExtra}).GuardExtra
+		cfg.BackupKeep = a.BackupKeep
+		cfg.LinkMode = string(filestore.LinkPolicy(a.LinkMode))
+		cfg.BatchSizes = cloneAdvanced(advancedConfig{BatchSizes: a.BatchSizes}).BatchSizes
+		cfg.IniKeysDisabled = append([]string(nil), a.IniKeysDisabled...)
+		return nil
+	}); err != nil {
+		return err
+	}
+	applyAdvanced(&s.deps, s.cfg.advanced())
+	return nil
+}
+
 // Get 组装设置页数据（§6.4 M1 骨架，只读显示）。
 func (s *realSettings) Get() (SettingsInfo, error) {
 	info := SettingsInfo{
@@ -1292,6 +1417,10 @@ func (s *realSettings) Get() (SettingsInfo, error) {
 		NativeLibOK:  true,
 		BaselineFork: s.cfg.baseline(),
 	}
+	if lib, err := realmc.Load(); err == nil {
+		info.NativeLibPath, info.NativeLibVersion = lib.Path(), lib.Version()
+	}
+	info.GuardExtra = s.cfg.advanced().GuardExtra
 	if s.deps.Backups != nil {
 		info.BackupsDir = s.deps.Backups.Dir
 		if entries, err := os.ReadDir(info.BackupsDir); err == nil {

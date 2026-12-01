@@ -24,9 +24,20 @@ type Capabilities struct {
 }
 
 // Engine 是链接引擎：在仓与游戏侧 files/ 之间建立/维护链接形态。
+// LinkPolicy 链接策略偏好（§6.4「链接策略偏好」，§5.3 分级的用户覆盖）。
+type LinkPolicy string
+
+const (
+	PolicyAuto LinkPolicy = "auto" // 默认：符号 → 硬（同卷）→ 复制兜底
+	PolicyCopy LinkPolicy = "copy" // 强制复制（不建链接）
+	PolicyLink LinkPolicy = "link" // 强制链接：符号 → 硬；都不可用即报错，不降级复制
+)
+
 type Engine struct {
 	Store *Store
 	Caps  Capabilities // Probe 后填充
+	// Policy 用户链接策略偏好（§6.4）；零值/未知按 auto。
+	Policy LinkPolicy
 }
 
 // NewEngine 创建引擎；使用前须先 Probe。
@@ -78,18 +89,38 @@ func (e *Engine) placeLinked(hash, finalPath string) (LinkMode, error) {
 	}
 	var mode LinkMode
 	// 分级降级：符号 → 硬 → 副本。Caps 跳过已知不可用的级别；试建失败
-	// （如跨卷 EXDEV）继续降级，全失败才算步骤③ 失败。
-	switch {
-	case e.Caps.Symlink && fsSymlink(storePath, tmp) == nil:
-		mode = LinkSymlink
-	case e.Caps.Hardlink && fsHardlink(storePath, tmp) == nil:
-		mode = LinkHardlink
-	default:
+	// （如跨卷 EXDEV）继续降级，全失败才算步骤③ 失败。用户策略（§6.4）
+	// 在分级之前生效：copy 直接副本；link 不允许副本兜底。
+	switch e.Policy {
+	case PolicyCopy:
 		if err := fsCopy(tmp, storePath); err != nil {
 			os.Remove(tmp)
 			return "", fmt.Errorf("filestore: 副本回填失败: %w", err)
 		}
 		mode = LinkCopy
+	case PolicyLink:
+		switch {
+		case e.Caps.Symlink && fsSymlink(storePath, tmp) == nil:
+			mode = LinkSymlink
+		case e.Caps.Hardlink && fsHardlink(storePath, tmp) == nil:
+			mode = LinkHardlink
+		default:
+			os.Remove(tmp)
+			return "", fmt.Errorf("filestore: 已设为强制链接，但本环境符号链接与硬链接都不可用（跨卷或无特权）；请在设置里改回自动或复制")
+		}
+	default:
+		switch {
+		case e.Caps.Symlink && fsSymlink(storePath, tmp) == nil:
+			mode = LinkSymlink
+		case e.Caps.Hardlink && fsHardlink(storePath, tmp) == nil:
+			mode = LinkHardlink
+		default:
+			if err := fsCopy(tmp, storePath); err != nil {
+				os.Remove(tmp)
+				return "", fmt.Errorf("filestore: 副本回填失败: %w", err)
+			}
+			mode = LinkCopy
+		}
 	}
 	// 步骤④ 前置校验：临时项必须可读且哈希一致（lazer「建链后读回校验」
 	// 纪律，§5.3）

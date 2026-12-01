@@ -146,8 +146,8 @@ type ConflictRow struct {
 	// BaselineFork 基准端：用户视角「以谁为准」——优先配置端（设置页），
 	// 否则回退判定候选首端；空 = 无基准可标（全端缺席等）。
 	BaselineFork string
-	Values     int  // 异值种数（>1 即分歧）
-	CanPickHub bool // 同 ConflictDetail.CanPickHub
+	Values       int  // 异值种数（>1 即分歧）
+	CanPickHub   bool // 同 ConflictDetail.CanPickHub
 }
 
 // ForkPresenceEntry 单行 presence 投影（数据浏览 x/y 聚合数据源）。
@@ -189,18 +189,22 @@ type SyncStatus struct {
 
 // SettingsInfo 设置页数据（§6.4 M1 骨架：备份目录、守卫名单、链接策略显示）。
 type SettingsInfo struct {
-	Mode         string // "real" | "mock" | "mock-fallback"
-	Reason       string // 降级/强制原因（空 = 正常真实后端）
-	DataDir      string // hub 数据目录（§3.4）
-	HubDBPath    string
-	BackupsDir   string
-	BackupsCount int      // 备份目录内条目数
-	GuardNames   []string // 内置守卫名单（ForkProfile.ProcessNames 汇总）
-	LinkSymlink  bool     // 链接能力探测（§5.3 分级）
-	LinkHardlink bool
-	LinkNote     string // 探测说明（如「不可用时自动降级复制」）
-	NativeLibOK  bool   // librealm 加载状态（P-2 诊断）
-	NativeLibErr string
+	Mode             string // "real" | "mock" | "mock-fallback"
+	Reason           string // 降级/强制原因（空 = 正常真实后端）
+	DataDir          string // hub 数据目录（§3.4）
+	HubDBPath        string
+	BackupsDir       string
+	BackupsCount     int      // 备份目录内条目数
+	GuardNames       []string // 内置守卫名单（ForkProfile.ProcessNames 汇总）
+	LinkSymlink      bool     // 链接能力探测（§5.3 分级）
+	LinkHardlink     bool
+	LinkNote         string // 探测说明（如「不可用时自动降级复制」）
+	NativeLibOK      bool   // librealm 加载状态（P-2 诊断）
+	NativeLibErr     string
+	NativeLibPath    string // 实际加载的共享库路径（§6.4「native 库路径与版本显示」）
+	NativeLibVersion string // realm_get_library_version 原文
+	// GuardExtra 用户按端补充的进程名（§6.4；forkID → 名单）。
+	GuardExtra map[string][]string
 	// BaselineFork 基准端（设置页可改，收件箱外环 + 冲突处置默认参照）。
 	BaselineFork string
 }
@@ -324,6 +328,39 @@ type SettingsService interface {
 	GetBaseline() string
 	// SetBaseline 持久化基准端（校验：必须已注册端；"" = 自动回退）。
 	SetBaseline(forkID string) error
+	// GetAdvanced 设置页高级项（design §6.4：守卫补充名单 / 备份保留 /
+	// 链接策略 / 批大小 / game.ini 键开关）+ game.ini 键目录（渲染勾选
+	// 列表用：全部共有键、红灯标注、当前是否关闭）。
+	GetAdvanced() (AdvancedSettings, error)
+	// SetAdvanced 校验、落盘并即时生效高级项（运行期不重启）。
+	SetAdvanced(a AdvancedSettings) error
+}
+
+// AdvancedSettings 设置页高级项（design §6.4）。
+type AdvancedSettings struct {
+	// GuardExtra 用户按端补充的进程名：forkID → 进程名（应对 delta 等
+	// 可执行名未登记的端）。该端有任一补充名在运行即拒写。
+	GuardExtra map[string][]string `json:"GuardExtra"`
+	// BackupKeep 每端保留的写前备份份数（0 = 不清理）。
+	BackupKeep int `json:"BackupKeep"`
+	// LinkMode 链接策略：auto | copy | link。
+	LinkMode string `json:"LinkMode"`
+	// BatchSizes 每批上限按实体类覆盖（kind → 项数；缺省 = 内置默认：
+	// 收藏 500 / 谱面集 50 / 皮肤 500 / 成绩 500 / 键位 500 / 规则集设置
+	// 500 / Mod 预设 500）。
+	BatchSizes map[string]int `json:"BatchSizes"`
+	// IniKeysDisabled 用户关闭同步的 game.ini 共有键。
+	IniKeysDisabled []string `json:"IniKeysDisabled"`
+	// IniKeys game.ini 共有键目录（只读，渲染用）：全部可开关的键、
+	// 红灯标注与默认批大小等不在此。按字母序。
+	IniKeys []IniKeyInfo `json:"IniKeys"`
+}
+
+// IniKeyInfo game.ini 键目录项。
+type IniKeyInfo struct {
+	Key      string `json:"Key"`
+	Disabled bool   `json:"Disabled"` // 用户已关闭同步
+	RedLight bool   `json:"RedLight"` // 四端红灯键（硬锁定，永不同步；列出只为解释）
 }
 
 // Backend 聚合服务（main 装配后逐字段 BindAs 暴露给前端）。
@@ -350,6 +387,9 @@ type Deps struct {
 	// 收集面写快照（nil = ini 面未配置，collect 如实报 IniKeysCollected=0）；
 	// 投放面由一轮同步的逐键三方判定消费（run.go ini 决定值 → deploy.SyncGameIniValues）。
 	GameIni *inisettings.Store
+	// BatchSizes 投放批大小覆盖（§3.3/§6.4 高级项）：真实后端在装配时建
+	// 一次 map，设置页就地改值，已构造的 Runner 持同一引用即时生效。
+	BatchSizes map[hub.EntityKind]int
 }
 
 // NewRealBackend 构造真实后端。native 库加载失败时返回错误，由 main 进入

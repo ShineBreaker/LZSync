@@ -34,10 +34,11 @@ type mockBackend struct {
 	reasn string
 
 	mu       sync.Mutex
-	scope    *SyncScope      // 内存态同步范围（M-4 冒烟，不落盘）
-	kept     map[string]bool // KeepDifference 已「接受差异」的 kind\x00key（ListConflicts 过滤）
-	rejected map[string]bool // RejectPairing 已否决的谱面集内容键（待确认行过滤）
-	baseline string          // 内存态基准端（演示）
+	scope    *SyncScope       // 内存态同步范围（M-4 冒烟，不落盘）
+	kept     map[string]bool  // KeepDifference 已「接受差异」的 kind\x00key（ListConflicts 过滤）
+	advanced AdvancedSettings // SetAdvanced 的内存态（mock）
+	rejected map[string]bool  // RejectPairing 已否决的谱面集内容键（待确认行过滤）
+	baseline string           // 内存态基准端（演示）
 }
 
 func newMockBackend(mode, reason string, prog ProgressSink) *Backend {
@@ -1049,6 +1050,28 @@ func (b *mockBackend) Get() (SettingsInfo, error) {
 		NativeLibErr: "Mock 后端不加载 native 库（M-4 冒烟模式）",
 		BaselineFork: b.getBaseline(),
 	}, nil
+}
+
+// GetAdvanced mock：返回一份演示形态的高级项（备份保留 30 / 自动链接 /
+// 默认批大小 / 关闭两个键），键目录取真实共有集。
+func (b *mockBackend) GetAdvanced() (AdvancedSettings, error) {
+	disabled := map[string]bool{"SavePassword": true, "Skin": true}
+	return AdvancedSettings{
+		GuardExtra:      map[string][]string{"delta": {"DeltaLazer"}},
+		BackupKeep:      30,
+		LinkMode:        "auto",
+		BatchSizes:      map[string]int{},
+		IniKeysDisabled: []string{"SavePassword", "Skin"},
+		IniKeys:         iniKeysCatalog(disabled),
+	}, nil
+}
+
+// SetAdvanced mock：内存态接受，不落盘。
+func (b *mockBackend) SetAdvanced(a AdvancedSettings) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.advanced = a
+	return nil
 }
 
 // getScope 当前同步范围（内存态；新注册的端自动补默认双角色条目）。

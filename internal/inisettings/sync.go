@@ -100,6 +100,8 @@ func SyncFile(source, target forks.ForkProfile, path string, values map[string]s
 		switch {
 		case !IsShared(k):
 			skip("白名单外键 " + k + "（不同步）")
+		case IsUserDisabled(k):
+			skip("用户已关闭同步的键 " + k + "（设置页高级项）")
 		case IsRedLight(source, k) || IsRedLight(target, k):
 			skip("红灯键 " + k + "（S10 硬锁，绝不同步）")
 		case isOwn(source, k):

@@ -16,6 +16,7 @@ import (
 // 符号缺失会让 RegisterLibFunc panic——这是绑定层的 FAIL 信号，不吞掉。
 type Library struct {
 	handle uintptr
+	path   string // 实际加载的共享库路径（设置页诊断显示）
 
 	// 全部签名按 build/native/include/realm.h 原文镜像。
 	// bool 返回值 = "true if no exception occurred"；错误细节走 realm_get_last_error。
@@ -196,7 +197,7 @@ func Load() (*Library, error) {
 			loadErr = fmt.Errorf("realmc: 加载 %s: %w", path, err)
 			return
 		}
-		lib := &Library{handle: handle}
+		lib := &Library{handle: handle, path: path}
 		lib.bind()
 		loaded = lib
 	})
@@ -278,6 +279,9 @@ func (l *Library) bind() {
 }
 
 // Version 返回 realm-core 库版本串（realm.h:366）。
+// Path 返回实际加载的共享库路径。
+func (l *Library) Path() string { return l.path }
+
 func (l *Library) Version() string {
 	return l.realmGetLibraryVersion()
 }

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -353,4 +354,91 @@ func TestRestoreRejectsChangedBackup(t *testing.T) {
 	if err != nil || string(data) != "current" {
 		t.Fatalf("target changed after rejection: %q, %v", data, err)
 	}
+}
+
+// TestGuardExtras 按端补充进程名（§6.4）：EnsureClearFork 并入该端
+// Profile.ProcessNames 一起检测；他端不受影响；Running() 含全部补充名。
+func TestGuardExtras(t *testing.T) {
+	running := map[string]bool{}
+	g := NewGuard([]string{"osu!"})
+	g.Enumerate = func() map[string]bool { return running }
+	if err := g.EnsureClearFork("delta"); err != nil {
+		t.Fatalf("delta 无内置名单且无补充：应放行: %v", err)
+	}
+	g.SetExtras(map[string][]string{"delta": {" DeltaLazer ", ""}})
+	running["DeltaLazer"] = true
+	if err := g.EnsureClearFork("delta"); !errors.Is(err, ErrGameRunning) {
+		t.Fatalf("delta 补充名在运行应拦: %v", err)
+	}
+	if err := g.EnsureClearFork("g0v0"); err != nil {
+		t.Fatalf("g0v0 不受 delta 补充名影响: %v", err)
+	}
+	if got := g.Running(); len(got) != 1 || got[0] != "DeltaLazer" {
+		t.Fatalf("Running() = %v，期望含补充名", got)
+	}
+	g.SetExtras(nil)
+	if err := g.EnsureClearFork("delta"); err != nil {
+		t.Fatalf("清空补充后应放行: %v", err)
+	}
+}
+
+// TestBackupsKeep 保留策略：Keep=2 时第三次备份后最旧一份（含 .sha256）
+// 被清理，最新两份保留；Keep=0 不清理。
+func TestBackupsKeep(t *testing.T) {
+	dir := t.TempDir()
+	b, err := OpenBackups(filepath.Join(dir, "backups"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(dir, "client.realm")
+	if err := os.WriteFile(src, []byte("payload"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { nowFunc = time.Now }()
+	base := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	nowFunc = func() time.Time { return base }
+	if _, err := b.BackupFile(src); err != nil {
+		t.Fatal(err)
+	}
+	nowFunc = func() time.Time { return base.Add(time.Second) }
+	if _, err := b.BackupFile(src); err != nil {
+		t.Fatal(err)
+	}
+	if n := countBackups(t, b.Dir); n != 2 {
+		t.Fatalf("Keep=0 时不应清理：%d 份", n)
+	}
+	b.Keep = 2
+	nowFunc = func() time.Time { return base.Add(2 * time.Second) }
+	if _, err := b.BackupFile(src); err != nil {
+		t.Fatal(err)
+	}
+	names := listBackups(t, b.Dir)
+	if len(names) != 2 || names[0] != "client.realm."+base.Add(time.Second).Format(backupStamp) ||
+		names[1] != "client.realm."+base.Add(2*time.Second).Format(backupStamp) {
+		t.Fatalf("保留 2 份后应为最新两份: %v", names)
+	}
+	if _, err := os.Stat(filepath.Join(b.Dir, names[0]+".sha256")); err != nil {
+		t.Fatal("保留份的摘要应随之保留")
+	}
+}
+
+func listBackups(t *testing.T, dir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range entries {
+		if !strings.HasSuffix(e.Name(), ".sha256") {
+			names = append(names, e.Name())
+		}
+	}
+	sort.Strings(names)
+	return names
+}
+
+func countBackups(t *testing.T, dir string) int {
+	t.Helper()
+	return len(listBackups(t, dir))
 }

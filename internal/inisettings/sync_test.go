@@ -360,3 +360,42 @@ func TestSyncFileSourcePolicyRecheck(t *testing.T) {
 		t.Errorf("Skipped[1] = %q（期望红灯键 ShowStoryboard）", res.Skipped[1].Reason)
 	}
 }
+
+// TestUserDisabledKeys 设置页关闭的共有键（§6.4）在三个面都不同步：
+// 收集面 CollectableKeys / 同步面 SyncableKeys 不含；执行期 SyncFile 拒写
+// 并计人话原因。非共有键被静默忽略（本就不在任何同步面）。
+func TestUserDisabledKeys(t *testing.T) {
+	t.Cleanup(func() { SetUserDisabled(nil) })
+	SetUserDisabled([]string{"ShowStoryboard", "NotAKey", "Token"})
+	if !IsUserDisabled("ShowStoryboard") || IsUserDisabled("NotAKey") || IsUserDisabled("MenuMusic") {
+		t.Fatalf("IsUserDisabled: ShowStoryboard=%v NotAKey=%v", IsUserDisabled("ShowStoryboard"), IsUserDisabled("NotAKey"))
+	}
+	src, _ := forks.Profile("lazer")
+	tgt, _ := forks.Profile("delta")
+	if CollectableKeys(src)["ShowStoryboard"] || SyncableKeys(src, tgt)["ShowStoryboard"] {
+		t.Fatal("用户关闭的键不应在收集/同步面")
+	}
+	if !CollectableKeys(src)["MenuMusic"] {
+		t.Fatal("未关闭的键应仍在同步面")
+	}
+	path, backups := setupSync(t)
+	res, err := SyncFile(src, tgt, path, map[string]string{"ShowStoryboard": "true", "MenuMusic": "false"}, backups)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := res.Applied["ShowStoryboard"]; ok {
+		t.Fatal("用户关闭的键不应落地")
+	}
+	if _, ok := res.Applied["MenuMusic"]; !ok {
+		t.Fatal("未关闭的键应照常落地")
+	}
+	found := false
+	for _, s := range res.Skipped {
+		if strings.Contains(s.Reason, "用户已关闭同步的键 ShowStoryboard") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("Skipped 缺用户关闭原因: %+v", res.Skipped)
+	}
+}

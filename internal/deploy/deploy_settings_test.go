@@ -9,6 +9,7 @@ package deploy
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -576,3 +577,35 @@ func (sr *settingsReader) eachModPreset(fn func(hub.ModPreset) bool) {
 
 // errStopIteration 是读回遍历的中断哨兵（fn 返回 false 时停止迭代）。
 var errStopIteration = errors.New("deploy: 断言遍历提前结束")
+
+// TestRunnerSplitBatchesOverride 批大小可由设置页高级项覆盖（§3.3/§6.4）：
+// Deps.BatchSizes 按 kind 生效，未配置的 kind 用内置默认；≤0 视为未配置。
+func TestRunnerSplitBatchesOverride(t *testing.T) {
+	var items []PlanItem
+	for i := 0; i < 7; i++ {
+		items = append(items, PlanItem{Kind: hub.KindSkin, ContentKey: fmt.Sprintf("s%d", i), Action: ActionCreate})
+	}
+	for i := 0; i < 3; i++ {
+		items = append(items, PlanItem{Kind: hub.KindModPreset, ContentKey: fmt.Sprintf("m%d", i), Action: ActionCreate})
+	}
+	sizes := map[hub.EntityKind]int{hub.KindSkin: 2, hub.KindModPreset: -5}
+	r := NewRunner(Deps{BatchSizes: sizes})
+	batches := r.splitBatches(items)
+	// 皮肤 7 项按 2 → 4 批；Mod 预设 3 项按默认 500 → 1 批。
+	if len(batches) != 5 {
+		t.Fatalf("批数 = %d，期望 5（皮肤 4 + 预设 1）: %v", len(batches), batchSizes(batches))
+	}
+	// 运行期改 map 对已构造的 Runner 即时生效（同一引用）。
+	sizes[hub.KindSkin] = 100
+	if got := len(r.splitBatches(items)); got != 2 {
+		t.Fatalf("改批大小后批数 = %d，期望 2（皮肤 1 + 预设 1）", got)
+	}
+}
+
+func batchSizes(b [][]PlanItem) []int {
+	out := make([]int, len(b))
+	for i, x := range b {
+		out[i] = len(x)
+	}
+	return out
+}

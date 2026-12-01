@@ -469,3 +469,47 @@ func TestEnsureLinkedEntropyFailurePropagates(t *testing.T) {
 		t.Errorf("熵源失败不应落地任何目标项: %v", err)
 	}
 }
+
+// TestEnginePolicy 用户链接策略偏好（§6.4）：copy 强制副本（即使符号链接
+// 可用）；link 强制链接且两级都不可用时报错而不降级复制；auto 保持分级。
+func TestEnginePolicy(t *testing.T) {
+	s := newStore(t)
+	src := filepath.Join(t.TempDir(), "blob")
+	writeFile(t, src, "blob-bytes")
+	if err := s.Put(src); err != nil {
+		t.Fatal(err)
+	}
+	h := mustHash(t, src)
+	e := NewEngine(s)
+	if _, err := e.Probe(); err != nil {
+		t.Fatal(err)
+	}
+	filesDir := filepath.Join(t.TempDir(), "files")
+	game := gamePath(filesDir, h)
+	e.Policy = PolicyCopy
+	mode, err := e.EnsureLinked(h, game)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mode != LinkCopy {
+		t.Fatalf("copy 策略 mode = %q, want copy", mode)
+	}
+	if fi, err := os.Lstat(game); err != nil || fi.Mode()&os.ModeSymlink != 0 {
+		t.Fatalf("copy 策略不应建符号链接: %v %v", fi, err)
+	}
+	// link 策略：两级能力都关掉 → 报错不降级；原件不受影响。
+	game2 := gamePath(filepath.Join(t.TempDir(), "files2"), h)
+	e.Policy = PolicyLink
+	e.Caps = Capabilities{Symlink: false, Hardlink: false}
+	if _, err := e.EnsureLinked(h, game2); err == nil {
+		t.Fatal("强制链接且两级不可用应报错，不应静默复制")
+	} else if _, statErr := os.Lstat(game2); statErr == nil {
+		t.Fatal("报错后不应留下任何产物")
+	}
+	// auto：两级不可用 → 复制兜底。
+	e.Policy = PolicyAuto
+	mode, err = e.EnsureLinked(h, game2)
+	if err != nil || mode != LinkCopy {
+		t.Fatalf("auto 兜底 mode = %q err=%v, want copy/nil", mode, err)
+	}
+}
