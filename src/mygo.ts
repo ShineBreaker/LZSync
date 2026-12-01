@@ -6,6 +6,32 @@ import { call, event } from "mygo-runtime";
 
 export type Action = string;
 
+/** AdvancedSettings 设置页高级项（design §6.4）。 */
+export interface AdvancedSettings {
+  /**
+   * GuardExtra 用户按端补充的进程名：forkID → 进程名（应对 delta 等
+   * 可执行名未登记的端）。该端有任一补充名在运行即拒写。
+   */
+  GuardExtra: Record<string, string[]>;
+  /** BackupKeep 每端保留的写前备份份数（0 = 不清理）。 */
+  BackupKeep: number;
+  /** LinkMode 链接策略：auto | copy | link。 */
+  LinkMode: string;
+  /**
+   * BatchSizes 每批上限按实体类覆盖（kind → 项数；缺省 = 内置默认：
+   * 收藏 500 / 谱面集 50 / 皮肤 500 / 成绩 500 / 键位 500 / 规则集设置
+   * 500 / Mod 预设 500）。
+   */
+  BatchSizes: Record<string, number>;
+  /** IniKeysDisabled 用户关闭同步的 game.ini 共有键。 */
+  IniKeysDisabled: string[];
+  /**
+   * IniKeys game.ini 共有键目录（只读，渲染用）：全部可开关的键、
+   * 红灯标注与默认批大小等不在此。按字母序。
+   */
+  IniKeys: IniKeyInfo[];
+}
+
 export interface BatchFailure {
   BatchIndex: number;
   Reason: string;
@@ -179,6 +205,15 @@ export interface GameIniResult {
   Applied: Record<string, string>;
   Skipped: InisettingsSkipStat[];
   BackupPath: string;
+}
+
+/** IniKeyInfo game.ini 键目录项。 */
+export interface IniKeyInfo {
+  Key: string;
+  /** 用户已关闭同步 */
+  Disabled: boolean;
+  /** 四端红灯键（硬锁定，永不同步；列出只为解释） */
+  RedLight: boolean;
 }
 
 export interface InisettingsSkipStat {
@@ -405,6 +440,12 @@ export interface SettingsInfo {
   /** librealm 加载状态（P-2 诊断） */
   NativeLibOK: boolean;
   NativeLibErr: string;
+  /** 实际加载的共享库路径（§6.4「native 库路径与版本显示」） */
+  NativeLibPath: string;
+  /** realm_get_library_version 原文 */
+  NativeLibVersion: string;
+  /** GuardExtra 用户按端补充的进程名（§6.4；forkID → 名单）。 */
+  GuardExtra: Record<string, string[]>;
   /** BaselineFork 基准端（设置页可改，收件箱外环 + 冲突处置默认参照）。 */
   BaselineFork: string;
 }
@@ -643,6 +684,10 @@ export const SettingsService = {
   get(): Promise<SettingsInfo> {
     return call("SettingsService.Get");
   },
+  /** GetAdvanced 高级项 + game.ini 键目录。 */
+  getAdvanced(): Promise<AdvancedSettings> {
+    return call("SettingsService.GetAdvanced");
+  },
   /** GetBaseline 基准端。 */
   getBaseline(): Promise<string> {
     return call("SettingsService.GetBaseline");
@@ -650,6 +695,10 @@ export const SettingsService = {
   /** GetSyncScope 同步范围（§0-G1）。 */
   getSyncScope(): Promise<SyncScope> {
     return call("SettingsService.GetSyncScope");
+  },
+  /** SetAdvanced 校验 → 落盘 → 即时生效。 */
+  setAdvanced(a: AdvancedSettings): Promise<void> {
+    return call("SettingsService.SetAdvanced", a);
   },
   /** SetBaseline 持久化基准端（校验注册端）。 */
   setBaseline(forkID: string): Promise<void> {

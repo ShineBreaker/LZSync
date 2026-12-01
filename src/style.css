@@ -794,3 +794,8 @@ select.input option { background: var(--bg-card); color: var(--text-hi); }
 /* ---------- 通用 ---------- */
 .fdot { display: inline-block; border-radius: 50%; flex: none; }
 .spacer { flex: 1; }
+
+/* 设置页高级项（design §6.4） */
+.set-adv { margin-top: 22px; }
+.set-h2 { font-size: var(--fs-aux); font-weight: 700; color: var(--text-hi); margin: 0 0 8px; }
+.input.num { width: 82px; text-align: right; }
