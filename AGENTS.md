@@ -40,6 +40,9 @@ go test -tags localdb ./internal/appsvc -run TestLocalRealmReadOnly  # 真实库
 #   ./build/linux-amd64/lzsync migrate-data <新目录> --dry-run   # 体检
 #   ./build/linux-amd64/lzsync migrate-data <新目录>             # 执行（幂等可续跑）
 #   ./build/linux-amd64/lzsync repair-links [--dry-run]          # 修复指向已消失仓的断链
+# 反向/换位迁移：当前数据不在默认路径时，用 LZSYNC_DATA_DIR 指出「从哪搬」：
+#   trash-put ~/.local/share/lzsync   # 先摘垫片（只删链接；切勿 rm -rf，会跟随删仓）
+#   LZSYNC_DATA_DIR=~/data/lzsync ./build/linux-amd64/lzsync migrate-data ~/.local/share/lzsync
 just dev         # mygo dev 热重载（vite 5173）
 ```
 

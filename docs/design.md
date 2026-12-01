@@ -545,7 +545,18 @@ type ForkProfile struct {
 - **只读信息**：备份目录与份数、hub 数据目录与 `hub.db` 路径、native 库**实际加载路径与 `realm_get_library_version`**（§6.1 的 P-2 诊断面）、内置守卫名单、链接能力探测结果。
 - **日志查看器**：`internal/logbuf` 进程内环形缓冲（500 行），装配时把标准库 `log` 输出旁路进去（stderr 照常输出），设置页尾部 200 行可刷新回看；不落文件、不轮转，进程退出即丢弃。
 - **数据目录迁移（CLI，非设置页）**：迁移必须移动数据目录本身，而主程序正持有 `hub.db`/`store/` 句柄，所以做成应用启动前的子命令——
-  `lzsync migrate-data <新目录> [--dry-run]`。流程：前置检查（游戏进程守卫、无其他 lzsync 实例）→ 同卷 `rename`（瞬时、零额外空间）/ 跨卷复制 → 在旧路径留**垫片**（旧路径 → 新目录的符号链接，任何写着旧路径的工具继续可用）→ 按 `config.json` 与 `ForkProfile` 目录名找出全部端目录（realm 端 `files/`、stable 的 `Songs/`、`Skins/`）→ 逐条**原子改写**符号链接（临时名建链 + rename；已是新前缀的跳过，外链不动，仓内缺目标的不改成死链）→ 三重校验（无旧前缀/悬空链接、仓内容寻址抽检、`hub.db` `integrity_check` + 关键表计数）→ 写 `migration-journal.json` 标记 `done`。任一步失败都可原样重跑（幂等、从 journal 续跑）。
+  `lzsync migrate-data <新目录> [--dry-run]`。**「当前数据在哪」的解析顺序 = `LZSYNC_DATA_DIR` → 平台默认路径（`$XDG_DATA_HOME/lzsync` 等），默认路径是上次迁移留下的垫片时会解析成真实目录**；因此「搬回默认位置」或「从自定义位置搬到另一个自定义位置」时必须用环境变量指出当前位置：
+
+  ```sh
+  # 正向（默认位置 → 自定义）
+  lzsync migrate-data ~/data/lzsync --dry-run
+  lzsync migrate-data ~/data/lzsync
+  # 反向（自定义 → 默认位置）：先摘掉垫片，再用 LZSYNC_DATA_DIR 指出当前位置
+  trash-put ~/.local/share/lzsync            # 只删符号链接，不碰目标
+  LZSYNC_DATA_DIR=~/data/lzsync lzsync migrate-data ~/.local/share/lzsync
+  ```
+
+  垫片摘除必须用「只移动链接本身」的方式（`trash-put` / `mv`）；`rm -rf` 会跟随后删除 30 GB 的仓。迁移完成后旧路径仍是垫片，确认游戏可读再删。流程：前置检查（游戏进程守卫、无其他 lzsync 实例）→ 同卷 `rename`（瞬时、零额外空间）/ 跨卷复制 → 在旧路径留**垫片**（旧路径 → 新目录的符号链接，任何写着旧路径的工具继续可用）→ 按 `config.json` 与 `ForkProfile` 目录名找出全部端目录（realm 端 `files/`、stable 的 `Songs/`、`Skins/`）→ 逐条**原子改写**符号链接（临时名建链 + rename；已是新前缀的跳过，外链不动，仓内缺目标的不改成死链）→ 三重校验（无旧前缀/悬空链接、仓内容寻址抽检、`hub.db` `integrity_check` + 关键表计数）→ 写 `migration-journal.json` 标记 `done`。任一步失败都可原样重跑（幂等、从 journal 续跑）。
 - **断链修复**：`lzsync repair-links [--dry-run]`——内容寻址让「链接指向已消失的仓」可无损修复：只要当前仓里有同名哈希，就把断链重新指向它；仓内也没有的计入「无法修复」并如实报告（绝不造占位文件，那会污染客户端引用计数）。适用场景：仓被手工移走/删除、历史事故留下的指向临时目录的链接。
 - 核心交互：一切影响写安全 defaults 的项（备份、守卫）不可被完全关闭——备份最多改保留份数与位置、不能禁用（S2）；守卫名单只能加不能清空。
 
