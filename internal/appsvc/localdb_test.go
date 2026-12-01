@@ -12,10 +12,12 @@ package appsvc
 // 后跑一次，能立刻看出「新 schema 是否还认得、结构档案是否可采」。
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
 
+	"lzsync/internal/collect"
 	"lzsync/internal/filestore"
 	"lzsync/internal/forks"
 	"lzsync/internal/guard"
@@ -25,7 +27,10 @@ import (
 
 // newLocalBackend 装配真实后端（hub / 仓 / 备份 / 结构档案全落临时目录，
 // 守卫不扫宿主机进程），数据根指向本机真实游戏数据目录。
-func newLocalBackend(t *testing.T, dataRoot string) (*Backend, *hub.Store) {
+// localCollector 与后端共用同一 hub/仓/档案目录的收集器（ModeSourceOnly 用）。
+var localCollector *collect.Runner
+
+func newLocalBackend(t *testing.T, dataRoot string) (*Backend, *hub.Store, *collect.Runner) {
 	t.Helper()
 	if _, err := realmc.Load(); err != nil {
 		t.Skipf("native 库不可用: %v", err)
@@ -44,16 +49,19 @@ func newLocalBackend(t *testing.T, dataRoot string) (*Backend, *hub.Store) {
 	if err != nil {
 		t.Fatalf("打开结构档案目录: %v", err)
 	}
+	engine := filestore.NewEngine(store)
+	guardNoScan := guard.NewNoScanGuard()
 	b, err := NewRealBackend(Deps{
-		Hub: h, Files: filestore.NewEngine(store), Snapshots: snaps,
+		Hub: h, Files: engine, Snapshots: snaps,
 		Backups:  &guard.Backups{Dir: filepath.Join(dir, "backups")},
-		Guard:    guard.NewNoScanGuard(),
+		Guard:    guardNoScan,
 		DataRoot: dataRoot, DataDir: dir,
 	}, nil)
 	if err != nil {
 		t.Fatalf("NewRealBackend: %v", err)
 	}
-	return b, h
+	cr := collect.NewRunner(collect.Deps{Hub: h, Files: engine, Snapshots: snaps, Guard: guardNoScan})
+	return b, h, cr
 }
 
 func TestLocalRealmReadOnly(t *testing.T) {
@@ -68,7 +76,9 @@ func TestLocalRealmReadOnly(t *testing.T) {
 	if _, err := os.Stat(root); err != nil {
 		t.Skipf("数据根 %s 不存在: %v", root, err)
 	}
-	b, h := newLocalBackend(t, root)
+	b, h, collector := newLocalBackend(t, root)
+	ctx := context.Background()
+	localCollector = collector
 
 	refs, err := b.Library.Scan()
 	if err != nil {
@@ -87,8 +97,14 @@ func TestLocalRealmReadOnly(t *testing.T) {
 			if !card.Readable {
 				t.Fatalf("库不可读: %s", ref.RealmPath)
 			}
-			// 收集（只读投影 + 收仓到临时目录；stable 端不走 realm）。
-			rep, err := b.Sync.Collect(ref.ForkID)
+			// 收集：**ModeSourceOnly**——只把非链接实体文件复制进仓，绝不
+			// 改动游戏侧 files/。绝不能在这里用 Sync.Collect（按角色选
+			// ModeFull，会把真实游戏文件收进临时仓并回链成指向 /tmp 的
+			// 符号链接；临时目录一清，用户库就满目断链）。
+			rep, err := localCollector.CollectWith(ctx, ref, collect.Options{
+				Mode:  collect.ModeSourceOnly,
+				Kinds: allKinds(),
+			}, nil)
 			if err != nil {
 				t.Fatalf("收集 %s: %v", ref.ForkID, err)
 			}
@@ -104,4 +120,17 @@ func TestLocalRealmReadOnly(t *testing.T) {
 		})
 	}
 	_ = h
+}
+
+// allKinds 全部实体类（收集面诊断用；nil 会让 collect 当「全部」处理，
+// 这里显式给全便于阅读）。
+func allKinds() map[hub.EntityKind]bool {
+	out := map[hub.EntityKind]bool{}
+	for _, k := range []hub.EntityKind{
+		hub.KindBeatmapSet, hub.KindBeatmap, hub.KindCollection, hub.KindSkin, hub.KindScore,
+		hub.KindKeyBinding, hub.KindRulesetSetting, hub.KindModPreset,
+	} {
+		out[k] = true
+	}
+	return out
 }
