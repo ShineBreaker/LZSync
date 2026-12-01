@@ -22,6 +22,7 @@ import (
 	"lzsync/internal/guard"
 	"lzsync/internal/hub"
 	"lzsync/internal/inisettings"
+	"lzsync/internal/logbuf"
 )
 
 //go:embed resources/icon.png
@@ -68,6 +69,9 @@ func main() {
 
 // assembleBackend 装配依赖并按可用性选择真实/Mock 后端（M-4）。
 func assembleBackend() *appsvc.Backend {
+	// 日志查看器（design §6.4）：把 log 输出旁路进进程内环形缓冲（stderr
+	// 照常输出），设置页经 SettingsService.GetLogs 回看。
+	logbuf.Install()
 	prog := func(ev appsvc.ProgressEvent) {
 		if w := mainWindow.Load(); w != nil {
 			if err := SyncProgress.Emit(w, ev); err != nil {

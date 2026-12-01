@@ -1066,6 +1066,19 @@ func (b *mockBackend) GetAdvanced() (AdvancedSettings, error) {
 	}, nil
 }
 
+// GetLogs mock：演示三行（真实后端读进程内环形缓冲）。
+func (b *mockBackend) GetLogs(limit int) ([]string, error) {
+	lines := []string{
+		"10:00:00 [mock] 后端就绪（演示模式，不触碰任何库）",
+		"10:00:01 [mock] 收集 lazer：120 谱面集 / 7 收藏",
+		"10:00:02 [mock] 投放 delta：批 1/2 已提交，批 2/2 跳过 3 项",
+	}
+	if limit > 0 && limit < len(lines) {
+		lines = lines[len(lines)-limit:]
+	}
+	return lines, nil
+}
+
 // SetAdvanced mock：内存态接受，不落盘。
 func (b *mockBackend) SetAdvanced(a AdvancedSettings) error {
 	b.mu.Lock()

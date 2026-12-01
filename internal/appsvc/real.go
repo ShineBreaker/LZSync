@@ -25,6 +25,7 @@ import (
 	"lzsync/internal/forks"
 	"lzsync/internal/hub"
 	"lzsync/internal/inisettings"
+	"lzsync/internal/logbuf"
 	"lzsync/internal/realmc"
 )
 
@@ -1403,6 +1404,16 @@ func (s *realSettings) SetAdvanced(a AdvancedSettings) error {
 	}
 	applyAdvanced(&s.deps, s.cfg.advanced())
 	return nil
+}
+
+// GetLogs 进程日志尾部（§6.4）：环形缓冲由 main 装配时 logbuf.Install 接入，
+// 未安装时为空（不报错——日志缺失不影响设置页其他行）。
+func (s *realSettings) GetLogs(limit int) ([]string, error) {
+	lines := logbuf.Default().Lines(limit)
+	if lines == nil {
+		lines = []string{}
+	}
+	return lines, nil
 }
 
 // Get 组装设置页数据（§6.4 M1 骨架，只读显示）。

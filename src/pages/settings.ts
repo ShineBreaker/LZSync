@@ -195,10 +195,35 @@ export function renderSettings(root: HTMLElement): () => void {
     return sec;
   }
 
+  // ---- 日志查看器（design §6.4）：进程内环形缓冲的尾部，手动刷新 ----
+  function logSection(): HTMLElement {
+    const sec = el("div", { class: "set-adv" });
+    const head = el("div", { class: "set-h2row" });
+    head.append(el("h2", { class: "set-h2" }, [text(t("set.logs"))]));
+    const btn = el("button", { class: "btn small" }, [text(t("set.logs.refresh"))]) as HTMLButtonElement;
+    btn.addEventListener("click", () => void load());
+    head.append(btn);
+    sec.append(head);
+    const out = el("pre", { class: "logview" });
+    sec.append(out);
+    function load(): void {
+      void SettingsService.getLogs(200)
+        .then((lines) => {
+          clear(out);
+          out.append(text(lines.length > 0 ? lines.join("\n") : t("set.logs.empty")));
+          out.scrollTop = out.scrollHeight;
+        })
+        .catch((e) => toast("err", errText(e)));
+    }
+    load();
+    return sec;
+  }
+
   void SettingsService.get()
     .then((info) => {
       paint(info);
       root.append(advancedSection(info));
+      root.append(logSection());
     })
     .catch((e) => toast("err", errText(e)));
 

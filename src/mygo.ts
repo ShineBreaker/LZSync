@@ -692,6 +692,13 @@ export const SettingsService = {
   getBaseline(): Promise<string> {
     return call("SettingsService.GetBaseline");
   },
+  /**
+   * GetLogs 进程日志尾部（§6.4）：环形缓冲由 main 装配时 logbuf.Install 接入，
+   * 未安装时为空（不报错——日志缺失不影响设置页其他行）。
+   */
+  getLogs(limit: number): Promise<string[]> {
+    return call("SettingsService.GetLogs", limit);
+  },
   /** GetSyncScope 同步范围（§0-G1）。 */
   getSyncScope(): Promise<SyncScope> {
     return call("SettingsService.GetSyncScope");

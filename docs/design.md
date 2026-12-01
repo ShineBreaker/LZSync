@@ -97,7 +97,7 @@ LZSync 本体是一座**收全的仓库**（hub），每个 fork 都是它的导
 | G14 | 谱面集版本等价（§0.3 表；stable-legacy §4.1 对策的判定层落地） | ✅ 2026-11-30 `appsvc/decide.go loadSetEquivalence`：难度 MD5 集合全同的集哈希折叠为代表（非 legacy 来源优先）；原状：lazer 导入缓存哈希与 stable 目录复算哈希被当成两个版本——LZSync 投进 stable 的集被重收集成 791 条 stable-origin「新版本」，下一轮要 version-replace 回灌 lazer |
 | G15 | legacy 来源载荷不进 realm 端（B3） | ✅ 2026-11-30 `deploy.SetLegacyOriginReject` / `SkinIntersectionReject` 缺 Guid 拒绝 + 写入器兑底跳过；原状：stable 投影的空 Guid 难度/皮肤按 Guid 主键新建，第二行即撞主键整批回滚 |
 | G16 | §3.3 单项级批失败只停同 kind；计划项确定性排序 | ✅ 2026-11-30 `deploy.Deploy` 按 `batchFailureSystematic` 分类 + `NewPlan` 排序；原状：任一批失败整端中止且批成员每轮随机（装配层遍历 map） |
-| G18 | 设置页高级项（§6.4）：备份保留、链接策略、批大小、game.ini 键开关、守卫补充名单、native 库路径/版本 | ✅ 2026-12-01 `config.json.advanced` + `SettingsService.GetAdvanced/SetAdvanced` + `guard.Backups.Keep` / `guard.Guard.Extras` / `filestore.Engine.Policy` / `deploy.Deps.BatchSizes` / `inisettings.SetUserDisabled`；UI 设置页「高级」节改动即存；原状：全部只读显示、无开关。未落地：hub 目录迁移、日志查看器 |
+| G18 | 设置页高级项（§6.4）：备份保留、链接策略、批大小、game.ini 键开关、守卫补充名单、native 库路径/版本、日志查看器 | ✅ 2026-12-01 `config.json.advanced` + `SettingsService.GetAdvanced/SetAdvanced/GetLogs` + `guard.Backups.Keep` / `guard.Guard.Extras` / `filestore.Engine.Policy` / `deploy.Deps.BatchSizes` / `inisettings.SetUserDisabled` / `internal/logbuf`；UI 设置页「高级」节改动即存、日志区手动刷新；原状：全部只读显示、无开关。未落地：hub 数据目录迁移 |
 | G17 | 对账面收口 hub：`hub.ReconcileAgainst` 覆盖七类实体（§4.4「对比 = hub 内 SQL 查询」） | ✅ 2026-12-01 hub `reconcileSimple`（skin/score/key_binding/ruleset_setting/mod_preset 规格数据化，键级摘要随行）；`deploy.BuildPlan` 补齐成绩面并复用 `SkinIntersectionReject` / `SetLegacyOriginReject` 出口闸；原状：皮肤/成绩/设置类在 appsvc 与 deploy 两处以 `hub.DB()` 直查过渡承载（三份同构代码），`BuildPlan` 无成绩面、集成测试手工补成绩项 |
 
 ---
@@ -543,7 +543,8 @@ type ForkProfile struct {
 - **同步范围（→ §0.2 B8/B9，置顶）**：数据板块开关（谱面集 / 收藏 / 皮肤 / 成绩 / 键位 / 规则集设置 / Mod 预设 / game.ini）；每端「来源」「目标」两个开关（新发现端默认皆开）。持久化于 `config.json`（§3.4）。
 - **高级项**（`config.json` 的 `advanced` 节，`SettingsService.GetAdvanced/SetAdvanced`，改动即落盘并即时生效）：**备份保留份数**（`guard.Backups.Keep`，每次成功备份后按同名时间戳保留最新 N 份、其余连 `.sha256` 清理；0 = 全部保留。备份位置与「写前必有一份」不可关闭，S2 不受影响）；**链接策略偏好**（`filestore.Engine.Policy`：auto 分级 / copy 强制复制 / link 强制链接，link 在两级都不可用时报错而不降级——探测结果仍在基础信息区显示）；**每批上限**（按实体类覆盖 `deploy.Deps.BatchSizes`，缺省用 §3.3 内置值；map 就地改值对已构造的 Runner 即时生效）；**game.ini 键开关**（`inisettings.SetUserDisabled`：只能从四端共有集里减，收集面/同步面/执行期复核三处都不再出现；红灯键本就硬锁，UI 只列不可勾）；**进程守卫补充名单**（`guard.Guard.Extras`，按端并入 `ForkProfile.ProcessNames` 一起检测，用于 delta 等可执行名未登记的端——注意 g0v0 的进程名非常规：程序集名 `g0v0!` **带感叹号**，名单与自定义提示须按实际进程名匹配、不可想当然去掉 `!`）。
 - **只读信息**：备份目录与份数、hub 数据目录与 `hub.db` 路径、native 库**实际加载路径与 `realm_get_library_version`**（§6.1 的 P-2 诊断面）、内置守卫名单、链接能力探测结果。
-- **尚未落地的两项**：**hub 数据目录迁移**（默认 §3.4 约定；迁移须重建全部游戏侧链接，按 §3.4 的「迁移仓」操作另行施工）与**日志查看器**（当前日志走 stderr，未收集到界面）。
+- **日志查看器**：`internal/logbuf` 进程内环形缓冲（500 行），装配时把标准库 `log` 输出旁路进去（stderr 照常输出），设置页尾部 200 行可刷新回看；不落文件、不轮转，进程退出即丢弃。
+- **尚未落地的一项**：**hub 数据目录迁移**（默认 §3.4 约定；迁移须重建全部游戏侧链接，按 §3.4 的「迁移仓」操作另行施工）。
 - 核心交互：一切影响写安全 defaults 的项（备份、守卫）不可被完全关闭——备份最多改保留份数与位置、不能禁用（S2）；守卫名单只能加不能清空。
 
 ---

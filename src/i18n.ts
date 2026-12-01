@@ -110,6 +110,9 @@ const zh: Record<string, string> = {
   "set.iniKeys.off": "关闭 {0} 个",
   "set.iniKeys.locked": "凭据键",
   "set.saved": "已保存",
+  "set.logs": "日志",
+  "set.logs.refresh": "刷新",
+  "set.logs.empty": "暂无日志",
   "set.guardHint": "运行中不写",
 
   "kind.beatmap_set": "谱面集",
@@ -229,6 +232,9 @@ const en: Record<string, string> = {
   "set.iniKeys.off": "{0} off",
   "set.iniKeys.locked": "Credential key",
   "set.saved": "Saved",
+  "set.logs": "Logs",
+  "set.logs.refresh": "Refresh",
+  "set.logs.empty": "No log lines yet",
   "set.guardHint": "never writes while running",
 
   "kind.beatmap_set": "beatmap set",

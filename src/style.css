@@ -799,3 +799,12 @@ select.input option { background: var(--bg-card); color: var(--text-hi); }
 .set-adv { margin-top: 22px; }
 .set-h2 { font-size: var(--fs-aux); font-weight: 700; color: var(--text-hi); margin: 0 0 8px; }
 .input.num { width: 82px; text-align: right; }
+.set-h2row { display: flex; align-items: center; justify-content: space-between; }
+.btn.small { padding: 2px 10px; font-size: var(--fs-badge); }
+.logview {
+  max-height: 220px; overflow: auto; margin: 0;
+  padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--surface-2, rgba(0,0,0,0.18));
+  font-family: ui-monospace, monospace; font-size: var(--fs-badge);
+  color: var(--text-low); white-space: pre-wrap; word-break: break-all;
+}

@@ -334,6 +334,9 @@ type SettingsService interface {
 	GetAdvanced() (AdvancedSettings, error)
 	// SetAdvanced 校验、落盘并即时生效高级项（运行期不重启）。
 	SetAdvanced(a AdvancedSettings) error
+	// GetLogs 最近的进程日志行（§6.4「日志查看器」）：进程内环形缓冲
+	// 的尾部 limit 行（≤0 = 全部，最多约 500 行），按时间顺序。
+	GetLogs(limit int) ([]string, error)
 }
 
 // AdvancedSettings 设置页高级项（design §6.4）。
