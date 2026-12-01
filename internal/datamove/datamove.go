@@ -503,18 +503,28 @@ func isWithin(parent, child string) bool {
 	return true
 }
 
-// resolveForCompare 解析符号链接与（Windows）短名（尽力而为；失败用原值）。
+// resolveForCompare 解析符号链接（尽力而为）：路径本身可能还不存在
+// （迁移目标目录），此时沿父级向上找到最近一个可解析的祖先，再把剩余段
+// 拼回去——macOS 的 /var → /private/var 就靠这步对齐。
 func resolveForCompare(p string) string {
-	if abs, err := filepath.Abs(p); err == nil {
-		p = abs
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return filepath.Clean(p)
 	}
-	if real, err := filepath.EvalSymlinks(p); err == nil {
-		p = real
+	cur := abs
+	var rest []string
+	for {
+		if real, rerr := filepath.EvalSymlinks(cur); rerr == nil {
+			parts := append([]string{real}, rest...)
+			return filepath.Join(parts...)
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return abs
+		}
+		rest = append([]string{filepath.Base(cur)}, rest...)
+		cur = parent
 	}
-	if abs, err := filepath.Abs(p); err == nil {
-		p = abs
-	}
-	return p
 }
 
 // foldPath 按平台比较语义折叠路径（Windows 大小写不敏感）。

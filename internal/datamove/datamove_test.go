@@ -285,3 +285,24 @@ func TestIsWithin(t *testing.T) {
 		t.Error("经符号链接的父目录应仍判定为包含")
 	}
 }
+
+// TestIsWithinNonExistentChild 目标目录尚不存在时也要正确判定（macOS 的
+// /var → /private/var 场景：父目录经符号链接解析，子路径保留字面量）。
+func TestIsWithinNonExistentChild(t *testing.T) {
+	base := t.TempDir()
+	real := filepath.Join(base, "real")
+	if err := os.MkdirAll(filepath.Join(real, "inner"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(base, "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Skipf("本环境不支持符号链接: %v", err)
+	}
+	// 子路径不存在，父级是符号链接 → 解析后仍应判为包含。
+	if !isWithin(link, filepath.Join(link, "inner", "notyet")) {
+		t.Error("符号链接父目录下的不存在子路径应判为包含")
+	}
+	if !isWithin(real, filepath.Join(link, "inner", "notyet")) {
+		t.Error("真实父目录与链接构造的子路径应判为包含")
+	}
+}
