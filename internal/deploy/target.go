@@ -111,11 +111,10 @@ func copyFile(dst, src string) error {
 
 // touchAfterWrite realm 写事务提交后更新库文件 mtime：mmap 写入不更新
 // mtime，快照过期判定（presence.collected_at vs 库文件 mtime）会失真
-//（ezrealmsync-design §5.6）。guard.TouchAfterWrite 仍为契约桩，此处为
-// 其等价实现（os.Chtimes），guard 落地后切换调用。
+//（ezrealmsync-design §5.6）。委托 guard.TouchAfterWrite（时钟注入缝在
+// guard 包，单一实现）。
 func touchAfterWrite(path string) error {
-	now := time.Now()
-	return os.Chtimes(path, now, now)
+	return guard.TouchAfterWrite(path)
 }
 
 // rollbackOf 回滚函数注入缝（仅供单测模拟回滚失败；生产恒为 realm 自身的

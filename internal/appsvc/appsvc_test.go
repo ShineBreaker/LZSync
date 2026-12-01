@@ -16,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"lzsync/internal/collect"
 	"lzsync/internal/deploy"
 	"lzsync/internal/diff"
 	"lzsync/internal/forks"
@@ -547,7 +546,7 @@ func TestRealSyncPreconditions(t *testing.T) {
 		t.Fatalf("无计划部署应返回 ErrNoPlan，实际 %v", err)
 	}
 	// 未注册 fork：收集在服务层即被拦下。
-	if _, err := b.Sync.Collect("nope"); err == nil || errors.Is(err, collect.ErrNotImplemented) {
+	if _, err := b.Sync.Collect("nope"); err == nil {
 		t.Fatalf("未注册 fork 应在服务层报错，实际 %v", err)
 	}
 	// 注册 fork 后收集：应穿透到 collect 编排层（而非 appsvc 前置错误）。

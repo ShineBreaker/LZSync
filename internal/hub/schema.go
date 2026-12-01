@@ -13,7 +13,7 @@ const SchemaVersion = 4
 //   - origin_fork/origin_guid：首见即定（§0-B2，insert-if-absent；HB3 的
 //     整行覆盖与随行更新已废止——后到端取值留在 presence.local_values）；
 //     派生 origin_realm（= ForkProfile.ServerRealm）供 S8 判定（B2 后它
-//     只代表首见来源，G9 待办）。
+//     只代表首见来源；S8 判据已改为决定值来源端的 presence——§0.5 G9）。
 //   - 仓清单 file：store/ 是否持有该哈希，收集/投放后更新。
 //
 // 实体行的规范字段载荷存 payload 列（中立 DTO JSON）；M2 若需字段级 SQL

@@ -17,10 +17,6 @@ import (
 	"lzsync/internal/hub"
 )
 
-// ErrNotImplemented 保留为兼容旧调用方的公共错误值。当前投放计划编排已实现，
-// 正常路径不会返回此错误。
-var ErrNotImplemented = errors.New("deploy: 契约桩未实现")
-
 // Action 计划项动作。
 type Action string
 
@@ -169,13 +165,13 @@ type BuildOptions struct {
 // BuildPlan 从 hub 对账结果构建默认投放计划（§3.2 计划 / §6.2 默认勾选）：
 // hub diff（ReconcileAgainst，当前版本差集）− 目标 tombstone 命中（恢复组
 // 默认排除，仅 RestoreKeys 显式勾选者进入）− 需确认项。conflict → skip
-// （§0-B4 判不准不动：各端取值不同、无三方基线裁决（G7 待办），默认保留
-// 差异不落地——用户在数据页显式勾选的冲突行仍走 appsvc planItemFrom 的
-// update 手动处置路径）。
+// （§0-B4 判不准不动：各端取值不同、无三方基线裁决时默认保留差异不
+// 落地——数据页显式勾选的冲突行走 appsvc planItemFrom 的手动处置路径，
+// 主页面一轮同步则由 §0.3 三方判定裁决）。
 //
-// 施工面：收藏夹（M1，§5.1 最安全首投放路径）+ 谱面集（M2 create/update +
-// 版本更新整集原子替换，§5.4 三步）+ 皮肤（M2，§5.1）。其他实体类型返回
-// 错误，由后续块放开。
+// 施工面：收藏夹（M1，§5.1）+ 谱面集（M2 create/update + 版本更新整集
+// 原子替换，§5.4 三步）+ 皮肤 / 成绩（M2）+ 键位 / 规则集设置 / ModPreset
+// （M3）——与 deploy 执行面的七类写入器一一对应。
 func BuildPlan(ctx context.Context, h *hub.Store, target forks.LibraryRef, opts BuildOptions) (Plan, error) {
 	if target.ForkID == "" {
 		return Plan{}, errors.New("deploy: BuildPlan 缺目标 fork 身份")
@@ -187,9 +183,8 @@ func BuildPlan(ctx context.Context, h *hub.Store, target forks.LibraryRef, opts 
 	if err != nil {
 		return Plan{}, err
 	}
-	// 皮肤对账：hub.ReconcileAgainst 尚未放开 skin kind（块 1/2 未提供），
-	// 此处以 hub.DB() 只读直查承载（loadBeatmapSet 的同构过渡先例，hub
-	// 增补领域方法后应切换）；结果在主循环之后并入计划。
+	// 皮肤对账（hub.DB() 只读直查的过渡承载，ReconcileSettings 同款）；
+	// 结果在主循环之后并入计划。
 	skins, err := reconcileSkins(ctx, h, target.ForkID)
 	if err != nil {
 		return Plan{}, err
@@ -225,8 +220,8 @@ func BuildPlan(ctx context.Context, h *hub.Store, target forks.LibraryRef, opts 
 					Restore:    ri.Restorable,
 				})
 			case hub.ReconcileConflict:
-				// §0-B4 判不准不动：冲突项默认不落地（无三方基线裁决，G7
-				// 待办）；用户在数据页显式勾选的冲突行走 appsvc 手动处置。
+				// §0-B4 判不准不动：冲突项默认不落地；用户在数据页显式
+				// 勾选的冲突行走 appsvc 手动处置。
 				planItems = append(planItems, PlanItem{
 					Kind:       ri.Kind,
 					ContentKey: ri.ContentKey,

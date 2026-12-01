@@ -5,7 +5,6 @@ package collect
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -17,10 +16,6 @@ import (
 	"lzsync/internal/inisettings"
 	"lzsync/internal/realmc"
 )
-
-// ErrNotImplemented 保留为兼容旧调用方的公共错误值。当前收集编排已实现，
-// 正常路径不会返回此错误。
-var ErrNotImplemented = errors.New("collect: 契约桩未实现")
 
 // Deps 是 Runner 的协作依赖。
 type Deps struct {

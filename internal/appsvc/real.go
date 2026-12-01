@@ -1011,7 +1011,7 @@ type realSync struct {
 }
 
 // Collect 对单个 fork 执行收集（§6.3 收集阶段）。游戏运行中被守卫拦截；
-// 编排主体委托 collect.Runner（桩未施工时如实上抛其错误）。
+// 编排主体委托 collect.Runner。
 func (s *realSync) Collect(forkID string) (collect.Report, error) {
 	if err := s.begin("collect", forkID); err != nil {
 		return collect.Report{}, err
