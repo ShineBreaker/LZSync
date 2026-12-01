@@ -157,27 +157,47 @@ func EncodeEzVersion(upstream, forkRev int) uint64 {
 // （D15），ReleaseStream 是每端身份配置、枚举域四端互不相同（D14）。
 var lockedIniKeys = []string{"Token", "Username", "ReleaseStream"}
 
-// officialModAcronyms 官方（ppy 系四端共同基线）mod acronym 名录：
-// EZRealmSync OfficialModList.json 的 shared 集 29 项原文（fork-comparison
-// D7；Ordinal 区分大小写）。各规则集专属集未在调研摘录中展开——按
-// shared 全集保守过滤，宁拒勿杀（§5.4）。Ez 专有 mod（LAsMods 等）的
-// acronym 取值未取得调研数据（fork-ez2lazer §9），ez2lazer 端暂随基线。
+// officialModAcronyms 官方（ppy 系四端共同基线）mod acronym 名录
+// （Ordinal 区分大小写，fork-comparison D7）。三个来源：
+//   - shared 集 29 项：EZRealmSync OfficialModList.json 原文（由 osu
+//     @ eb271d3776 生成）；
+//   - 规则集专属集：同一摘录列出的 mania（10K/1K–9K/CO/CS/DS/FI/HO/IN/
+//     NR）、taiko（CS/SG/SR/SW）、catch（FF/MF）——此前只取 shared 集，
+//     官方端自己产生的 mania 键数 mod 成绩会被整条误拒；
+//   - 2026-12-01 真机取样（design §8.3 T5 的「真实库取样」）：lazer /
+//     delta 库成绩里出现、而 shared 集没有的官方 osu! 专属 mod——TC
+//     （Traceable）、TR、GR（Grow；Ez mania 同名 mod 亦合法）。osu!
+//     专属集摘录未展开的其余成员（如 SO/TP/WG/DF）无证据，暂不列入。
+// 名录外 = 整条拒绝（宁拒勿杀，§5.4）：Ez 专有 mod（LAsMods 等）由此
+// 拦在官方端之外。Ez 独有 acronym 集合仍未取样（Ez 真机库成绩为 0 行）。
 var officialModAcronyms = []string{
+	// shared（29）
 	"AC", "AS", "AT", "BR", "CL", "CN", "DA", "DC", "DT", "EZ", "FL", "HD",
 	"HR", "HT", "MR", "MU", "NC", "NF", "NM", "NS", "PF", "RD", "RX", "SD",
 	"SV2", "SY", "TD", "WD", "WU",
+	// 规则集专属（摘录列出者；CS 同时属 mania/taiko，去重）
+	"10K", "1K", "2K", "3K", "4K", "5K", "6K", "7K", "8K", "9K",
+	"CO", "CS", "DS", "FI", "HO", "IN", "NR",
+	"SG", "SR", "SW",
+	"FF", "MF",
+	// 真机取样：官方端自己产生的 osu! 专属 mod
+	"TC", "TR", "GR",
 }
 
 // officialStatisticsKeys 官方 HitResult 枚举的 StatisticsJson 键名录
 // （snake_case 键形，lazer API 序列化约定；四端同值——delta 明确不引入
 // 新 HitResult 枚举值（fork-delta §5.3），Ez/g0v0 未改该枚举，
-// fork-comparison C11）。枚举成员清单不在 docs/research 摘录内，按官方
-// osu.Game/Rulesets/Scoring/HitResult.cs 逐成员转写（15 项）。
+// fork-comparison C11）。**以 2026-12-01 真机取样为准**（design §8.3 T5
+// 的「真实库取样」）：lazer 库 1074 条成绩的键集合全集 18 键——官方
+// 2026 客户端把旧 `ignore` 拆成了 `ignore_hit`/`ignore_miss`，并有 taiko
+// 的 `good`/`perfect`；此前按旧枚举转写的 15 键名录（含 `ignore`、缺
+// 上述四键）会让 998/1074 条真实成绩在同步时被静默滤掉 4 个键。
 var officialStatisticsKeys = []string{
-	"none", "ignore", "miss",
-	"small_tick_miss", "large_tick_miss", "small_tick_hit", "large_tick_hit",
-	"slider_tail_hit", "small_bonus", "large_bonus",
-	"ok", "meh", "great", "combo_break", "legacy_combo_increase",
+	"none", "miss", "meh", "ok", "good", "great", "perfect",
+	"small_bonus", "large_bonus",
+	"small_tick_miss", "small_tick_hit", "large_tick_miss", "large_tick_hit",
+	"slider_tail_hit", "combo_break", "legacy_combo_increase",
+	"ignore_hit", "ignore_miss",
 }
 
 // KeyBindingActionDomain 键位 ActionInt 枚举域上界（D20 数据面，deploy

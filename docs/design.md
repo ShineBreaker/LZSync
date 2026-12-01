@@ -611,13 +611,13 @@ type ForkProfile struct {
 
 | # | 待定 | 需要什么证据 | 当前缓解 |
 |---|------|------------|---------|
-| T1 | g0v0 服务器侧谱面状态语义（任务假设「私服强制 approved」未获证实，fork-comparison U9） | g0v0-server 仓库谱面元数据下发逻辑，或 g0v0 真实库 StatusInt 分布取样 | 不建立在该假设上；StatusInt 原样搬运（§5.5） |
-| T2 | delta / g0v0 进程名（U13）。已知线索：g0v0 程序集名为 `g0v0!`（**带感叹号**，fork-g0v0 §1.1）；delta 可执行名未记录 | 目标机运行时进程枚举 | 守卫名单做成用户可扩展（§6.4，含 g0v0! 非常规名提示） |
+| ~~T1~~ | g0v0 服务器侧谱面状态语义。**2026-12-01 真机取样关闭**：lazer/g0v0 共有 16942 难度 StatusInt 相同 99.6%，差异为在线元数据更新的时间差，无「全标 approved」迹象（fork-comparison U9） | — | StatusInt 原样搬运（§5.5）不变；RX/AP 服务端聚合仍不建立任何假设 |
+| ~~T2~~ | 进程名。**2026-12-01 真机确认**：lazer `osu!`、Ez `Ez2osu!`、g0v0 `g0v0!`（均带感叹号，Guix profile bin 实测）；delta 本机未安装，可执行名仍未记录 | — | 守卫名单用户可扩展（§6.4），delta 装机后补录 |
 | T3 | librealm 体积/符号面、mygo 对 sidecar 共享库的分发机制（U14）。（C API 显式 schema 建库能力已由 PoC 实证，本项就此收窄） | M1 构建实验 | P-2 降级模式；产物目录放置 |
 | T10 | **链接分级策略的 Windows 实测**：无开发者模式/管理员时符号链接探测的确切行为、硬链接跨卷探测的边界、游戏（lazer .NET 运行时）读取符号链接指向文件的兼容性 | Windows 实机验证（M2 链接引擎落地时）；Linux 侧 symlink/hardlink 语义为 POSIX 确定行为无需待定 | 探测失败自动逐级降级到复制兜底（§5.3），功能不缺失、仅形态退化 |
 | T8 | **file format 版本探测手段**（S5a 配套）：打开前能否不经 realm-core 裸读 `.realm` 文件头的格式版本号、或 C API 有无「禁止自动格式升级」的打开选项 | M1 PoC 附加观察项（realm.h 头文件审读 + 实验）；无公开规范佐证裸读布局（go-realm-options §8-2） | 当前四端同在 v24 无风险面；防线生效场景（未来某端升级 SDK）远后于 M1，届时再补探测 |
 | T9 | macos-universal 的 realm-core 交叉构建 CI 成本（构建机/签名/产物体积，§2 工作量修正的配套） | M1 构建实验（linux-amd64 先行，macos 随后评估） | 平台清单保持三端，macos 可推迟到 M2 后而不阻塞 M1/M2 |
 | T4 | lazer `.osu` 归一化编码是否随客户端版本变化（U1，影响跨代端 BeatmapInfo.Hash 锚点一致性） | 跨版本客户端导入同一 .osz 的对比实验 | 成绩挂接按 BeatmapHash 现场匹配，失配即跳过计数（不产生坏数据） |
-| T5 | Ez 库实际自定义 StatisticsJson 键 / 独有 mod 集合（U7） | 真实 Ez 库取样 | 过滤机制按白名单建好，取样只影响名单内容 |
-| T6 | catch 规则集 ShortName `fruits` vs `catch` 调研冲突（U15） | 目标库实际行探测 | 设计规避：不硬编码四规则集短名，运行时以目标库 Ruleset 行探测为准 |
-| T7 | DIVA 规则集 ShortName/OnlineID（U6） | 目标机 `rulesets/` 目录验证 | 归入 ForkProfile.OwnRulesets 可配置项，未知规则集默认按「目标端不可解析即跳过」处理 |
+| T5 | Ez 库实际自定义 StatisticsJson 键 / 独有 mod 集合（U7）。**官方基线侧 2026-12-01 已取样并修正名录**（18 键 / mod 含 TC·TR·GR）；Ez 库成绩 0 行，自定义键仍待取样 | 真实 Ez 库有成绩后取样 | 过滤机制按白名单建好，取样只影响名单内容 |
+| ~~T6~~ | catch 规则集 ShortName。**2026-12-01 真机确认 `fruits`**（四库同值，OnlineID 2） | — | 设计规避保留：运行时以目标库 Ruleset 行探测为准 |
+| T7 | DIVA 规则集 ShortName/OnlineID（U6）。**2026-12-01 真机**：本机 Ez 无 diva（Ruleset 表仅官方 4 + `bms`：OnlineID -1，InstantiationInfo `osu.Game.Rulesets.BMS.BMSRuleset, osu.Game.Rulesets.BMS`），`bms` 行实测值已进 `ForkProfile.OwnRulesets` | 装有 diva 的目标机 `rulesets/` 目录验证 | 未知规则集默认按「目标端不可解析即跳过」处理 |

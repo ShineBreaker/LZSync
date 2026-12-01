@@ -446,3 +446,40 @@ func TestSkinIntersectionRejectEmptyID(t *testing.T) {
 		t.Errorf("带 Guid 的正常皮肤不应拒绝: %s", r)
 	}
 }
+
+// TestAdaptScoreRealLibraryShapes 真机取样回归（2026-12-01，lazer 库 1074 条
+// 成绩）：官方端自己产生的成绩——998/1074 条带全 18 键 Statistics、mods 含
+// shared 集外的 TC/TR/GR 与 mania 键数 mod——必须零滤键、零拒绝地通过官方
+// 目标端；此前 15 键名录 + 仅 shared 集 mod 会静默滤掉 4 键 / 整条误拒。
+func TestAdaptScoreRealLibraryShapes(t *testing.T) {
+	fullStats := `{"combo_break":0,"good":0,"great":100,"ignore_hit":3,"ignore_miss":0,"large_bonus":0,"large_tick_hit":10,"large_tick_miss":0,"meh":0,"miss":0,"none":0,"ok":5,"perfect":0,"slider_tail_hit":2,"small_bonus":0,"small_tick_hit":0,"small_tick_miss":0}`
+	for _, tc := range []struct{ name, mods string }{
+		{"Traceable osu! 专属", `[{"acronym":"EZ"},{"acronym":"TC"}]`},
+		{"TR", `[{"acronym":"HR"},{"acronym":"TR"}]`},
+		{"GR", `[{"acronym":"DT"},{"acronym":"FL"},{"acronym":"GR"},{"acronym":"HD"}]`},
+		{"mania 键数 mod", `[{"acronym":"4K"},{"acronym":"HO"}]`},
+	} {
+		sc := hub.Score{Hash: "sc-" + tc.name, ModsJson: tc.mods, StatisticsJson: fullStats, MaximumStatisticsJson: fullStats}
+		out, dropped, rej := adaptScoreForTarget(sc, fixture.ForkLazer)
+		if rej != "" {
+			t.Errorf("%s：不应被拒: %q", tc.name, rej)
+			continue
+		}
+		if dropped != 0 {
+			t.Errorf("%s：滤键数 = %d，期望 0（真实成绩的键全部在名录内）", tc.name, dropped)
+		}
+		if out.StatisticsJson != fullStats {
+			t.Errorf("%s：全键已知时应原文原样", tc.name)
+		}
+	}
+	// Ez 专有 mod 仍整条拒绝（宁拒勿杀）。
+	_, _, rej := adaptScoreForTarget(hub.Score{Hash: "sc-ez", ModsJson: `[{"acronym":"HD"},{"acronym":"EZX"}]`}, fixture.ForkLazer)
+	if rej == "" {
+		t.Error("名录外 mod 应整条拒绝")
+	}
+	// 旧枚举键 ignore 不在 2026 名录内：作为未知键被滤（客户端已不认）。
+	_, dropped, rej := adaptScoreForTarget(hub.Score{Hash: "sc-old", StatisticsJson: `{"great":1,"ignore":2}`}, fixture.ForkLazer)
+	if rej != "" || dropped != 1 {
+		t.Errorf("旧键 ignore 应被滤 1 个: dropped=%d rej=%q", dropped, rej)
+	}
+}

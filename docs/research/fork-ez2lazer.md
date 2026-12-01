@@ -407,5 +407,5 @@ public static string GetStoragePath(this IFileInfo fileInfo)
 1. lazer 参照快照的确切 tag/commit（无 git 元数据）；仅能以 schema 52 锚定代际。
 2. DIVA（ProjectDIVA）规则集 DLL 的存在、ShortName 与 OnlineID 取值（不在 Ez2Lazer 仓库；需到目标机器数据目录 `rulesets/` 验证）。
 3. `Ez2Lazer` 客户端更新渠道（Velopack Ez feed）的实际 URL——代码中未见硬编码，未确认（与本调研目标关系弱）。
-4. Ez 库中实际存在的 `StatisticsJson` 自定义键集合、Ez 独有 mod acronym 集合——需对真实用户库取样统计（本调研只有源码证据：官方侧解析会失败这一事实成立）。
+4. Ez 库中实际存在的 `StatisticsJson` 自定义键集合、Ez 独有 mod acronym 集合——需对真实用户库取样统计（本调研只有源码证据：官方侧解析会失败这一事实成立）。2026-12-01 真机：Ez 库成绩 0 行，仍待取样；官方基线侧已取样修正（fork-comparison U7）。
 5. **ez 12（2026.1115）的源码级重新调研仍未做**：结构漂移已按真机快照补录 §2.9 并同步到 fixture / Profile（2026-12-01）；玩家侧技能表迁出后的落点（`ez-analysis_v8.sqlite` / `ez-local-profile.sqlite`）与 ez 12 迁移（v12 migration）的具体语义仍需源码佐证。

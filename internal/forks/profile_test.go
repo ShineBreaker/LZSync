@@ -301,23 +301,45 @@ func TestCompatFilterData(t *testing.T) {
 			t.Errorf("%s 的 ModAcronyms/StatisticsKeys 不应为空", id)
 		}
 	}
-	// shared 集 29 项原文（fork-comparison D7）+ Statistics 键 15 项。
+	// mod 名录 = shared 29（fork-comparison D7 原文）+ 摘录列出的规则集专属
+	// 22 + 真机取样 3（TC/TR/GR，2026-12-01 lazer 库成绩）；Statistics 键 =
+	// 真机取样全集 18 键（2026-12-01 lazer 库 1074 条成绩）。
 	lazer, _ := Profile("lazer")
-	if len(lazer.ModAcronyms) != 29 {
-		t.Errorf("官方 mod 名录 %d 项, 期望 29（shared 集原文）", len(lazer.ModAcronyms))
+	if n := len(lazer.ModAcronyms); n != 54 {
+		t.Errorf("官方 mod 名录 %d 项, 期望 54（29 shared + 22 规则集专属 + 3 真机取样）", n)
 	}
-	if len(lazer.StatisticsKeys) != 15 {
-		t.Errorf("官方 Statistics 键名录 %d 项, 期望 15（HitResult 枚举全成员）", len(lazer.StatisticsKeys))
+	if n := len(lazer.StatisticsKeys); n != 18 {
+		t.Errorf("官方 Statistics 键名录 %d 项, 期望 18（真机取样全集）", n)
 	}
-	// 键形抽查：fixture 已用的 snake_case 键必须在名录内（D7 过滤基准）。
+	// 键形抽查：fixture 已用的 snake_case 键 + 真机成绩里 998/1074 条都带的
+	// 四键必须在名录内（D7 过滤基准——缺了即静默滤掉真实数据）。
 	mustKey := map[string]bool{}
 	for _, k := range lazer.StatisticsKeys {
 		mustKey[k] = true
 	}
-	for _, k := range []string{"great", "ok", "miss", "legacy_combo_increase"} {
+	for _, k := range []string{"great", "ok", "miss", "legacy_combo_increase",
+		"ignore_hit", "ignore_miss", "good", "perfect"} {
 		if !mustKey[k] {
 			t.Errorf("StatisticsKeys 缺官方键 %q", k)
 		}
+	}
+	if mustKey["ignore"] {
+		t.Error("StatisticsKeys 不应再含旧枚举键 ignore（2026 客户端已拆为 ignore_hit/ignore_miss，真机 0 命中）")
+	}
+	// 名录无重复。
+	seen := map[string]bool{}
+	for _, a := range lazer.ModAcronyms {
+		if seen[a] {
+			t.Errorf("ModAcronyms 重复 %q", a)
+		}
+		seen[a] = true
+	}
+	seen = map[string]bool{}
+	for _, k := range lazer.StatisticsKeys {
+		if seen[k] {
+			t.Errorf("StatisticsKeys 重复 %q", k)
+		}
+		seen[k] = true
 	}
 }
 

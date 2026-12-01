@@ -524,16 +524,16 @@ flowchart TD
 | U3 | `input.json` 的生成方与用途 | lazer-baseline §9 |
 | U4 | delta 客户端打开官方 v52 库的行为（fork-delta 仅验证 delta(51)→官方方向自动迁移；反向未测） | fork-delta §2.3 + 本文 D2 |
 | U5 | delta README 宣称的「Object Aware Star Rating and PP for Forced Mods」具体算法实现（未逐行核实） | fork-delta §5.4 |
-| U6 | DIVA（ProjectDIVA）规则集 DLL 的存在、ShortName 与 OnlineID（不在 Ez2Lazer 仓库） | fork-ez2lazer §9 |
-| U7 | Ez 库中实际存在的 `StatisticsJson` 自定义键集合、Ez 独有 mod acronym 集合（需真实库取样） | fork-ez2lazer §9 |
+| U6 | DIVA（ProjectDIVA）规则集 DLL 的存在、ShortName 与 OnlineID（不在 Ez2Lazer 仓库）。**2026-12-01 真机**：本机 Ez 库 Ruleset 表仅官方 4 + `bms`（ShortName `bms`、OnlineID -1、Name `BMS - Be-Music Source`、InstantiationInfo `osu.Game.Rulesets.BMS.BMSRuleset, osu.Game.Rulesets.BMS`），无 `rulesets/` 目录，diva 未安装——仍未确认 | fork-ez2lazer §9 |
+| U7 | Ez 库中实际存在的 `StatisticsJson` 自定义键集合、Ez 独有 mod acronym 集合（需真实库取样）。**2026-12-01 真机**：Ez 库成绩 0 行，仍无法取样；官方基线侧已取样（lazer 1074 条）：Statistics 键全集 18 键（含 `ignore_hit`/`ignore_miss`/`good`/`perfect`，无旧 `ignore`），mods 含 shared 集外的 TC/TR/GR——`officialStatisticsKeys`/`officialModAcronyms` 据此修正 | fork-ez2lazer §9 |
 | U8 | lazer 参照快照的确切 tag/commit（无 git 元数据，仅以 schema 52 锚定代际） | fork-ez2lazer §9 |
-| U9 | g0v0-server 侧谱面状态语义、RX/AP 成绩服务端聚合方式 | fork-g0v0 §8 |
+| U9 | g0v0-server 侧谱面状态语义、RX/AP 成绩服务端聚合方式。**2026-12-01 真机取样（谱面状态半项）**：lazer 与 g0v0 两库按 OnlineID 共有的 16942 个难度，StatusInt 相同 16871（99.6%），71 处差异形态为 pending→approved(30)、ranked→loved(13)、ranked→pending(9) 等**单向时间差**（一端在线元数据更新得更晚），分布同形——**无「私服把谱面全标 approved」迹象**；RX/AP 服务端聚合仍未确认 | fork-g0v0 §8 |
 | U10 | g0v0 的 `client.realm` 被官方 lazer 实际打开的兼容性（静态一致、未运行验证） | fork-g0v0 §8 |
-| U11 | g0v0 库中 RETRO 内置皮肤行是否存在（其源码缺 RETRO_SKIN 常量，为上游演进） | fork-g0v0 §2 + 本文 C6 |
+| U11 | ~~g0v0 库中 RETRO 内置皮肤行是否存在~~ **已确认不存在**（2026-11-30 真机：g0v0 Skin 表内置 4 行——classic(g0v0! ver)/triangles/argon/argon pro，无 retro；lazer 有 5 行含 retro） | fork-g0v0 §2 + 本文 C6 |
 | U12 | delta / g0v0 的 Realm NuGet 包版本（官方与 Ez 已确认 20.1.0） | go-realm-options §8-4 |
-| U13 | delta / g0v0 的进程名（进程守卫名单需要） | go-realm-options §7-5、§8-4 |
+| U13 | delta / g0v0 的进程名（进程守卫名单需要）。**2026-12-01 真机（Guix profile bin / .desktop Exec）**：lazer `osu!`（osu-lazer-bin-2026.1005.0）、Ez `Ez2osu!`（ez2lazer-bin-2026.1115.0-ez2lazer）、g0v0 `g0v0!`（g0v0-bin-2026.1111.1-g0v0）；delta 本机未安装，可执行名仍未记录（守卫名单用户可扩展） | go-realm-options §7-5、§8-4 |
 | U14 | librealm 各平台体积与符号导出面、`.realm` 文件头裸读可行性、mygo sidecar 机制、purego×realm C API 生产稳定性 | go-realm-options §8 |
-| U15 | **调研间冲突**：官方 catch 规则集 ShortName —— g0v0/Ez 调研摘录为 `"fruits"`（源码常量），EZRealmSync 调研摘录其源码为 `"catch"`；未确认哪份准确 | fork-g0v0 §2 / fork-ez2lazer §7-D vs ezrealmsync-design §4.3 |
+| U15 | ~~**调研间冲突**：官方 catch 规则集 ShortName~~ **已确认为 `"fruits"`**（2026-12-01 真机：lazer/delta/g0v0/Ez 四库 Ruleset 表 catch 行 ShortName 均为 `fruits`、OnlineID 2；EZRealmSync 摘录的 `"catch"` 是其源码笔误）。原始记录：g0v0/Ez 调研摘录为 `"fruits"`（源码常量），EZRealmSync 调研摘录其源码为 `"catch"` | fork-g0v0 §2 / fork-ez2lazer §7-D vs ezrealmsync-design §4.3 |
 | U16 | **调研间冲突**：`HitsoundVolume` 设置键归属 —— fork-delta 记为官方新增（delta 无），fork-g0v0 记为 g0v0 fork 新增（官方无）；未确认 | fork-delta §3.2 vs fork-g0v0 §3 |
 | U17 | **调研间冲突**：官方 RealmObject 文件 grep 计数 —— fork-delta 记官方 21 个（delta 20，差集 RealmOnlineAsset），fork-g0v0 记两侧各 20 个；计数口径不一，不影响「delta 唯一缺 RealmOnlineAsset / g0v0 与官方 schema 52 全等」的结论 | fork-delta §2.2 vs fork-g0v0 §0、§2 |
 
