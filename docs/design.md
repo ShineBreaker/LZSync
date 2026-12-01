@@ -609,7 +609,7 @@ type ForkProfile struct {
 5. **全链往返测试**：收集（构造库 → hub）→ hub 实体/presence 断言 → 投放（hub → 另一构造库）→ 重新只读投影 → 与预期 DTO 逐字段相等；结构档案写前/写后 `FindDifferences` 为空；hub 侧另以临时/内存 hub.db 独立跑 schema 迁移与对账缓存单测（SQLite 原生事务，无 realm 依赖，可高速并行）。
 6. **破坏性场景**：DriftGuard 注入（写事务中篡改结构预期）、占用拦截（测试内持有排他锁再发起写入）、备份生成/同名冲突/还原、事务中途强制错误后目标库仍可打开且零变更。
 7. **typed parity 的替代**：EZRealmSync 的 typed-vs-dynamic 对照（ezrealmsync-design §5.6）在 Go 无 typed Realm 可用；替代为「golden 结构档案 + 种子行 JSON 快照 + 往返相等」三层断言，另以 M1/M2/M3 的真实库手工验收（客户端能打开、内容可见）作为最终「目标客户端打得开」级验收（ezrealmsync-design §6.1-9 的 DllVerifier 精神；无法进程外自动化，列为人工项）。
-8. **真实库可选集成**：本机 lazer 库（`~/.local/share/osu/`，lazer-baseline §1.2 已实证存在）的只读冒烟测试以 build tag（如 `localdb`）保护，默认不在 CI 运行。
+8. **真实库可选集成**：`internal/appsvc/localdb_test.go`，build tag `localdb`（默认不进 CI）：`go test -tags localdb ./internal/appsvc -run TestLocalRealmReadOnly`。对本机真实库做发现 → 身份识别 → 收集（入临时 hub 与临时仓）→ 对账预演的只读冒烟，全程不写游戏库；2026-12-01 实跑：lazer v52 / delta v51 / g0v0 v52 / ez2lazer v52012 四端全部识别并预演通过。
 
 ### 8.3 待定项汇总（含所需证据）
 
