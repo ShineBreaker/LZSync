@@ -21,7 +21,7 @@ import {
   text,
   toast,
 } from "../ui";
-import { conflictCards, singleCard, type DecideAction } from "./decide";
+import { conflictCards, dashedCard, singleCard, type DecideAction } from "./decide";
 
 const PAGE = 80;
 const coverCache = new Map<string, string>();
@@ -226,13 +226,19 @@ export function renderLibrary(root: HTMLElement, kind: EntityKind): () => void {
               clear(detail);
               toast("err", errText(e));
             });
+        } else if (it.Deleted && it.State === "ok") {
+          detail.append(singleCard(t("decide.restore"), (a) => pick(a)));
         } else {
-          detail.append(singleCard(it.Deleted && it.State === "ok" ? t("decide.restore") : t("decide.update"), (a) => pick(a)));
+          // 待确认：更新为新版本 / 不是同一谱面（配对否决）。
+          detail.append(singleCard(t("decide.update"), (a) => pick(a)));
+          detail.append(dashedCard(t("decide.reject"), "veto", () => pick({ action: "reject" })));
         }
       });
       const pick = (a: DecideAction): void => {
         if (a.action === "winner") {
           staged.put({ kind: it.Kind, contentKey: it.ContentKey, label: it.Summary || it.ContentKey, action: "winner", winner: a.winner });
+        } else if (a.action === "keep" || a.action === "reject") {
+          staged.put({ kind: it.Kind, contentKey: it.ContentKey, label: it.Summary || it.ContentKey, action: a.action, winner: "" });
         } else {
           staged.put({ kind: it.Kind, contentKey: it.ContentKey, label: it.Summary || it.ContentKey, action: "select", winner: "" });
         }

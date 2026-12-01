@@ -45,7 +45,7 @@ import {
   text,
   toast,
 } from "../ui";
-import { conflictCards, singleCard } from "./decide";
+import { conflictCards, dashedCard, singleCard } from "./decide";
 
 const KIND_ORDER: EntityKind[] = ["beatmap_set", "collection", "skin", "score"];
 const SECTION_COUNT: Record<string, string> = {
@@ -689,7 +689,9 @@ export function renderHome(root: HTMLElement): () => void {
       if (loaded || open) return;
       loaded = true;
       if (item.mode === "confirm") {
+        // 待确认：更新为新版本（= 拍板弱键配对）/ 不是同一谱面（= 否决配对）。
         detail.append(singleCard(t("decide.update"), (a) => pick(a)));
+        detail.append(dashedCard(t("decide.reject"), "veto", () => pick({ action: "reject" })));
       } else {
         detail.append(el("div", { class: "vdiffs" }, [text("…")]));
         CompareService.unitConflict(item.kind as EntityKind, item.key)
@@ -707,6 +709,8 @@ export function renderHome(root: HTMLElement): () => void {
     function pick(a: import("./decide").DecideAction): void {
       if (a.action === "winner") {
         staged.put({ kind: item.kind, contentKey: item.key, label: item.label, action: "winner", winner: a.winner });
+      } else if (a.action === "keep" || a.action === "reject") {
+        staged.put({ kind: item.kind, contentKey: item.key, label: item.label, action: a.action, winner: "" });
       } else {
         staged.put({ kind: item.kind, contentKey: item.key, label: item.label, action: "select", winner: "" });
       }

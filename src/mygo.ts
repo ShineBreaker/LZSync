@@ -557,7 +557,7 @@ export const SyncService = {
   },
   /**
    * Collect 对单个 fork 执行收集（§6.3 收集阶段）。游戏运行中被守卫拦截；
-   * 编排主体委托 collect.Runner（桩未施工时如实上抛其错误）。
+   * 编排主体委托 collect.Runner。
    */
   collect(forkID: string): Promise<Report> {
     return call("SyncService.Collect", forkID);
@@ -606,6 +606,13 @@ export const SyncService = {
    */
   prepareSelected(sel: Selection[]): Promise<RunPreview> {
     return call("SyncService.PrepareSelected", sel);
+  },
+  /**
+   * RejectPairing 「不是同一谱面」（ui-spec §3.5）：解析谱面集所在的弱键
+   * 身份键并交 hub 标记否决；强键/未注册如实报错。不写任何端库。
+   */
+  rejectPairing(kind: EntityKind, contentKey: string): Promise<void> {
+    return call("SyncService.RejectPairing", kind, contentKey);
   },
   /** RestoreBackup 从备份还原（guard.Backups 委托；还原前自动再备份）。 */
   restoreBackup(forkID: string, backupPath: string): Promise<void> {

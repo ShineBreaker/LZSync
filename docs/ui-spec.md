@@ -127,7 +127,7 @@ N = 全部目标端将写入项之和。没有客户端、或没有任何写入�
 - 标题「待处理 N」；N=0 整区不渲染。
 - 行：左缘色条 + 板块小字 + 条目名 + 持有端色点 + 右端展开箭头。
 - 展开（冲突）：每个持有端一张**取值卡**（色点 + 该端取值摘要），点哪张即「以它为准推到全部端」；末尾一张虚线卡「保留差异」（各端维持现状，此后不再提示，除非某端再改）。缺席端的卡置灰不可选。
-- 展开（待确认）：一张卡「更新为新版本」；不选则维持现状、条目继续留在此处（配对否决待后端支持后再加「不是同一谱面」卡）。
+- 展开（待确认）：一张卡「更新为新版本」+ 一张虚线卡「不是同一谱面」（否决这条元数据配对：两个版本此后视为互不相干的谱面、各自补缺，不再提示；OnlineID 配对不可否决）；不选则维持现状、条目继续留在此处。
 - 选定后行收起，右端显示所选（端色点或「=」），并进入**暂存**（§5）。
 
 ## 4. 资料库页（谱面集 / 收藏 / 皮肤 / 成绩）
@@ -234,6 +234,7 @@ N = 全部目标端将写入项之和。没有客户端、或没有任何写入�
 | 连线进度 | `sync-progress` 事件，按 `ProgressEvent.ForkID` 分派 |
 | 待处理 | `CompareService.ListConflicts` + `CompareService.Library("beatmap_set")` 中待确认行；取值卡 `CompareService.UnitConflict` |
 | 保留差异 | `SyncService.KeepDifference` |
+| 不是同一谱面 | `SyncService.RejectPairing`（hub `beatmap_identity.rejected`，schema v5） |
 | 资料库页 | `CompareService.Library(kind)`（全部条目 + 逐端覆盖状态）、`CoverImage` |
 | 暂存条同步 | `SyncService.PrepareSelected → CommitRun` |
 | 还原… / 选择文件夹… | `DialogService.PickFile / PickFolder`（系统对话框）+ `SyncService.RestoreBackup` / `LibraryService.Register` |

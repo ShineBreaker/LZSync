@@ -4,11 +4,12 @@
 
 import { SyncService } from "./mygo";
 import type { ProgressEvent, RunPreview, RunReport, Selection, EntityKind } from "./mygo";
+import { t } from "./i18n";
 import { errText, toast } from "./ui";
 
 // ---------- 暂存处置（§5：跨页存续，底部暂存条驱动） ----------
 
-export type StageAction = "winner" | "keep" | "select";
+export type StageAction = "winner" | "keep" | "select" | "reject";
 
 export interface StagedEntry {
   kind: string;
@@ -170,13 +171,31 @@ export async function startAll(): Promise<void> {
   }
 }
 
-/** runStaged 暂存条「同步」：先保留差异（KeepDifference），再勾选轮。 */
+/** runStaged 暂存条「同步」：先否决配对（RejectPairing）、再保留差异
+ * （KeepDifference），最后勾选轮。前两类是「以后怎么判」的处置，不进
+ * 本轮写入。 */
 export async function runStaged(): Promise<void> {
   if (!canStart()) return;
   const entries = staged.all();
+  const rejects = entries.filter((e) => e.action === "reject");
   const keeps = entries.filter((e) => e.action === "keep");
-  const rest = entries.filter((e) => e.action !== "keep");
+  const rest = entries.filter((e) => e.action !== "keep" && e.action !== "reject");
   execStaged = entries;
+  let settled = 0;
+  for (const r of rejects) {
+    try {
+      await SyncService.rejectPairing(r.kind as EntityKind, r.contentKey);
+    } catch (e) {
+      toast("err", errText(e));
+      return;
+    }
+    staged.remove(r.kind, r.contentKey);
+    settled++;
+  }
+  if (settled > 0) {
+    emitData();
+    toast("ok", t("decide.rejected"));
+  }
   if (keeps.length > 0) {
     try {
       await SyncService.keepDifference(
@@ -190,7 +209,7 @@ export async function runStaged(): Promise<void> {
     emitData();
   }
   if (rest.length === 0) {
-    flashDone(keeps.length);
+    flashDone(keeps.length + settled);
     return;
   }
   const sel: Selection[] = rest.map((e) => ({

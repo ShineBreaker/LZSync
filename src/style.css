@@ -490,6 +490,9 @@ select.input option { background: var(--bg-card); color: var(--text-hi); }
 .vcard.sel { border-color: var(--warn); box-shadow: inset 0 0 0 1px var(--warn); }
 .vcard.pre { border-color: var(--border-strong); } /* 默认预选端弱化高亮（未拍板） */
 .vcard.single { border-color: var(--warn); }
+.vcard.dashed { border-style: dashed; border-color: var(--border-strong); color: var(--text-low); }
+.vcard.dashed:hover { border-color: var(--warn); color: var(--text); }
+.vcard.dashed.veto:hover { border-color: var(--danger); }
 .vcard .vhead { display: flex; align-items: center; gap: 7px; font-size: var(--fs-aux); font-weight: 700; color: var(--text-hi); }
 .vcard .vval {
   margin-top: 6px;

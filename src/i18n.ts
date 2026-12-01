@@ -41,6 +41,9 @@ const zh: Record<string, string> = {
 
   "decide.update": "更新为新版本",
   "decide.restore": "恢复",
+  "decide.keep": "保留差异",
+  "decide.reject": "不是同一谱面",
+  "decide.rejected": "已标记为不同谱面，此后各自同步",
 
   "bar.staged": "已选 {0}",
 
@@ -142,6 +145,9 @@ const en: Record<string, string> = {
 
   "decide.update": "Update to new version",
   "decide.restore": "Restore",
+  "decide.keep": "Keep difference",
+  "decide.reject": "Not the same beatmap",
+  "decide.rejected": "Marked as different beatmaps; they sync separately from now on",
 
   "bar.staged": "{0} selected",
 
