@@ -1,6 +1,6 @@
 package realmc
 
-// M1 动态读写会话与查询（design.md §3.1）。本文件原为契约桩，现按
+// M1 动态读写会话与查询（design.md §3.1）。本文件曾为契约桩，现按
 // build/native/include/realm.h 原文填实。PoC 三纪律不变：DummyScheduler
 // 注入（lib.go）、C 结构体字符串字段空串填充（session.go buildSchema）、
 // ABI Sizeof/Offsetof 断言（poc_test.go 与 dynamic_test.go）。

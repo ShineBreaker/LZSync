@@ -173,7 +173,7 @@ func (r *Runner) Deploy(ctx context.Context, plan Plan, prog ProgressFunc) (repo
 		case hub.KindCollection, hub.KindBeatmapSet, hub.KindSkin, hub.KindScore,
 			hub.KindKeyBinding, hub.KindRulesetSetting, hub.KindModPreset:
 		default:
-			return report, fmt.Errorf("deploy: 写入面暂支持收藏夹、谱面集、皮肤、成绩与设置类三类（键位/规则集设置/模组预设），计划含 %q（后续块扩面）", it.Kind)
+			return report, fmt.Errorf("deploy: 写入面覆盖收藏夹/谱面集/皮肤/成绩/键位/规则集设置/ModPreset 七类，计划含 %q（未知实体类型，属工具缺陷请报告）", it.Kind)
 		}
 	}
 	batches := r.splitBatches(plan.Items)

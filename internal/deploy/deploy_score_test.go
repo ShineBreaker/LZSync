@@ -64,7 +64,8 @@ func makeScore(id, beatmapHash, ruleset string, replay []byte, files map[string]
 	}
 }
 
-// scorePlan 手工构造成绩计划（BuildPlan 的 score 面由后续块放开；写入面
+// scorePlan 手工构造成绩计划（BuildPlan 亦已覆盖成绩面，此处手工构造便于
+// 精确控制项集；写入面
 // 以手工计划直验）。
 func scorePlan(t *testing.T, forkID string, refs forks.LibraryRef, scores []hub.Score) Plan {
 	t.Helper()

@@ -519,7 +519,7 @@ flowchart TD
 
 | # | 事项 | 来源 |
 |---|---|---|
-| U1 | lazer `.osu` 归一化编码是否随客户端版本变化（影响跨版本端 `BeatmapInfo.Hash` 一致性） | lazer-baseline §9 |
+| U1 | lazer `.osu` 归一化编码是否随客户端版本变化（影响跨版本端 `BeatmapInfo.Hash` 一致性）。**2026-12-01 真机跨版本比对**：lazer 2026.1005 与 Ez 2026.1115 共有的 923 个 OnlineID 难度 Hash/MD5 全等；受控重导入实验仍未做 | lazer-baseline §9 |
 | U2 | framework `UserStoragePaths` 在 Windows/macOS 的确切顺序（仅 Linux 本机实证） | lazer-baseline §9 |
 | U3 | `input.json` 的生成方与用途 | lazer-baseline §9 |
 | U4 | delta 客户端打开官方 v52 库的行为（fork-delta 仅验证 delta(51)→官方方向自动迁移；反向未测） | fork-delta §2.3 + 本文 D2 |
