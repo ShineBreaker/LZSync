@@ -25,6 +25,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -127,8 +128,8 @@ func Inspect(oldDir, newDir string, opts Options) (Report, error) {
 	if oldAbs == newAbs {
 		return rep, fmt.Errorf("%w: 新旧目录相同", ErrNotMigratable)
 	}
-	if rel, err := filepath.Rel(oldAbs, newAbs); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return rep, fmt.Errorf("%w: 新目录不能在旧目录内部（%s）", ErrNotMigratable, rel)
+	if isWithin(oldAbs, newAbs) {
+		return rep, fmt.Errorf("%w: 新目录不能在旧目录内部（%s）", ErrNotMigratable, newAbs)
 	}
 	info, err := os.Stat(oldAbs)
 	if err != nil {
@@ -482,6 +483,46 @@ func countStoreLinks(dir, oldStore string) (int, int, error) {
 		return nil
 	})
 	return n, foreign, err
+}
+
+// isWithin 判定 child 是否位于 parent 之内（含 macOS 的 /var ↔ /private/var
+// 与 Windows 8.3 短名、大小写差异：两侧先尽量解析符号链接，再按大小写
+// 折叠比较）。
+func isWithin(parent, child string) bool {
+	pa, ca := resolveForCompare(parent), resolveForCompare(child)
+	rel, err := filepath.Rel(pa, ca)
+	if err != nil {
+		return strings.HasPrefix(foldPath(ca), foldPath(pa)+string(filepath.Separator))
+	}
+	if rel == "." {
+		return true
+	}
+	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return false
+	}
+	return true
+}
+
+// resolveForCompare 解析符号链接与（Windows）短名（尽力而为；失败用原值）。
+func resolveForCompare(p string) string {
+	if abs, err := filepath.Abs(p); err == nil {
+		p = abs
+	}
+	if real, err := filepath.EvalSymlinks(p); err == nil {
+		p = real
+	}
+	if abs, err := filepath.Abs(p); err == nil {
+		p = abs
+	}
+	return p
+}
+
+// foldPath 按平台比较语义折叠路径（Windows 大小写不敏感）。
+func foldPath(p string) string {
+	if runtime.GOOS == "windows" {
+		return strings.ToLower(filepath.Clean(p))
+	}
+	return filepath.Clean(p)
 }
 
 // isStoreSuffix 判定 <h0>/<h01>/<64-hex> 形态（仓内规范路径后缀）。

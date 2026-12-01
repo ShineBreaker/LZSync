@@ -69,8 +69,9 @@ func TestRelinkDir(t *testing.T) {
 	p1 := seedLink(t, files, "a.osu", filepath.Join(oldRoot, "store"), h1)
 	p2 := seedLink(t, files, "b.osu", filepath.Join(newRoot, "store"), h2)
 	p3 := seedLink(t, files, "c.osu", filepath.Join(oldRoot, "store"), hMissing)
+	foreignTarget := filepath.Join(base, "outside", "other.bin")
 	foreign := filepath.Join(files, "d.osu")
-	if err := os.Symlink("/etc/hostname", foreign); err != nil {
+	if err := os.Symlink(foreignTarget, foreign); err != nil {
 		t.Fatal(err)
 	}
 	// 旧仓也补一份 h2 之外的「已被搬走一半」形态：h1 只在旧仓。
@@ -91,7 +92,7 @@ func TestRelinkDir(t *testing.T) {
 	if target, _ := os.Readlink(p3); !strings.HasPrefix(target, filepath.Join(oldRoot, "store")) {
 		t.Errorf("仓内缺目标的链接不应被改成死链: %q", target)
 	}
-	if target, _ := os.Readlink(foreign); target != "/etc/hostname" {
+	if target, _ := os.Readlink(foreign); target != foreignTarget {
 		t.Errorf("外链不应被改: %q", target)
 	}
 	// 幂等：再跑一次什么都不改。
@@ -192,8 +193,10 @@ func TestExecuteFullCycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("垫片路径 Inspect: %v", err)
 	}
-	if rep2.OldDir != newDir {
-		t.Errorf("旧目录解析 = %q，期望真实目录 %q", rep2.OldDir, newDir)
+	wantReal, _ := filepath.EvalSymlinks(newDir)
+	gotReal, _ := filepath.EvalSymlinks(rep2.OldDir)
+	if gotReal != wantReal {
+		t.Errorf("旧目录解析 = %q，期望真实目录 %q", gotReal, wantReal)
 	}
 }
 
@@ -244,5 +247,41 @@ func TestIsStoreSuffix(t *testing.T) {
 		if got := isStoreSuffix(tc.in); got != tc.want {
 			t.Errorf("isStoreSuffix(%q) = %v，期望 %v", tc.in, got, tc.want)
 		}
+	}
+}
+
+// TestIsWithin 包含判定（跨平台）：子目录/自身 true；兄弟/父/绝对外路径
+// false；符号链接指向的目录按真实路径比较。
+func TestIsWithin(t *testing.T) {
+	base := t.TempDir()
+	inner := filepath.Join(base, "a", "b")
+	if err := os.MkdirAll(inner, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(base, "c")
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		parent, child string
+		want          bool
+	}{
+		{filepath.Join(base, "a"), inner, true},
+		{filepath.Join(base, "a"), filepath.Join(base, "a"), true},
+		{filepath.Join(base, "a"), filepath.Join(base, "a2"), false},
+		{filepath.Join(base, "a"), outside, false},
+		{inner, base, false},
+	} {
+		if got := isWithin(tc.parent, tc.child); got != tc.want {
+			t.Errorf("isWithin(%q, %q) = %v，期望 %v", tc.parent, tc.child, got, tc.want)
+		}
+	}
+	// 符号链接：父目录是链接时仍按真实路径判定。
+	link := filepath.Join(base, "linka")
+	if err := os.Symlink(filepath.Join(base, "a"), link); err != nil {
+		t.Skipf("本环境不支持符号链接: %v", err)
+	}
+	if !isWithin(link, inner) {
+		t.Error("经符号链接的父目录应仍判定为包含")
 	}
 }
