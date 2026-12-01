@@ -30,7 +30,7 @@
 | 数据目录（debug 构建） | `osu-development` | `deltalazer-development` | `osu-Ez2Lazer-development` | `g0v0-development` |
 | Windows / macOS 根 | `%APPDATA%` / `~/Library/Application Support` | 同左（机制一致） | 同左 | 同左 |
 | Realm 主库文件名 | `client.realm`（release）；DEBUG 构建为 `client_52.realm` | `client.realm` | **`client_52011.realm`（任何构建，含 release）** | `client.realm` |
-| 磁盘 schema 版本 | **52** | **51** | **52011**（= 52×1000+11） | **52** |
+| 磁盘 schema 版本 | **52** | **51** | **52011**（= 52×1000+11；真机现行 ez 12 为 **52012**，列/表漂移见 fork-ez2lazer §2.9） | **52** |
 | schema 编码规则 | 裸上游版本号 | 裸上游版本号 | `schema_version * 1000 + EZ_REALM_SCHEMA_VERSION` | 裸上游版本号 |
 | 客户端基线新旧 | 2026-10-24（net10.0 / Framework 2026.1019.0） | 约 2026-07/08（.NET 8.0 / Framework 2026.731.0，**落后约 3 个月**） | schema 与官方同代（52）；framework 为 fork 版 2026.1023.0-ez2lazer | 基点 2026-10-22（比官方快照旧 2 天） |
 

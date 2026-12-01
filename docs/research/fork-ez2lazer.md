@@ -11,8 +11,8 @@
 |---|---|---|---|
 | 游戏名 `GAME_NAME` | `osu!` | `Ez2Lazer` | — |
 | 数据目录基名 `base_game_name` | `osu`（release）/ `osu-development`（debug） | `osu-Ez2Lazer` / `osu-Ez2Lazer-development` | **完全独立目录，可同机共存** |
-| Realm 磁盘 schema 版本 | 52 | 52×1000+11 = **52011** | 同一文件两边互相打不开 |
-| Realm 主库文件名（release） | `client.realm` | **`client_52011.realm`** | 文件名不同 |
+| Realm 磁盘 schema 版本 | 52 | 52×1000+修订号：调研基线 ez 11 = 52011；**现行 ez 12（2026.1115）= 52012**，见 §2.9 | 同一文件两边互相打不开 |
+| Realm 主库文件名（release） | `client.realm` | **`client_<修订号>.realm`**（ez 11 `client_52011.realm` / ez 12 `client_52012.realm`，§2.2） | 文件名不同 |
 | files/ 布局 | `files/<h0>/<h01>/<hash>` | 相同（`GetStoragePath` 逐字节一致） | 普通导入的文件可直接复制 |
 | 上游 schema 兼容 | — | 追加式扩展，`schema_version` 恒跟上游 | 转官方需剥离 Ez 列/表 |
 
@@ -63,6 +63,8 @@ public enum ReleaseStream
 
 ## 2. Realm schema 差异（问题 2）
 
+> **ez 12 修订（2026-12-01 补）**：§2.1–§2.7 是 ez 11（tag `2026.1023.0-ez2lazer`）的源码摘录；真机现行客户端 2026.1115 已是 **ez 12**，列/表漂移见 **§2.9**（以真机结构快照为准，源码未重新调研）。
+
 ### 2.1 双版本号机制（fork 核心设计）
 
 `osu.Game/Database/RealmAccess.cs`（Ez，第 108–134 行，原文）：
@@ -93,7 +95,7 @@ Ez 版把 `#if DEBUG` **注释掉**，且 Ez 模式默认 `useDevelopmentVersion
 // #endif
 ```
 
-因此 **Ez2Lazer 客户端（含 release）实际打开的主库是 `client_52011.realm`**，sidecar 前驱搜索链为 `client_52010.realm` → … → `client_52.realm` → `client_51011.realm` → … → `client.realm`（`EnumerateSidecarPredecessorFilenames`）。官方 release 客户端只认 `client.realm`。同步工具两边取库时文件名不同，这是硬差异。
+因此 **Ez2Lazer 客户端（含 release）实际打开的主库是 `client_<修订号>.realm`**（ez 11 为 `client_52011.realm`，ez 12 为 `client_52012.realm`），sidecar 前驱搜索链为 `client_52010.realm` → … → `client_52.realm` → `client_51011.realm` → … → `client.realm`（`EnumerateSidecarPredecessorFilenames`）。官方 release 客户端只认 `client.realm`。同步工具两边取库时文件名不同，这是硬差异。
 
 ### 2.3 为外部同步工具预留的 API（注释点名 EzRealmSync）
 
@@ -206,6 +208,23 @@ EzEnumHealthMode: Lazer=0, StableClassic=1, O2JamEasy=31, O2JamNormal=32,
 **客户端行为（2026-11-30 现场回归）**：选歌筛选（`EzRulesetReadout.StoredStar`）与启动回填（`populateMissingSunnyStarRatings`）对 `Beatmap.EzRatingData` **无条件解引用**——外部工具新建的 `Beatmap` 行若缺该 embedded 记录，客户端启动即 NullReference。
 
 **对同步工具的要求**：向 Ez 库新建 `Beatmap` 行必须同事务创建 `EzRatingData` embedded 并写八列 -1（工具只能写客户端默认值，不得发明评级）。本仓库把它登记为 `internal/forks` 的 `ForkProfile.EmbeddedDefaults`（数据驱动，deploy 内核不认识 Ez 模型），投放新建行时创建、`RepairBeatmapLeaderboards` 对既有缺失行补齐。
+
+### 2.9 ez 12 相对 §2.4–§2.6 的列/表漂移（真机结构快照 2026-11-27）
+
+来源：本机 `client_52012.realm` 的 LZSync 结构快照（`snapshots/ez2lazer-52012.json`，21 个 class）与官方 52 快照的逐列比对；只记结构事实，源码未重新调研（见 §9 第 5 条）。**`internal/fixture` 的 Ez 镜像与 `internal/forks` 的 Ez Profile 以本节为准**。
+
+| 面 | ez 11（§2.4/§2.5） | ez 12（真机） |
+|---|---|---|
+| 磁盘版本 | 52011 | **52012**（52×1000+12） |
+| `Beatmap` 扩展列 | `XxyStarRating`、`PerformancePoints`、`HasVideo`、`HasStoryboard` | **去掉 `XxyStarRating`**；保留 `PerformancePoints`(double)、`HasVideo`(bool)、`HasStoryboard`(bool)；新增 `EzRatingData`（§2.8） |
+| `Ruleset` 扩展列 | `LastAppliedXxySrVersion`、`LastAppliedManiaSkillVersion` | **两列均移除**；与官方 52 同构（官方 `LastAppliedDifficultyVersion` 即其替代） |
+| `Score` / `BeatmapSet` 扩展列 | `JudgeMode`、`HealthMode` / `ExternalContentRoot`、`HostingKind` | 不变 |
+| 谱面侧技能表 | `EzBeatmapSkillValue`（8 列）、`EzBeatmapChartSkillInfo`（24 列）、`EzBeatmapChartDan`（14 列） | `EzBeatmapSkillValue` **新增 `RulesetOnlineId`(int)、`State`(int)**（10 列）；`EzBeatmapChartSkillInfo` 去掉 `HandstreamEndurance`（24 列）；`EzBeatmapChartDan` **更名 `EzChartDan`**（14 列不变） |
+| 玩家侧技能表 | `EzPlayerSkillValue`、`EzDanEstimate`、`EzPlayerSkillHistoryPoint`、`EzPlayerDanSkillsetValue` | **全部不存在**（数据目录另有 `ez-analysis_v8.sqlite` / `ez-local-profile.sqlite`，疑即玩家侧分析的迁出落点，未确认） |
+| 新增表 | — | `EzAnalysisState`（pk `SystemId` string；`AppliedVersion` int）：各分析系统已应用的算法版本 |
+| 内置 Protected 皮肤 | 调研仅记 `fc372386-…-39f9c` | 真机 Skin 表 7 行内置：官方 4 + `[Ez] "Ez2Circle" (2025)`（`fc372386-381d-4f8e-897a-c1d89ef39f9c`）、`[Ez] "Pro Style" (2026)`（`1e70839c-c0d8-4dbf-b747-0c08c89d412b`）、`[SBI] "Strength Bond Intensity" (2026)`（`fc372386-381d-4f8e-897a-c1d89ef39f2c`）——三者均 `Protected=true`、Hash 空 |
+
+对同步工具的影响：`ForkProfile.ExtColumns` 改为 7 列（去掉两列已不存在的）、`ExtTables` 改为 `EzAnalysisState` + 3 张谱面侧表、`OwnSkins` 补齐另两个 Guid、`DiskVersion` 抬到 52012；Ez 身份识别对**任一** Ez 修订号都凭编码认身份（52011 旧库不因 Profile 抬版而失认，`forks.matchProfile`）。全部仍是「派生缓存 / 端自备物」，同步面不变。
 
 ---
 
@@ -389,4 +408,4 @@ public static string GetStoragePath(this IFileInfo fileInfo)
 2. DIVA（ProjectDIVA）规则集 DLL 的存在、ShortName 与 OnlineID 取值（不在 Ez2Lazer 仓库；需到目标机器数据目录 `rulesets/` 验证）。
 3. `Ez2Lazer` 客户端更新渠道（Velopack Ez feed）的实际 URL——代码中未见硬编码，未确认（与本调研目标关系弱）。
 4. Ez 库中实际存在的 `StatisticsJson` 自定义键集合、Ez 独有 mod acronym 集合——需对真实用户库取样统计（本调研只有源码证据：官方侧解析会失败这一事实成立）。
-5. **ez 12（2026.1115）相对本文 §2 的整体漂移未重新调研**，2026-11-30 真机 `client_52012.realm` dump 可见的差异：① `EzRatingData` embedded（已补录 §2.8）；② 表族变化——新增 `EzAnalysisState`（pk `SystemId`，2 列）与 `EzChartDan`（pk `ID`，14 列），§2.5 列出的 `EzPlayerSkillValue` / `EzDanEstimate` / `EzPlayerSkillHistoryPoint` / `EzPlayerDanSkillsetValue` / `EzBeatmapChartDan` 在真机库中**不存在**（疑为 ez 12 合并 `EZ_ANALYSIS_STORAGE_REDESIGN` 后改走独立 sqlite）；③ 内置 Protected 皮肤现为 7 个：官方 4 个 + `[Ez] "Ez2Circle" (2025)`（Guid `fc372386-381d-4f8e-897a-c1d89ef39f9c`）、`[Ez] "Pro Style" (2026)`（`1e70839c-c0d8-4dbf-b747-0c08c89d412b`）、`[SBI] "Strength Bond Intensity" (2026)`（`fc372386-381d-4f8e-897a-c1d89ef39f2c`）——后两个 GUID 可补进 `ForkProfile.OwnSkins`。`internal/forks` 的 `DiskVersion` 仍为 52011：Ez 身份靠 `ExtTables` 指纹（`EzBeatmapSkillValue` 仍在）与文件名版本编码判定，功能未受影响，但 fixture 与 profile 的版本号待随重新调研一并抬到 52012。
+5. **ez 12（2026.1115）的源码级重新调研仍未做**：结构漂移已按真机快照补录 §2.9 并同步到 fixture / Profile（2026-12-01）；玩家侧技能表迁出后的落点（`ez-analysis_v8.sqlite` / `ez-local-profile.sqlite`）与 ez 12 迁移（v12 migration）的具体语义仍需源码佐证。

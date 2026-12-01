@@ -139,5 +139,5 @@ _Avoid_: 临时文件
 _Avoid_: schema 缓存（易误会为可执行缓存）
 
 **磁盘版本（Disk Version）**:
-realm 库文件头的 schema 版本号；Ez2Lazer 编码为 官方版本×1000+Ez 修订号（如 52011）。LZSync 只读不写此值。
+realm 库文件头的 schema 版本号；Ez2Lazer 编码为 官方版本×1000+Ez 修订号（如 ez 12 的 52012）。LZSync 只读不写此值。
 _Avoid_: schema 版本（口语化时可用，正式文档统一用磁盘版本）

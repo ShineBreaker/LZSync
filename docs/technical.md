@@ -13,7 +13,7 @@ flowchart LR
     subgraph Clients["Installed osu! clients"]
         L["osu!lazer v52"]
         D["DeltaLazer v51"]
-        E["Ez2Lazer v52011"]
+        E["Ez2Lazer v52012"]
         G["g0v0 v52"]
         S["osu!stable Songs + collection.db"]
     end
@@ -54,7 +54,7 @@ All client-specific behavior lives in declarative `ForkProfile` entries inside `
 |---|---|---|---|---|
 | **osu!lazer** | `osu` | `client.realm`, `files/` | `52` | Official upstream baseline on Bancho. |
 | **DeltaLazer** | `deltalazer` | `client.realm`, `files/` | `51` | Detects `[BeatmapSectionGimmicks]` and `[BeatmapHitObjectGimmicks]` in `.osu` files and warns before writing to clients whose editors drop gimmick sections on save. Filters key binding `ActionInt` values to `0..98` for global actions and `0..19` for ruleset actions. |
-| **Ez2Lazer** | `osu-Ez2Lazer` | `client_52011.realm`, `files/` | `52011` | Decodes `52011` as upstream version `52` plus Ez revision `11`. Preserves 10 custom columns across `Beatmap`, `Score`, `BeatmapSet`, and `Ruleset` during in-place updates. Skips `bms` ruleset data, `ext:set:` external beatmap sets, and scores with non-zero `JudgeMode` or `HealthMode`. |
+| **Ez2Lazer** | `osu-Ez2Lazer` | `client_52012.realm`, `files/` | `52012` | Decodes `52012` as upstream version `52` plus Ez revision `12` (any Ez revision is recognized). Preserves 7 custom columns across `Beatmap`, `Score`, and `BeatmapSet` during in-place updates and attaches the `EzRatingData` embedded record to new difficulty rows. Skips `bms` ruleset data, `ext:set:` external beatmap sets, and scores with non-zero `JudgeMode` or `HealthMode`. |
 | **g0v0** | `g0v0` | `client.realm`, `files/` | `52` | Keeps official beatmap `OnlineID`s — g0v0-server stores Bancho beatmap ids, and the client will not load a leaderboard or submit a score when that id is missing. Still isolates `g0v0.top` score and account ids. Skips custom market rulesets where `OnlineID >= 10` and their scores. |
 | **osu!stable** | Custom install path | `osu!.db`, `collection.db`, `Songs/`, `Skins/` | Legacy binary | Syncs beatmap sets, collections, and skins. Scans `Songs/` directly and reads `osu!.db` for difficulty MD5 and star ratings. Writes linked `Songs/<setID> <artist> - <title>/` folders and rewrites `collection.db` via temp-file rename. Never writes to `osu!.db`; the game indexes new song folders on launch. |
 

@@ -3,7 +3,7 @@
 > 定位：LZSync = 管理同一台机器上多个 osu!lazer fork（官方 lazer、DeltaLazer、Ez2Lazer、g0v0）数据目录的同步工具（Go 后端 + mygo Web UI），尽量同步所有可同步内容（曲库、收藏、皮肤、成绩、设置）。
 > **架构基线（用户拍板，PoC 通过后确立）**：hub-and-spoke——LZSync 以自有数据目录内的 **SQLite 中枢（hub）为单一真相源**存储全部相关数据，自有**内容寻址仓**存放实体文件；各 fork 的 realm 库与 files/ 降级为**投影/挂载点**（投放 = 写 realm 行 + 向游戏侧 files/ 建链接）。动机：realm 生态已停更（realm-dotnet 维护停摆，go-realm-options §1.3-5），把真相收敛在 LZSync 自有格式中，未来上游从 realm 切换走时只需重写投放器、hub 与仓不动。
 > 本文是施工蓝图：约束先于方案，每个决定标注依据。事实引用简写 `lazer-baseline` / `fork-delta` / `fork-ez2lazer` / `fork-g0v0` / `ezrealmsync-design` / `fork-comparison` / `go-realm-options`，均指 `docs/research/` 下同名调研文档（2026-10-24 完成，自包含，不依赖 `reference/` 存活）；PoC 实测结论标注「PoC 实证」。
-> 四端事实速览（fork-comparison §0/§1）：官方 lazer（schema 52，`client.realm`，目录 `osu`）、DeltaLazer（51，`client.realm`，`deltalazer`，Realm 与官方完全同构）、Ez2Lazer（**52011** = 52×1000+11，**`client_52011.realm`**，`osu-Ez2Lazer`，官方列全保留 + 10 规范列 + 7 张技能表）、g0v0（52，`client.realm`，`g0v0`，schema 零结构改动，连独立服务器 g0v0.top）。
+> 四端事实速览（fork-comparison §0/§1）：官方 lazer（schema 52，`client.realm`，目录 `osu`）、DeltaLazer（51，`client.realm`，`deltalazer`，Realm 与官方完全同构）、Ez2Lazer（**52012** = 52×1000+12，**`client_52012.realm`**，`osu-Ez2Lazer`，官方列全保留 + 7 规范列 + 4 张专有表 + EzRatingData embedded；ez 11 为 52011 / 10 列 / 7 表，fork-ez2lazer §2.9）、g0v0（52，`client.realm`，`g0v0`，schema 零结构改动，连独立服务器 g0v0.top）。
 
 ---
 
@@ -146,7 +146,7 @@ LZSync 本体是一座**收全的仓库**（hub），每个 fork 都是它的导
 1. 四端数据目录发现、注册、身份识别（fork 指纹 + 磁盘 schema 版本探测，含 Ez 的 `official×1000+ez` 编码解码）。
 2. 收集与对比预览：各 fork 状态快照收进 hub（收集方向），此后对比 = hub 内 SQL 查询（源独有 / 目标独有 / 冲突 / 版本更新）。
 3. 投放（hub → 目标 fork；一轮同步对设置中的全部目标端逐端投放 → §0.4；计划切批执行，事务边界 = 批，§3.3）：谱面集与难度（含仓→游戏侧链接投放）、收藏夹、用户皮肤、本地成绩、键位（RealmKeyBinding）、规则集设置（RealmRulesetSetting）、ModPreset、game.ini 白名单键。
-4. 差异适配：Ez 追加列保护与丢弃、Ez 7 张技能表/外部托管谱面集/BMS 规则集过滤、g0v0 市场规则集行过滤、成绩 mod 白名单与 StatisticsJson 未知键过滤、OnlineID 命名空间规则、delta gimmick 谱面检测告警——**每一条被丢弃/跳过的数据必须计数并给出原因，不静默吞掉**（ezrealmsync-design §4.4 的核心承诺）。
+4. 差异适配：Ez 追加列保护与丢弃、Ez 专有表（ez 12：EzAnalysisState + 3 张技能表）/外部托管谱面集/BMS 规则集过滤、g0v0 市场规则集行过滤、成绩 mod 白名单与 StatisticsJson 未知键过滤、OnlineID 命名空间规则、delta gimmick 谱面检测告警——**每一条被丢弃/跳过的数据必须计数并给出原因，不静默吞掉**（ezrealmsync-design §4.4 的核心承诺）。
 5. 写前备份、软删、进程守卫、执行报告与备份恢复入口。
 
 **明确不做**（及理由）：
@@ -247,7 +247,7 @@ flowchart TD
     end
 ```
 
-- **发现/解析**（不变）：按 ForkProfile 内置目录名扫描平台数据根（§1.3 P-3），Ez 侧额外识别 `client_52011.realm` 及其前驱搜索链（fork-ez2lazer §2.2）；用户可手动注册自定义路径（storage.ini 场景，lazer-baseline §1.3）。版本探测降级链：开库读 handle →（游戏运行时开库失败，go-realm-options §1.3-7）→ 文件名推断（仅 Ez 版本化文件名可退，ezrealmsync-design §3.1-3）→ 结构档案缓存 → 「未知（运行中）」。`≥1000` 解码 `upstream = v/1000, ez = v%1000`（fork-ez2lazer §2.1）。fork 身份 = 版本编码 + 结构指纹（ezrealmsync-design §6.2-2 泛化）。
+- **发现/解析**（不变）：按 ForkProfile 内置目录名扫描平台数据根（§1.3 P-3），Ez 侧额外识别 `client_<修订号>.realm`（取最大版本号；ez 12 为 `client_52012.realm`）及其前驱搜索链（fork-ez2lazer §2.2）；用户可手动注册自定义路径（storage.ini 场景，lazer-baseline §1.3）。版本探测降级链：开库读 handle →（游戏运行时开库失败，go-realm-options §1.3-7）→ 文件名推断（仅 Ez 版本化文件名可退，ezrealmsync-design §3.1-3）→ 结构档案缓存 → 「未知（运行中）」。`≥1000` 解码 `upstream = v/1000, ez = v%1000`（fork-ez2lazer §2.1）。fork 身份 = 版本编码 + 结构指纹（ezrealmsync-design §6.2-2 泛化）。
 - **收集**（fork → hub）：① 只读投影（动态只读打开，跳过规则见 §4.1）；② **单次 hub SQLite 事务**写入实体表 insert-if-absent（首见即定、不覆盖既有载荷，→ §0.2 B2；各端取值差异留在该端 presence）、presence 快照（fork × 内容键 + fork 侧本地字段值 + 收集时间戳）与快照增量产生的 tombstone（§4.4）——三者要么完整生效要么整体不生效，收集**幂等可重跑**；③ **收仓 + 回链**：扫描该 fork 的 files/，凡**非链接的实体文件**（游戏侧新导入产生）按「复制入仓 → 校验 → 临时链接 → 同目录原子替换」四步收仓（§5.3，游戏侧原文件在任何步骤失败时都不受影响）；**前置条件**：收仓前先做链接能力探测与首个文件试探，探测/试探失败（如 Windows 无符号链接特权且跨卷、磁盘空间不足）→ 该 fork 整体跳过收仓（文件留原地 + 计数「收仓跳过」），投影快照不受影响。收集要求游戏关闭（守卫）；**只读投影本身在游戏运行时也会因 Realm 进程锁失败**（打开需建伴生文件，go-realm-options §1.3-7）——收集整段在游戏运行时只呈现缓存快照并提示。
 - **对账**（hub 内，纯查询）：各 fork 快照收进 hub 后，对比 = SQL 查询（fork↔fork presence 差异、hub 真相 vs 单 fork 差异），按 §4.2 两层键产出四分类；**跨版本对账结果落缓存表**（谱面身份键配对计算一次、后续增量维护），大库二次对比不再全量重算。计划 = adapter 规则（§5.4）过滤 SQL 结果；预览数据全部来自 hub，UI 不再直接触碰任何 fork 库。
 - **投放**（hub → fork）：守卫复查 → 自动备份 → **建链接先行**（S6 语义的链接形态：先保证游戏侧 files/ 有对应哈希的链接/副本，再写行）→ 批事务写 realm 行（File 表行与模型行同事务）→ DriftGuard → 报告。批模型、取消与部分失败语义见 §3.3。
@@ -388,8 +388,8 @@ type ForkProfile struct {
     ProcessNames  []string      // 进程守卫名单（lazer/ez 已知，delta/g0v0 待定 §8）
     DecodeVersion func(uint64) (upstream int, forkRev int)  // Ez: v>=1000 ? v/1000,v%1000 : v,0
     ServerRealm   string        // 服务器命名空间指纹（"ppy" vs "g0v0.top"），S8 判定用
-    ExtColumns    map[string][]string  // 本 fork 在官方基线之外追加的列（Ez 的 10 列，fork-ez2lazer §2.4）
-    ExtTables     []string      // 本 fork 专有表（Ez 7 张，fork-ez2lazer §2.5）
+    ExtColumns    map[string][]string  // 本 fork 在官方基线之外追加的列（Ez ez 12 的 7 列，fork-ez2lazer §2.9）
+    ExtTables     []string      // 本 fork 专有表（Ez ez 12 的 4 张，fork-ez2lazer §2.9）
     OwnRulesets   []string      // 专有规则集 ShortName（Ez: bms[、diva 待定]；g0v0: OnlineID>=10 市场）
     OwnSkins      []SkinFingerprint // 专有皮肤指纹
     IniKeys       IniKeyPolicy  // game.ini 键策略（共有白名单 + 本端专有键，fork-comparison D12/D14/D15）
@@ -438,7 +438,7 @@ type ForkProfile struct {
 | M2 | `BeatmapSet` + `Beatmap`（含 File 表行 + 仓/链接）、`Skin`、`Score` | 与 EZRealmSync 的 SyncTables 一致（ezrealmsync-design §2.3）；Ruleset 行不做投放载体（官方四规则集由目标端 RulesetStore 首启播种，lazer-baseline §2.9），仅在成绩/难度投放时解析引用：目标已有同名行复用、缺行且属官方四规则集则新建（`Available=true`）、fork 专有规则集不凭空插（ezrealmsync-design §2.7-4） |
 | M3 | `RealmKeyBinding`、`RealmRulesetSetting`、`ModPreset`、game.ini | EZRealmSync 未纳入的增量面（fork-comparison C10 指出）；键位 ActionInt 按两端枚举域交集过滤（D20，见 §5.4） |
 
-排除在外（永不作为收集/投放载体）：`RealmOnlineAsset`（在线缓存，无业务数据，D18）、Ez 7 张技能表（派生分析缓存，可由 Ez 重算，D4）、各 fork 专有表。
+排除在外（永不作为收集/投放载体）：`RealmOnlineAsset`（在线缓存，无业务数据，D18）、Ez 专有表（派生分析缓存，可由 Ez 重算，D4；ez 12 为 EzAnalysisState + 3 张技能表）、各 fork 专有表。
 
 ### 5.2 成绩：按 BeatmapHash 挂载与跳过策略（投放方向）
 
@@ -514,7 +514,7 @@ type ForkProfile struct {
 ### 6.1 库管理（Libraries）
 
 - **自动发现**：一键扫描平台数据根 → 按 ForkProfile 识别四端，列出候选（目录、库文件、大小）。
-- **库卡片**（每个注册库一张）：fork 身份与图标、数据根路径、磁盘 schema 版本（Ez 显示 `52011 = 官方 52 + Ez 11` 解码；**版本值带来源标注**——现场开库探测 / 文件名推断 / 结构档案缓存 / 「未知（运行中）」，游戏运行时开库探测会失败，降级链见 §3.2）、files/ 解析结果与体积、进程运行状态（实时）、上次备份时间、健康检查（可读性探测 / 伴生文件状态 / 剩余空间）。
+- **库卡片**（每个注册库一张）：fork 身份与图标、数据根路径、磁盘 schema 版本（Ez 显示 `52012 = 官方 52 + Ez 12` 解码；**版本值带来源标注**——现场开库探测 / 文件名推断 / 结构档案缓存 / 「未知（运行中）」，游戏运行时开库探测会失败，降级链见 §3.2）、files/ 解析结果与体积、进程运行状态（实时）、上次备份时间、健康检查（可读性探测 / 伴生文件状态 / 剩余空间）。
 - **手动注册/移除**：自定义路径（storage.ini 场景）；移除仅解除管理，不碰磁盘。
 - 核心交互：**身份识别失败时**（未知 schema / 识别歧义）显示原始版本号并要求用户指认 fork，绝不猜。
 
@@ -554,7 +554,7 @@ type ForkProfile struct {
 1. **PoC 成果合入**：两道验收线已通过（§2），M1 直接从铺开起步——`internal/realmc` 以 PoC 代码为基座，三条绑定纪律（DummyScheduler 注入、空字符串填充、ABI 断言）固化为该包的门禁测试（含 `TestPoCABILayout`），缺一即 `go test ./...` 红。
 2. realm-core 三平台构建 CI 产出 librealm 并被应用 Dlopen 成功（至少 linux-amd64 实机验证）。
 3. **hub 骨架**：hub.db schema v1（§4.4 实体表/presence/仓清单/对账缓存）与 hub 目录布局（§3.4）创建、版本化迁移自管；store/ 仓目录就位。
-4. 库管理页：自动发现并正确识别四端（含 Ez 的 `client_52011.realm` 与 52011 解码显示、版本来源标注与运行中降级显示 §3.2）；识别不了的库显示原始版本并要求指认。
+4. 库管理页：自动发现并正确识别四端（含 Ez 的 `client_<修订号>.realm` 与 52012 解码显示、版本来源标注与运行中降级显示 §3.2）；识别不了的库显示原始版本并要求指认。
 5. **收集落地（只读投影 → 入 hub）**：对构造库收集 → hub 实体表与 presence 逐字段断言相等；收集幂等（重跑结果一致）；游戏运行中收集被守卫拦截并给出提示（§3.2）。
 6. **hub 内对比**：收集两个构造库后，SQL 查询产出四分类（源独有/目标独有/冲突/版本更新）+ 跳过原因预演；**版本变更夹具断言**：同 OnlineID 不同 Hash 的两个集 → 必须归入「版本更新」而非两个孤立条目；元数据弱键对 → 必须归入「需用户确认」组。**版本链断言（HB1）**：先后收集 v1、v2（同谱面身份）→ v1 行 `superseded_by` 指向 v2、对第三 fork 的投放计划**只含 v2**（历史版本不进差集）；**tombstone 断言（HB2）**：收集 → 在游戏侧删除谱面 X → 再收集 → X 命中 tombstone 并归入「恢复（已删除）」组且默认不勾选；被版本更新取代的旧版本消失**不**生成 tombstone。
 7. **收藏夹投放落地**（最小写路径，无 files 依赖）：完整走过「守卫 → 自动备份 → 单批事务写入 → DriftGuard」；对构造库投放后重读投影与预期逐字段相等；目标库结构档案写前后零差异。
@@ -572,7 +572,7 @@ type ForkProfile struct {
 
 ### M3 差异适配与外围：全 fork 覆盖 + 设置 + 降级
 
-1. Ez 库参与全类型同步：10 个 Ez 列在覆盖写入时原值保留（构造库断言）、7 张技能表/外部托管 set/BMS 规则集连带行全部按规则丢弃且计数告知、StatisticsJson 未知键过滤、mod 白名单拦截（构造含 Ez 判定档/未知键/非官方 mod 的成绩夹具逐条断言）。
+1. Ez 库参与全类型同步：7 个 Ez 列在覆盖写入时原值保留（构造库断言）、新建难度行携带 EzRatingData embedded、专有表/外部托管 set/BMS 规则集连带行全部按规则丢弃且计数告知、StatisticsJson 未知键过滤、mod 白名单拦截（构造含 Ez 判定档/未知键/非官方 mod 的成绩夹具逐条断言）。
 2. g0v0 库参与：市场规则集行（OnlineID ≥ 10）过滤；成绩/账号 OnlineID 跨服务器新行置 -1、更新行不触碰；谱面 OnlineID 按 BeatmapServerRealm=ppy 跨端携带（构造库断言）。
 3. 键位（ActionInt 枚举域交集过滤）/规则集设置/ModPreset/game.ini 白名单键同步。
 4. delta gimmick 检测告警在预览页呈现（构造含 gimmick section 的 .osu 夹具）。
@@ -598,10 +598,10 @@ type ForkProfile struct {
 
 原则：**测试库是 LZSync 自产的合成产物，不是用户库**；构造路径可以显式传 schema 建库（对应 EZRealmSync 的 OfficialWrite 工程角色：「官方 schema 镜像与官方库写 Worker，只服务测试」，ezrealmsync-design §1.1），产品路径仍严格钉死动态打开（S3 不因测试而破例）。
 
-1. **schema 镜像 fixture**：每 fork × 关键版本一份结构档案 JSON（官方 51/52、Ez 52011 = 官方 52 + 10 列 + 7 表、delta 51、g0v0 52），内容从调研的字段级摘录生成（C2 白名单、fork-ez2lazer §2.4/§2.5）。三重用途：建库模板、白名单数据源、golden 比对基准（防绑定层写错列名/类型）。
+1. **schema 镜像 fixture**：每 fork × 关键版本一份结构档案 JSON（官方 51/52、Ez 52012 = 官方 52 + 7 列 + 4 表 + EzRatingData embedded、delta 51、g0v0 52），内容从调研的字段级摘录与真机结构快照生成（C2 白名单、fork-ez2lazer §2.4/§2.5）。三重用途：建库模板、白名单数据源、golden 比对基准（防绑定层写错列名/类型）。
 2. **建库**：经 realm-core C API 显式 schema + 版本号新建空库并播种行——**该能力已由 PoC 第二道验收线实证（§2，含 realm_schema_new 空字符串填充纪律）**，构造成测试基建的常规手段；此前「无法从调研判定 C API schema 构造面」的待定项就此关闭。
 3. **种子数据自洽图**：任意字节充当 `.osu`/`.osr`/音频内容 → SHA-256/MD5 按官方算法定义现场计算（内容寻址不要求「能玩的谱面」，只要求哈希与行一致）；BeatmapSet.Files → RealmFile(hash) → files/<h0>/<h01>/<hash> 落盘；BeatmapInfo.Hash/MD5Hash、Score.BeatmapHash 按 lazer-baseline §6.1 哈希表构造一致关系；内置皮肤/官方四规则集行按固定 Guid/ShortName 播种（lazer-baseline §2.9/§2.10）。
-4. **差异夹具**：Ez 库夹具含 JudgeMode≠0 成绩、未知 HitResult 键、非官方 mod、外部托管 set（`ext:set:` hash + 路径哈希 RealmFile 行）、7 张技能表行、Ez 专有皮肤；g0v0 夹具含 OnlineID ≥ 10 规则集行与指向它的成绩、带 PP 的成绩；delta 夹具含 gimmick section 的 .osu。每条对应 adapter 规则的断言用例。
+4. **差异夹具**：Ez 库夹具含 JudgeMode≠0 成绩、未知 HitResult 键、非官方 mod、外部托管 set（`ext:set:` hash + 路径哈希 RealmFile 行）、Ez 专有表演示行、Ez 专有皮肤；g0v0 夹具含 OnlineID ≥ 10 规则集行与指向它的成绩、带 PP 的成绩；delta 夹具含 gimmick section 的 .osu。每条对应 adapter 规则的断言用例。
 5. **全链往返测试**：收集（构造库 → hub）→ hub 实体/presence 断言 → 投放（hub → 另一构造库）→ 重新只读投影 → 与预期 DTO 逐字段相等；结构档案写前/写后 `FindDifferences` 为空；hub 侧另以临时/内存 hub.db 独立跑 schema 迁移与对账缓存单测（SQLite 原生事务，无 realm 依赖，可高速并行）。
 6. **破坏性场景**：DriftGuard 注入（写事务中篡改结构预期）、占用拦截（测试内持有排他锁再发起写入）、备份生成/同名冲突/还原、事务中途强制错误后目标库仍可打开且零变更。
 7. **typed parity 的替代**：EZRealmSync 的 typed-vs-dynamic 对照（ezrealmsync-design §5.6）在 Go 无 typed Realm 可用；替代为「golden 结构档案 + 种子行 JSON 快照 + 往返相等」三层断言，另以 M1/M2/M3 的真实库手工验收（客户端能打开、内容可见）作为最终「目标客户端打得开」级验收（ezrealmsync-design §6.1-9 的 DllVerifier 精神；无法进程外自动化，列为人工项）。
