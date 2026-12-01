@@ -366,6 +366,10 @@ func runMigrateData(args []string) int {
 		fmt.Fprintf(os.Stderr, "迁移失败（旧目录与已改写的链接都保持可用，可原样重跑）: %v\n", err)
 		return 1
 	}
+	if rep.AlreadyDone {
+		fmt.Printf("数据目录已经在该位置（迁移日志标记完成）：%s\n", rep.NewDir)
+		return 0
+	}
 	fmt.Printf("\n数据目录: %s\n目标目录: %s\n", rep.OldDir, rep.NewDir)
 	fmt.Printf("体积: 总计 %.1f GB（其中仓 %.1f GB）；%s\n",
 		float64(rep.TotalBytes)/(1<<30), float64(rep.StoreBytes)/(1<<30),

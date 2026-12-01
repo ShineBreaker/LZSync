@@ -81,6 +81,8 @@ type Report struct {
 	Foreign int
 	Links   []LinkStats
 	DryRun  bool
+	// AlreadyDone 旧路径已解析到目标目录且迁移日志为 done：无需迁移。
+	AlreadyDone bool
 }
 
 // Options 执行选项。
@@ -182,6 +184,10 @@ func Execute(oldDir, newDir string, opts Options) (Report, error) {
 		if newAbs, nerr := filepath.Abs(newDir); nerr == nil {
 			// oldDir 可能已经是上次迁移留下的垫片（解析后 == j.NewDir），
 			// 也可能仍是原始目录（j.OldDir）；两种入口都算同一对迁移。
+			if j, jerr := readJournal(newAbs); jerr == nil && j.Phase == PhaseDone &&
+				(j.OldDir == oldAbs || j.NewDir == oldAbs) {
+				return Report{OldDir: oldAbs, NewDir: newAbs, DryRun: opts.DryRun, AlreadyDone: true}, nil
+			}
 			if j, jerr := readJournal(newAbs); jerr == nil && j.Phase != PhaseDone &&
 				(j.OldDir == oldAbs || j.NewDir == oldAbs || j.NewDir == newAbs) {
 				if opts.DryRun {
