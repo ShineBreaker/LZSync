@@ -195,7 +195,7 @@ func Execute(oldDir, newDir string, opts Options) (Report, error) {
 					return Report{OldDir: oldAbs, NewDir: newAbs, DryRun: true}, nil
 				}
 				opts.logf("续跑未完成的迁移（阶段 %s）", j.Phase)
-				return resume(j, opts)
+				return resume(j, nil, opts)
 			}
 		}
 	}
@@ -211,7 +211,7 @@ func Execute(oldDir, newDir string, opts Options) (Report, error) {
 	// 续跑：新目录已存在且带未完成 journal。
 	if j, err := readJournal(newAbs); err == nil && j.OldDir == oldAbs {
 		opts.logf("检测到未完成迁移（阶段 %s），续跑", j.Phase)
-		return resume(j, opts)
+		return resume(j, nil, opts)
 	}
 	if err := os.MkdirAll(filepath.Dir(newAbs), 0o755); err != nil {
 		return rep, fmt.Errorf("datamove: 建目标父目录: %w", err)
@@ -240,16 +240,26 @@ func Execute(oldDir, newDir string, opts Options) (Report, error) {
 	if err := writeJournal(j); err != nil {
 		return rep, err
 	}
-	return resume(j, opts)
+	return resume(j, &rep, opts)
 }
 
-// resume 从给定阶段续跑（幂等）。
-func resume(j *Journal, opts Options) (Report, error) {
+// resume 从给定阶段续跑（幂等）。base 是迁移前 Inspect 的体检结果（续跑入口
+// 直接调用时为 nil）——把它并进返回报告，否则「待扫描 N 条链接」这类体检
+// 数字会丢失（issue：迁移完成后报告显示 0 条链接）。
+func resume(j *Journal, base *Report, opts Options) (Report, error) {
 	rep := Report{OldDir: j.OldDir, NewDir: j.NewDir, Ends: map[string]int{}}
-	rep.TotalBytes, rep.StoreBytes = treeBytes(j.NewDir)
-	rep.SameVolume = sameVolume(j.NewDir, j.NewDir)
+	if base != nil {
+		rep = *base // 体检结果（体积/同卷/各端待改链接数）
+		rep.Links = nil
+		rep.DryRun = false
+	} else {
+		rep.TotalBytes, rep.StoreBytes = treeBytes(j.NewDir)
+		rep.SameVolume = sameVolume(j.NewDir, j.NewDir)
+	}
 	for _, d := range j.Ends {
-		rep.Ends[d] = 0
+		if _, ok := rep.Ends[d]; !ok {
+			rep.Ends[d] = 0
+		}
 	}
 	if j.Phase == PhaseMoved {
 		// 2. 旧路径垫片：让任何仍然写着旧路径的工具继续可用。

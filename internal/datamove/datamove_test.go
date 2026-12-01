@@ -176,6 +176,18 @@ func TestExecuteFullCycle(t *testing.T) {
 	if rep.DryRun {
 		t.Fatal("非 dry-run 的报告不应标 dry-run")
 	}
+	// 报告要保留迁移前的体检数字（体积与各端待改链接数），否则界面上
+	// 「待扫描 N 条链接」会误显示 0。
+	if rep.StoreBytes == 0 {
+		t.Error("报告缺仓体积（体检数字丢失）")
+	}
+	total := 0
+	for _, n := range rep.Ends {
+		total += n
+	}
+	if total == 0 {
+		t.Errorf("报告各端待改链接数全为 0（体检数字丢失）: %v", rep.Ends)
+	}
 	if _, err := os.Stat(filepath.Join(newDir, "hub.db")); err != nil {
 		t.Fatalf("新目录缺 hub.db: %v", err)
 	}
