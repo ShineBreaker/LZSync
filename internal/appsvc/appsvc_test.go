@@ -53,7 +53,7 @@ func TestMockLibraryScanListRemove(t *testing.T) {
 	if ez.ForkID == "" || gov.ForkID == "" {
 		t.Fatalf("List 缺少 ez2lazer/g0v0 卡片: %+v", cards)
 	}
-	if ez.VersionLabel != "52011 = 官方 52 + ez2lazer 11" {
+	if ez.VersionLabel != "52012 = 官方 52 + ez2lazer 12" {
 		t.Fatalf("Ez 版本解码标注 = %q", ez.VersionLabel)
 	}
 	if !gov.ProcessRunning {

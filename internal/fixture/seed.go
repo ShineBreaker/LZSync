@@ -378,7 +378,7 @@ func EzDiffSeed(externalRoot string) (Seed, error) {
 		Name:              "Beatmap Spectrum",
 		InstantiationInfo: "osu.Game.Rulesets.BMS.BMSRuleset, osu.Game.Rulesets.BMS",
 	}}
-	bmsScore, err := MaterializeScore(seed.BeatmapSets[0].Beatmaps[0], "ez2lazer 52011",
+	bmsScore, err := MaterializeScore(seed.BeatmapSets[0].Beatmaps[0], "ez2lazer 52012",
 		[]byte("bms replay bytes"), seed.Files)
 	if err != nil {
 		return Seed{}, err
@@ -391,7 +391,7 @@ func EzDiffSeed(externalRoot string) (Seed, error) {
 	// 排在首位：动态重开断言经 FirstObject 取行。规则集显式归官方 osu
 	//（宿主难度是 bms——R7 夹具要求「官方规则集 × 非 Lazer 判定」形态，
 	// 与 bms 规则集夹具（D6）互不遮蔽）。
-	judge, err := MaterializeScore(bms.Beatmaps[0], "ez2lazer 52011", []byte("ez judge replay"), seed.Files)
+	judge, err := MaterializeScore(bms.Beatmaps[0], "ez2lazer 52012", []byte("ez judge replay"), seed.Files)
 	if err != nil {
 		return Seed{}, err
 	}

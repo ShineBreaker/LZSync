@@ -42,7 +42,7 @@ const (
 
 	VersionLazer  = uint64(52)
 	VersionDelta  = uint64(51)
-	VersionEzDisk = uint64(52011) // 52×1000+11（fork-ez2lazer §2.1）
+	VersionEzDisk = uint64(52012) // 52×1000+12（fork-ez2lazer §2.9 真机结构快照 2026-11-27）
 	VersionG0v0   = uint64(52)
 )
 
@@ -165,61 +165,52 @@ func officialClasses(withOnlineAsset bool) []cl {
 	return classes
 }
 
-// applyEzExtensions 把 Ez 的 10 扩展列 + 7 张技能表 + EzRatingData embedded
-// 并入官方基线（fork-ez2lazer §2.4/§2.5/§2.8；HostingKindInt 的 MapTo
-// 磁盘名 = "HostingKind"）。EzRatingData 由 ez 12 引入，客户端在选歌筛选
-// 与启动回填处无条件解引用，投放新建的 Beatmap 行必须携带。
+// applyEzExtensions 把 Ez 的扩展列与专有表并入官方基线——以 ez 12
+// （磁盘 52012）真机结构快照为准（fork-ez2lazer §2.9；HostingKindInt 的
+// MapTo 磁盘名 = "HostingKind"）：
+//   - 列：Beatmap +PerformancePoints/HasVideo/HasStoryboard/EzRatingData，
+//     Score +JudgeMode/HealthMode，BeatmapSet +ExternalContentRoot/HostingKind。
+//     ez ≤11 的 Beatmap.XxyStarRating 与 Ruleset.LastAppliedXxySrVersion/
+//     LastAppliedManiaSkillVersion 在 ez 12 已移除（Ruleset 改用官方
+//     LastAppliedDifficultyVersion）。
+//   - 表：EzRatingData（embedded，客户端在选歌筛选与启动回填处无条件
+//     解引用，投放新建的 Beatmap 行必须携带）、EzAnalysisState、
+//     EzBeatmapSkillValue、EzBeatmapChartSkillInfo、EzChartDan（原
+//     EzBeatmapChartDan 更名）；ez ≤11 的 4 张玩家侧技能表已不存在。
 func applyEzExtensions(classes []cl) []cl {
 	byName := make(map[string]*cl, len(classes))
 	for i := range classes {
 		byName[classes[i].Name] = &classes[i]
 	}
 	byName["Beatmap"].Properties = append(byName["Beatmap"].Properties,
-		pd("XxyStarRating"), pd("PerformancePoints"), pb("HasVideo"), pb("HasStoryboard"),
+		pd("PerformancePoints"), pb("HasVideo"), pb("HasStoryboard"),
 		plink("EzRatingData", "EzRatingData"))
 	byName["Score"].Properties = append(byName["Score"].Properties,
 		pi("JudgeMode"), pi("HealthMode"))
 	byName["BeatmapSet"].Properties = append(byName["BeatmapSet"].Properties,
 		ps("ExternalContentRoot"), pi("HostingKind"))
-	byName["Ruleset"].Properties = append(byName["Ruleset"].Properties,
-		pi("LastAppliedXxySrVersion"), pi("LastAppliedManiaSkillVersion"))
 
 	return append(classes, []cl{
-		{Name: "EzRatingData", Embedded: true, Properties: []p{ // §2.8
+		{Name: "EzRatingData", Embedded: true, Properties: []p{
 			pd("OfficialSR"), pd("OfficialPP"), pd("SunnySR"), pd("SunnyPP"),
 			pd("PppSR"), pd("PppPP"), pd("MinaSR"), pd("MinaPP"),
 		}},
-		{Name: "EzBeatmapSkillValue", Properties: []p{ // §2.5
-			pu("ID"), ps("BeatmapHash"), pu("BeatmapId"), ps("SystemId"), ps("SkillId"),
-			pd("Value"), pi("AlgorithmVersion"), pt("ComputedAt"),
+		{Name: "EzAnalysisState", Properties: []p{ // 分析算法已应用版本（按 SystemId 一行）
+			ps("SystemId"), pi("AppliedVersion"),
 		}},
-		{Name: "EzPlayerSkillValue", Properties: []p{
-			pu("ID"), ps("Username"), pi("KeyCount"), ps("SystemId"), ps("SkillId"),
-			pd("Value"), pi("AnalyzedPlays"), pb("Provisional"), pb("Stale"),
-			pi("AlgorithmVersion"), pt("ComputedAt"),
-		}},
-		{Name: "EzDanEstimate", Properties: []p{
-			pu("ID"), ps("Username"), pi("KeyCount"), ps("Side"), pd("RawDan"), ps("Label"),
-			pi("Clears"), pb("BeyondTable"), ps("CourseName"), pd("CourseAccuracy"),
-			pi("ClearWindowHave"), pi("ClearWindowNeed"), pi("AlgorithmVersion"), pt("ComputedAt"),
-		}},
-		{Name: "EzPlayerSkillHistoryPoint", Properties: []p{
-			pu("ID"), ps("Username"), pi("KeyCount"), ps("SkillId"), pd("Value"),
-			pt("RecordedAt"), pi("AlgorithmVersion"),
+		{Name: "EzBeatmapSkillValue", Properties: []p{
+			pu("ID"), ps("BeatmapHash"), pu("BeatmapId"), ps("SystemId"), pi("RulesetOnlineId"),
+			ps("SkillId"), pd("Value"), pi("State"), pi("AlgorithmVersion"), pt("ComputedAt"),
 		}},
 		{Name: "EzBeatmapChartSkillInfo", Properties: []p{
 			pu("ID"), ps("BeatmapHash"), pu("BeatmapId"), pi("InfoVersion"), pt("ComputedAt"),
 			ps("PatternTagsJoined"), pb("JackDemand"), pd("JackShare"), pd("StreamShare"),
-			pb("TechCategory"), pb("ClusterTrill"), pb("HandstreamCluster"), pb("HandstreamEndurance"),
+			pb("TechCategory"), pb("ClusterTrill"), pb("HandstreamCluster"),
 			pd("TechScore"), pd("ChordjackScore"), pd("JackScore"),
 			pd("MotionRhythmBreak"), pd("MotionCrossHandTrill"), pd("MotionMiniJack"), pd("MotionSameHand"),
 			pd("LnRatio"), pb("Vibro"), pb("DanEligible"), pd("LengthSeconds"), pi("KeyCount"),
 		}},
-		{Name: "EzPlayerDanSkillsetValue", Properties: []p{
-			pu("ID"), ps("Username"), pi("KeyCount"), ps("Side"), ps("SkillsetId"),
-			pd("RawDan"), ps("Label"), pi("Clears"), pi("AlgorithmVersion"), pt("ComputedAt"),
-		}},
-		{Name: "EzBeatmapChartDan", Properties: []p{
+		{Name: "EzChartDan", Properties: []p{ // ez ≤11 的 EzBeatmapChartDan 更名
 			pu("ID"), ps("BeatmapHash"), pu("BeatmapId"), pi("AlgorithmVersion"), pi("KeyCount"),
 			pd("HoldRatio"), pd("OverallMsd"), pd("RcRawDan"), ps("RcLabel"),
 			pd("LnRawDan"), ps("LnLabel"), ps("RcSkillsetLabelsJoined"), ps("LnSkillsetLabelsJoined"),
@@ -229,7 +220,7 @@ func applyEzExtensions(classes []cl) []cl {
 }
 
 // SchemaFor 返回 (fork, version) 的 schema 镜像。镜像档案现存四份：
-// lazer 52 / delta 51 / ez2lazer 52011 / g0v0 52，其余组合报错。
+// lazer 52 / delta 51 / ez2lazer 52012 / g0v0 52，其余组合报错。
 func SchemaFor(forkID string, schemaVersion uint64) (*realmc.Schema, error) {
 	var classes []cl
 	switch forkID {

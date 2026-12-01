@@ -1008,7 +1008,8 @@ func seedExternalSets(s *seeder, seed Seed) error {
 	return nil
 }
 
-// seedEzSkillRows 在 7 张技能表各播 1 行固定演示行（仅可写列赋值）。
+// seedEzSkillRows 在 Ez 专有表（ez 12：EzAnalysisState + 3 张谱面侧技能表）
+// 各播 1 行固定演示行（仅可写列赋值）。
 func seedEzSkillRows(s *seeder) error {
 	type rowSpec struct {
 		class string
@@ -1016,25 +1017,16 @@ func seedEzSkillRows(s *seeder) error {
 		ints  map[string]int64
 	}
 	rows := []rowSpec{
+		{"EzAnalysisState",
+			map[string]string{"SystemId": "beatmap_msd"},
+			map[string]int64{"AppliedVersion": 1}},
 		{"EzBeatmapSkillValue",
 			map[string]string{"BeatmapHash": demoBeatmapHash, "SystemId": "beatmap_msd", "SkillId": "stream"},
-			map[string]int64{"AlgorithmVersion": 1}},
-		{"EzPlayerSkillValue",
-			map[string]string{"Username": "fixture", "SystemId": "player_ssr", "SkillId": "stream"},
-			map[string]int64{"KeyCount": 7, "AnalyzedPlays": 12, "AlgorithmVersion": 1}},
-		{"EzDanEstimate",
-			map[string]string{"Username": "fixture", "Side": "rc", "Label": "dan1"},
-			map[string]int64{"KeyCount": 7, "Clears": 3, "AlgorithmVersion": 1}},
-		{"EzPlayerSkillHistoryPoint",
-			map[string]string{"Username": "fixture", "SkillId": "stream"},
-			map[string]int64{"KeyCount": 7, "AlgorithmVersion": 1}},
+			map[string]int64{"RulesetOnlineId": 3, "State": 1, "AlgorithmVersion": 1}},
 		{"EzBeatmapChartSkillInfo",
 			map[string]string{"BeatmapHash": demoBeatmapHash, "PatternTagsJoined": "stream␟jack"},
-			map[string]int64{"InfoVersion": 1}},
-		{"EzPlayerDanSkillsetValue",
-			map[string]string{"Username": "fixture", "Side": "ln", "SkillsetId": "stamina", "Label": "i5"},
-			map[string]int64{"KeyCount": 7, "Clears": 1, "AlgorithmVersion": 1}},
-		{"EzBeatmapChartDan",
+			map[string]int64{"InfoVersion": 1, "KeyCount": 7}},
+		{"EzChartDan",
 			map[string]string{"BeatmapHash": demoBeatmapHash, "RcLabel": "rc1", "LnLabel": "ln1"},
 			map[string]int64{"AlgorithmVersion": 1, "KeyCount": 7}},
 	}

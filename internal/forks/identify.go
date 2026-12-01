@@ -271,10 +271,17 @@ func matchProfile(v structureView, dirName string) (string, bool) {
 	}
 	var cands []ForkProfile
 	for _, p := range profiles {
-		if p.DiskVersion != v.version {
+		if p.DecodeVersion == nil {
+			continue // legacy 端无 realm 版本编码
+		}
+		_, forkRev := p.DecodeVersion(v.version)
+		if p.DiskVersion != v.version && forkRev <= 0 {
+			// 版本不等于 Profile 钉死的当前值：只有 fork 自带编码（Ez 的
+			// 官方×1000+修订号，任一修订号都是身份）才放行——ez 11 的
+			// 52011 库不该因为 Profile 抬到 52012 就认不出来。
 			continue
 		}
-		if _, forkRev := p.DecodeVersion(v.version); forkRev > 0 || p.ownsDir(dirName) {
+		if forkRev > 0 || p.ownsDir(dirName) {
 			cands = append(cands, p)
 		}
 	}

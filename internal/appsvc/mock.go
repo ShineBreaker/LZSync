@@ -108,8 +108,8 @@ var mockRefs = []forks.LibraryRef{
 		DiskVersion: 52, VersionSource: forks.VersionFromOpen, UpstreamVersion: 52},
 	{ForkID: "delta", DataDir: "/mock/.local/share/deltalazer", RealmPath: "/mock/.local/share/deltalazer/client.realm",
 		DiskVersion: 51, VersionSource: forks.VersionFromSnapshot, UpstreamVersion: 51},
-	{ForkID: "ez2lazer", DataDir: "/mock/.local/share/osu-Ez2Lazer", RealmPath: "/mock/.local/share/osu-Ez2Lazer/client_52011.realm",
-		DiskVersion: 52011, VersionSource: forks.VersionFromFilename, UpstreamVersion: 52, ForkRev: 11},
+	{ForkID: "ez2lazer", DataDir: "/mock/.local/share/osu-Ez2Lazer", RealmPath: "/mock/.local/share/osu-Ez2Lazer/client_52012.realm",
+		DiskVersion: 52012, VersionSource: forks.VersionFromFilename, UpstreamVersion: 52, ForkRev: 12},
 	{ForkID: "g0v0", DataDir: "/mock/.local/share/g0v0", RealmPath: "/mock/.local/share/g0v0/client.realm",
 		DiskVersion: 0, VersionSource: forks.VersionUnknownRunning},
 }

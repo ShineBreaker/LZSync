@@ -111,8 +111,8 @@ func TestProfileStaticData(t *testing.T) {
 		},
 		{
 			id: "ez2lazer", dataDir: "osu-Ez2Lazer", realmPat: "client_<diskVersion>.realm",
-			processes: []string{"Ez2Lazer", "Ez2osu!"}, serverRealm: "ppy", diskVersion: 52011,
-			extTableCount: 7, extColCount: 10,
+			processes: []string{"Ez2Lazer", "Ez2osu!"}, serverRealm: "ppy", diskVersion: 52012,
+			extTableCount: 4, extColCount: 7,
 			ownRulesets: []string{"bms"},
 		},
 		{
@@ -170,23 +170,20 @@ func TestProfileStaticData(t *testing.T) {
 	}
 }
 
-// TestEzStructureData Ez 的 7 张专有表与 10 个追加列逐名核对
-// （fork-ez2lazer §2.4/§2.5/§7A 字段级摘录）。
+// TestEzStructureData Ez（ez 12）的 4 张专有表与 7 个追加列逐名核对
+// （fork-ez2lazer §2.9 真机结构快照）。
 func TestEzStructureData(t *testing.T) {
 	p, _ := Profile("ez2lazer")
 	wantTables := []string{
-		"EzBeatmapSkillValue", "EzPlayerSkillValue", "EzDanEstimate",
-		"EzPlayerSkillHistoryPoint", "EzBeatmapChartSkillInfo",
-		"EzPlayerDanSkillsetValue", "EzBeatmapChartDan",
+		"EzAnalysisState", "EzBeatmapSkillValue", "EzBeatmapChartSkillInfo", "EzChartDan",
 	}
 	if !equalStrings(p.ExtTables, wantTables) {
 		t.Errorf("ExtTables = %v, 期望 %v", p.ExtTables, wantTables)
 	}
 	wantCols := map[string][]string{
-		"Beatmap":    {"XxyStarRating", "PerformancePoints", "HasVideo", "HasStoryboard"},
+		"Beatmap":    {"PerformancePoints", "HasVideo", "HasStoryboard"},
 		"Score":      {"JudgeMode", "HealthMode"},
 		"BeatmapSet": {"ExternalContentRoot", "HostingKind"},
-		"Ruleset":    {"LastAppliedXxySrVersion", "LastAppliedManiaSkillVersion"},
 	}
 	if len(p.ExtColumns) != len(wantCols) {
 		t.Fatalf("ExtColumns 表数 = %d, 期望 %d", len(p.ExtColumns), len(wantCols))
@@ -242,10 +239,16 @@ func TestCompatFilterData(t *testing.T) {
 	if !ok {
 		t.Fatal("ez2lazer Profile 缺失")
 	}
-	// Ez 专有皮肤指纹（D21：EZRealmSync IsEzOnlySkin 的 GUID 之一，
-	// fork-comparison D21 / ezrealmsync-design §6.2）。
-	if len(ez.OwnSkins) != 1 || ez.OwnSkins[0].Guid != "fc372386381d4f8e897ac1d89ef39f9c" {
-		t.Errorf("ez OwnSkins = %+v，期望登记 fc372386-… 指纹", ez.OwnSkins)
+	// Ez 专有皮肤指纹（D21：EZRealmSync IsEzOnlySkin 的 GUID 之一 +
+	// ez 12 真机库另两个内置 Protected 皮肤 Guid，fork-ez2lazer §2.9）。
+	wantOwn := []string{"fc372386381d4f8e897ac1d89ef39f9c", "1e70839cc0d84dbfb7470c08c89d412b", "fc372386381d4f8e897ac1d89ef39f2c"}
+	if len(ez.OwnSkins) != len(wantOwn) {
+		t.Fatalf("ez OwnSkins = %+v，期望 %d 条", ez.OwnSkins, len(wantOwn))
+	}
+	for i, g := range wantOwn {
+		if ez.OwnSkins[i].Guid != g {
+			t.Errorf("ez OwnSkins[%d].Guid = %s，期望 %s", i, ez.OwnSkins[i].Guid, g)
+		}
 	}
 	// 外部托管集 Hash 前缀（D5，fork-ez2lazer §5.1）。
 	if ez.ExtSetHashPrefix != "ext:set:" {

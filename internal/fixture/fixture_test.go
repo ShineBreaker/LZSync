@@ -133,42 +133,67 @@ func TestSchemaForG0v0(t *testing.T) {
 	}
 }
 
-func TestSchemaForEz52011(t *testing.T) {
+// TestSchemaForEz52012 Ez 镜像 = 官方 52 + 7 扩展列 + 4 张专有表 +
+// EzRatingData embedded，与 ez 12 真机结构快照逐列一致（fork-ez2lazer
+// §2.9）；ez ≤11 的 XxyStarRating / Ruleset 两扩展列 / 4 张玩家侧技能表
+// 已不存在，镜像不得残留。
+func TestSchemaForEz52012(t *testing.T) {
 	m := classMap(t, ForkEz2Lazer, VersionEzDisk)
-	if len(m) != 24 {
-		t.Fatalf("ez 52011 class 数 = %d，期望 24（官方 16 含 embedded + Ez 7 表 + EzRatingData embedded）", len(m))
+	if len(m) != 21 {
+		t.Fatalf("ez 52012 class 数 = %d，期望 21（官方 16 含 embedded + Ez 4 表 + EzRatingData embedded）", len(m))
 	}
-	// 10 扩展列（fork-ez2lazer §2.4）。
+	// 7 扩展列（§2.9）。
 	for _, tc := range []struct{ class, col string }{
-		{"Beatmap", "XxyStarRating"}, {"Beatmap", "PerformancePoints"},
-		{"Beatmap", "HasVideo"}, {"Beatmap", "HasStoryboard"},
+		{"Beatmap", "PerformancePoints"}, {"Beatmap", "HasVideo"}, {"Beatmap", "HasStoryboard"},
 		{"Score", "JudgeMode"}, {"Score", "HealthMode"},
 		{"BeatmapSet", "ExternalContentRoot"}, {"BeatmapSet", "HostingKind"},
-		{"Ruleset", "LastAppliedXxySrVersion"}, {"Ruleset", "LastAppliedManiaSkillVersion"},
 	} {
 		if _, ok := m[tc.class][tc.col]; !ok {
-			t.Errorf("ez 52011 缺扩展列 %s.%s", tc.class, tc.col)
+			t.Errorf("ez 52012 缺扩展列 %s.%s", tc.class, tc.col)
 		}
 	}
-	// 7 张技能表（§2.5）。
+	// ez ≤11 残留不得在镜像里。
+	for _, tc := range []struct{ class, col string }{
+		{"Beatmap", "XxyStarRating"},
+		{"Ruleset", "LastAppliedXxySrVersion"}, {"Ruleset", "LastAppliedManiaSkillVersion"},
+	} {
+		if _, ok := m[tc.class][tc.col]; ok {
+			t.Errorf("ez 52012 镜像残留 ez ≤11 列 %s.%s", tc.class, tc.col)
+		}
+	}
+	for _, c := range []string{"EzPlayerSkillValue", "EzDanEstimate", "EzPlayerSkillHistoryPoint", "EzPlayerDanSkillsetValue", "EzBeatmapChartDan"} {
+		if _, ok := m[c]; ok {
+			t.Errorf("ez 52012 镜像残留 ez ≤11 表 %s", c)
+		}
+	}
+	// 4 张专有表 + EzRatingData embedded。
 	for _, c := range []string{
-		"EzBeatmapSkillValue", "EzPlayerSkillValue", "EzDanEstimate",
-		"EzPlayerSkillHistoryPoint", "EzBeatmapChartSkillInfo",
-		"EzPlayerDanSkillsetValue", "EzBeatmapChartDan",
+		"EzAnalysisState", "EzBeatmapSkillValue", "EzBeatmapChartSkillInfo", "EzChartDan",
 		"EzRatingData",
 	} {
 		if _, ok := m[c]; !ok {
-			t.Errorf("ez 52011 缺技能表 %s", c)
+			t.Errorf("ez 52012 缺专有表 %s", c)
+		}
+	}
+	for _, col := range []string{"OfficialSR", "OfficialPP", "SunnySR", "SunnyPP", "PppSR", "PppPP", "MinaSR", "MinaPP"} {
+		if got := m["EzRatingData"][col]; got != PropTypeDouble {
+			t.Errorf("EzRatingData.%s 类型 = %d，期望 Double", col, got)
 		}
 	}
 	if got := m["Beatmap"]["EzRatingData"]; got != realmc.PropTypeObject {
 		t.Errorf("Beatmap.EzRatingData 类型 = %d，期望 Object（指向 embedded EzRatingData）", got)
 	}
-	if got := m["Beatmap"]["XxyStarRating"]; got != PropTypeDouble {
-		t.Errorf("Beatmap.XxyStarRating 类型 = %d，期望 Double", got)
+	if got := m["Beatmap"]["PerformancePoints"]; got != PropTypeDouble {
+		t.Errorf("Beatmap.PerformancePoints 类型 = %d，期望 Double", got)
+	}
+	if got := m["Beatmap"]["HasVideo"]; got != realmc.PropTypeBool {
+		t.Errorf("Beatmap.HasVideo 类型 = %d，期望 Bool", got)
 	}
 	if got := m["BeatmapSet"]["HostingKind"]; got != realmc.PropTypeInt {
 		t.Errorf("BeatmapSet.HostingKind 类型 = %d，期望 Int", got)
+	}
+	if got := m["EzBeatmapSkillValue"]["RulesetOnlineId"]; got != realmc.PropTypeInt {
+		t.Errorf("EzBeatmapSkillValue.RulesetOnlineId 类型 = %d，期望 Int（ez 12 新列）", got)
 	}
 }
 
@@ -538,24 +563,23 @@ func TestBuildEzDiff(t *testing.T) {
 	}
 	ref := mustBuild(t, ForkEz2Lazer, VersionEzDisk, seed)
 
-	if !strings.HasSuffix(ref.RealmPath, "client_52011.realm") {
-		t.Errorf("Ez 库文件名 = %q，期望 client_52011.realm（fork-ez2lazer §2.2）", ref.RealmPath)
+	if !strings.HasSuffix(ref.RealmPath, "client_52012.realm") {
+		t.Errorf("Ez 库文件名 = %q，期望 client_52012.realm（fork-ez2lazer §2.2/§2.9）", ref.RealmPath)
 	}
-	if ref.UpstreamVersion != 52 || ref.ForkRev != 11 {
-		t.Errorf("ez 版本解码 = (%d,%d)，期望 (52,11)", ref.UpstreamVersion, ref.ForkRev)
+	if ref.UpstreamVersion != 52 || ref.ForkRev != 12 {
+		t.Errorf("ez 版本解码 = (%d,%d)，期望 (52,12)", ref.UpstreamVersion, ref.ForkRev)
 	}
 
 	o := mustOpenDyn(t, ref.RealmPath)
 	if got := o.r.SchemaVersion(); got != VersionEzDisk {
-		t.Fatalf("ez 磁盘版本 = %d，期望 52011", got)
+		t.Fatalf("ez 磁盘版本 = %d，期望 52012", got)
 	}
 	if got := o.count("BeatmapSet"); got != 3 {
 		t.Errorf("BeatmapSet 行数 = %d，期望 3（标准 + BMS + 外部托管）", got)
 	}
 	for class := range map[string]bool{
-		"EzBeatmapSkillValue": true, "EzPlayerSkillValue": true, "EzDanEstimate": true,
-		"EzPlayerSkillHistoryPoint": true, "EzBeatmapChartSkillInfo": true,
-		"EzPlayerDanSkillsetValue": true, "EzBeatmapChartDan": true,
+		"EzAnalysisState": true, "EzBeatmapSkillValue": true,
+		"EzBeatmapChartSkillInfo": true, "EzChartDan": true,
 	} {
 		if got := o.count(class); got != 1 {
 			t.Errorf("%s 行数 = %d，期望 1（技能表演示行）", class, got)

@@ -58,6 +58,18 @@ func TestMatchFingerprint(t *testing.T) {
 			want: "ez2lazer",
 		},
 		{
+			// Profile 钉死当前修订（52012）；任一 Ez 修订号（过去的 52011、
+			// 将来的 52013）无指纹时都凭编码认身份，不随 Profile 抬版而失认。
+			name:    "Ez未来修订号凭编码仍认身份(无指纹)",
+			view:    view(52013, officialClasses, nil), dirName: "任意目录",
+			want:    "ez2lazer",
+		},
+		{
+			name:    "裸52版本不是Ez编码(无指纹、任意目录)",
+			view:    view(52, officialClasses, nil), dirName: "任意目录",
+			want:    "",
+		},
+		{
 			name:    "v51+deltalazer目录=delta",
 			view:    view(51, officialClasses, nil), dirName: "deltalazer",
 			want: "delta",

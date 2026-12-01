@@ -164,7 +164,7 @@ type SeedModPreset struct {
 // Spec 建库规格。
 type Spec struct {
 	ForkID        string // 选择 schema 镜像（四端之一）
-	SchemaVersion uint64 // 磁盘 schema 版本号（51 / 52 / 52011）
+	SchemaVersion uint64 // 磁盘 schema 版本号（51 / 52 / 52012）
 	DataDir       string // 构造的数据目录（client.realm 与 files/ 的父目录）
 	Seed          Seed
 }

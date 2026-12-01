@@ -1,14 +1,14 @@
 package itests
 
 // Ez 夹具全链验收（design.md §7-M3-1 / §5.4 目标端兼容过滤 / §8.2-4）：
-// Ez 座（EzDiffSeed：bms 集+成绩、判定档成绩、外部托管 set、7 张技能表
-// 演示行、Ez 专有皮肤）真实收集 → 连带行逐条丢弃 + 计数告知 + hub 无
-// 污染行；随后 lazer 源收集 → BuildPlan → 投放回 Ez 座 → 现场读回断言：
-// ① 覆盖写入（集 conflict update + 成绩改判 update）时 10 个 Ez 扩展列
-// 原值保留——集行 ExternalContentRoot/HostingKind、难度行 XxyStarRating/
-// PerformancePoints/HasVideo/HasStoryboard、成绩行 JudgeMode/HealthMode、
-// Ruleset 行 LastAppliedXxySrVersion/LastAppliedManiaSkillVersion（写面
-// 白名单不含这些列，覆盖只动白名单列）；② StatisticsJson/Maximum
+// Ez 座（EzDiffSeed：bms 集+成绩、判定档成绩、外部托管 set、Ez 专有表演示
+// 行、Ez 专有皮肤）真实收集 → 连带行逐条丢弃 + 计数告知 + hub 无污染行；
+// 随后 lazer 源收集 → BuildPlan → 投放回 Ez 座 → 现场读回断言：
+// ① 覆盖写入（集 conflict update + 成绩改判 update）时 7 个 Ez 扩展列
+// 原值保留——集行 ExternalContentRoot/HostingKind、难度行 Performance
+// Points/HasVideo/HasStoryboard、成绩行 JudgeMode/HealthMode（写面白名单
+// 不含这些列，覆盖只动白名单列）；Ruleset 行 ez 12 无扩展列，改断言官方
+// 端本地列 LastAppliedDifficultyVersion 不被覆写（B7）；② StatisticsJson/Maximum
 // StatisticsJson 未知键过滤后写入（目标库值断言 + 键级计数告知，D7）；
 // ③ 技能表/外部托管集/bms 规则集行留现场（收集面排除或连带丢弃、投放
 // 不触碰——「丢弃」指不跨端，绝不删游戏侧数据）。librealm 缺失时显式
@@ -29,12 +29,10 @@ import (
 // Ez 10 个扩展列（forks.Profile.ExtColumns 全量对照面）的现场预置值——
 // 取确定性非零值，零值无法区分「保留」与「没写」。
 const (
-	ezPresetExternalRoot = "/preset/ez-fullchain/root"
-	ezPresetHostingKind  = int64(2) // 非 1（1 = External，避免与外部托管集判定混淆）
-	ezPresetXxySR        = 5.25
-	ezPresetPerfPoints   = 333.75
-	ezPresetXxySrVersion = int64(7)
-	ezPresetManiaVersion = int64(9)
+	ezPresetExternalRoot      = "/preset/ez-fullchain/root"
+	ezPresetHostingKind       = int64(2) // 非 1（1 = External，避免与外部托管集判定混淆）
+	ezPresetPerfPoints        = 333.75
+	ezPresetDifficultyVersion = int64(20261115) // Ruleset.LastAppliedDifficultyVersion 预置（官方列，端本地）
 )
 
 // presetEzColumns 向 Ez 座现场预置 10 个扩展列的非零值（fixture 播种面
@@ -61,9 +59,6 @@ func presetEzColumns(t *testing.T, lib *realmc.Library, realmPath string, set hu
 			}
 			for _, w := range []func() error{
 				func() error {
-					return r.SetFloat64(bmObj, propKey(t, r, "Beatmap", "XxyStarRating"), ezPresetXxySR)
-				},
-				func() error {
 					return r.SetFloat64(bmObj, propKey(t, r, "Beatmap", "PerformancePoints"), ezPresetPerfPoints)
 				},
 				func() error {
@@ -89,7 +84,7 @@ func presetEzColumns(t *testing.T, lib *realmc.Library, realmPath string, set hu
 		for _, w := range []struct {
 			name string
 			val  int64
-		}{{"LastAppliedXxySrVersion", ezPresetXxySrVersion}, {"LastAppliedManiaSkillVersion", ezPresetManiaVersion}} {
+		}{{"LastAppliedDifficultyVersion", ezPresetDifficultyVersion}} {
 			if err := r.SetInt64(rsObj, propKey(t, r, "Ruleset", w.name), w.val); err != nil {
 				return err
 			}
@@ -129,7 +124,7 @@ func TestEzCompatFullChain(t *testing.T) {
 	// 投放侧全局交集拦截 ----
 	repEz := e.collectInto(refEz)
 	for reason, want := range map[string]int{
-		"Ez 外部托管谱面集":    1, // D5：ext:set: Hash + HostingKind=1
+		"Ez 外部托管谱面集":   1, // D5：ext:set: Hash + HostingKind=1
 		"fork 专有判定档成绩": 2, // R7：judge 夹具行 + 预置判定档的标准成绩
 	} {
 		if got := collectSkip(repEz, reason); got != want {
@@ -254,21 +249,20 @@ func TestEzCompatFullChain(t *testing.T) {
 		assertRealmStr(t, r, setObj, "BeatmapSet", "ExternalContentRoot", ezPresetExternalRoot, "集行 Ez 扩展列保留")
 		assertRealmInt64(t, r, setObj, "BeatmapSet", "HostingKind", ezPresetHostingKind, "集行 Ez 扩展列保留")
 
-		// 难度行：四个 Ez 扩展列保持预置值（就地更新不动难度行）。
+		// 难度行：三个 Ez 扩展列保持预置值（就地更新不动难度行）。
 		for _, bm := range stdSet.Beatmaps {
 			bmObj := findRowByString(t, r, "Beatmap", "Hash", bm.Hash)
-			assertRealmFloat64(t, r, bmObj, "Beatmap", "XxyStarRating", ezPresetXxySR, "难度 Ez 扩展列保留")
 			assertRealmFloat64(t, r, bmObj, "Beatmap", "PerformancePoints", ezPresetPerfPoints, "难度 Ez 扩展列保留")
 			assertRealmBool(t, r, bmObj, "Beatmap", "HasVideo", true, "难度 Ez 扩展列保留")
 			assertRealmBool(t, r, bmObj, "Beatmap", "HasStoryboard", true, "难度 Ez 扩展列保留")
 			r.ReleaseObject(bmObj)
 		}
 
-		// Ruleset 行：两个 Ez 扩展列保持预置值（难度解析复用现有行，不写）。
+		// Ruleset 行：ez 12 无 Ez 扩展列；官方端本地列 LastAppliedDifficulty
+		// Version（B7）保持预置值（难度解析复用现有行，不写）。
 		rsObj := findRowByString(t, r, "Ruleset", "ShortName", "osu")
 		defer r.ReleaseObject(rsObj)
-		assertRealmInt64(t, r, rsObj, "Ruleset", "LastAppliedXxySrVersion", ezPresetXxySrVersion, "规则集 Ez 扩展列保留")
-		assertRealmInt64(t, r, rsObj, "Ruleset", "LastAppliedManiaSkillVersion", ezPresetManiaVersion, "规则集 Ez 扩展列保留")
+		assertRealmInt64(t, r, rsObj, "Ruleset", "LastAppliedDifficultyVersion", ezPresetDifficultyVersion, "规则集端本地列保留（B7）")
 
 		// 标准成绩：TotalScore 被 canonical 覆盖，判定档两列保持预置值。
 		stdObj := findRowByString(t, r, "Score", "Hash", stdScore.Hash)
@@ -285,9 +279,7 @@ func TestEzCompatFullChain(t *testing.T) {
 
 		// 技能表/外部托管集/bms 规则集行留现场（丢弃 = 不跨端，不动游戏侧）。
 		for _, tbl := range []string{
-			"EzBeatmapSkillValue", "EzPlayerSkillValue", "EzDanEstimate",
-			"EzPlayerSkillHistoryPoint", "EzBeatmapChartSkillInfo",
-			"EzPlayerDanSkillsetValue", "EzBeatmapChartDan",
+			"EzAnalysisState", "EzBeatmapSkillValue", "EzBeatmapChartSkillInfo", "EzChartDan",
 		} {
 			if got := rowCount(t, r, tbl); got != 1 {
 				t.Errorf("技能表 %s 行数 = %d，期望 1（投放不触碰技能表）", tbl, got)

@@ -251,29 +251,33 @@ var profiles = []ForkProfile{
 		},
 	},
 	{
-		// Ez2Lazer：磁盘 schema 52011 = 52×1000+11，主库 client_52011.realm
-		//（任何构建，含 release），官方列全保留 + 10 规范列 + 7 张技能表
-		//（fork-ez2lazer §0–§2）。
+		// Ez2Lazer：磁盘 schema 52012 = 52×1000+12（ez 12，2026.1115 真机
+		// 结构快照 2026-11-27），主库 client_52012.realm（任何构建，含
+		// release），官方列全保留 + 7 规范列 + 4 张专有表 + EzRatingData
+		// embedded（fork-ez2lazer §0–§2、§2.9）。
 		ID:            "ez2lazer",
-		DataDirName:   "osu-Ez2Lazer",               // fork-ez2lazer §1.1（debug 为 osu-Ez2Lazer-development）
-		RealmFilePat:  "client_<diskVersion>.realm", // §2.2：#if DEBUG 被注释掉，release 也带版本后缀
+		DataDirName:   "osu-Ez2Lazer",                  // fork-ez2lazer §1.1（debug 为 osu-Ez2Lazer-development）
+		RealmFilePat:  "client_<diskVersion>.realm",    // §2.2：#if DEBUG 被注释掉，release 也带版本后缀
 		ProcessNames:  []string{"Ez2Lazer", "Ez2osu!"}, // release 实际进程名 + EZRealmSync 守卫名单（ezrealmsync-design §5.5）
 		DecodeVersion: decodeEz,
-		DiskVersion:   52011, // 52×1000+11（fork-ez2lazer §2.1）
+		DiskVersion:   52012, // 52×1000+12（fork-ez2lazer §2.9）
 		// 默认连官方服，谱面 id 与账号 id 都在 ppy。ServerPreset 可在本机
 		// 改成 Manual 或 g0v0（EzSkinSettings.ini，不同步）。那是安装期
 		// 配置而不是另一个 fork：默认档不会把谱面 id 清成 -1。指到 g0v0
 		// 时谱面 id 仍是官方 id；Manual 的谱面域无法从静态 Profile 判定，
 		// 修复路径只补本库已有的 id，不另造一套命名空间。
 		ServerRealm: "ppy",
-		// 10 个追加规范列（fork-ez2lazer §2.4 字段级摘录；表名用 Realm 侧
-		// 表名，与 fork-comparison §2-C2 白名单键同风格；HostingKindInt 的
-		// [MapTo] 列名为 HostingKind，§7A / ezrealmsync-design §2.5 静态名单同款）。
+		// 7 个追加规范列（ez 12 真机结构，fork-ez2lazer §2.9；表名用 Realm
+		// 侧表名，与 fork-comparison §2-C2 白名单键同风格；HostingKindInt 的
+		// [MapTo] 列名为 HostingKind，§7A / ezrealmsync-design §2.5 静态名单
+		// 同款）。ez ≤11 另有 Beatmap.XxyStarRating 与 Ruleset 的
+		// LastAppliedXxySrVersion/LastAppliedManiaSkillVersion，ez 12 已移除
+		//（Ruleset 改用官方 LastAppliedDifficultyVersion）；旧库仍经其余
+		// 列/表指纹命中身份。
 		ExtColumns: map[string][]string{
-			"Beatmap":    {"XxyStarRating", "PerformancePoints", "HasVideo", "HasStoryboard"},
+			"Beatmap":    {"PerformancePoints", "HasVideo", "HasStoryboard"},
 			"Score":      {"JudgeMode", "HealthMode"},
 			"BeatmapSet": {"ExternalContentRoot", "HostingKind"},
-			"Ruleset":    {"LastAppliedXxySrVersion", "LastAppliedManiaSkillVersion"},
 		},
 		EmbeddedDefaults: []EmbeddedDefault{{
 			ParentClass: "Beatmap",
@@ -286,22 +290,26 @@ var profiles = []ForkProfile{
 				"MinaSR": -1, "MinaPP": -1,
 			},
 		}},
-		// 7 张技能系列表，全部是派生分析缓存、可由 Ez 重算（fork-ez2lazer §2.5）。
+		// 专有表（ez 12）：EzAnalysisState（分析算法已应用版本）+ 3 张谱面侧
+		// 技能表，全部是派生分析缓存、可由 Ez 重算（fork-ez2lazer §2.5/§2.9）。
+		// ez ≤11 的 4 张玩家侧技能表（EzPlayerSkillValue/EzDanEstimate/
+		// EzPlayerSkillHistoryPoint/EzPlayerDanSkillsetValue）与
+		// EzBeatmapChartDan（更名 EzChartDan）在 ez 12 已不存在。
 		ExtTables: []string{
-			"EzBeatmapSkillValue", "EzPlayerSkillValue", "EzDanEstimate",
-			"EzPlayerSkillHistoryPoint", "EzBeatmapChartSkillInfo",
-			"EzPlayerDanSkillsetValue", "EzBeatmapChartDan",
+			"EzAnalysisState", "EzBeatmapSkillValue", "EzBeatmapChartSkillInfo", "EzChartDan",
 		},
 		// BMS 规则集在仓库内（ShortName="bms"）；diva 不在仓库、未确认
 		//（fork-ez2lazer §5.2/§9），不列入。
 		OwnRulesets: []string{"bms"},
 		// 外部托管集 Hash 前缀（fork-ez2lazer §5.1 HASH_PREFIX）。
 		ExtSetHashPrefix: "ext:set:",
-		// Ez 专有皮肤指纹：EZRealmSync IsEzOnlySkin 写死的三个 GUID 之一
-		//（fork-comparison D21 / ezrealmsync-design §6.2——另两个 GUID
-		// 调研摘录未列明，取得后补录）。
+		// Ez 专有皮肤指纹：三个 Ez 内置 Protected 皮肤的固定 Guid（EZRealmSync
+		// IsEzOnlySkin 写死的 fc372386…（fork-comparison D21 / ezrealmsync-
+		// design §6.2）；另两个取自 ez 12 真机库 Skin 表（fork-ez2lazer §2.9）。
 		OwnSkins: []SkinFingerprint{
-			{Guid: "fc372386381d4f8e897ac1d89ef39f9c"},
+			{Guid: "fc372386381d4f8e897ac1d89ef39f9c"}, // [Ez] "Ez2Circle" (2025)
+			{Guid: "1e70839cc0d84dbfb7470c08c89d412b"}, // [Ez] "Pro Style" (2026)
+			{Guid: "fc372386381d4f8e897ac1d89ef39f2c"}, // [SBI] "Strength Bond Intensity" (2026)
 		},
 		// JudgeMode/HealthMode 非 0 = 非 Lazer 判定档成绩（fork-ez2lazer
 		// §2.4/§2.7 取值域；R7：官方重算会错，收集侧跳过）。
