@@ -35,6 +35,7 @@ just build       # mygo build 完整编译打包 → build/linux-amd64/
 just package     # guix 打包（先 build；lzsync.scm 装配进 store，wrap 好运行环境）
 just gates       # 四道门禁一次跑全
 just run         # 启动主程序（调试入口）：优先 guix 包 binary，回退直跑 build 产物
+go test -tags localdb ./internal/appsvc -run TestLocalRealmReadOnly  # 真实库只读冒烟（不进 CI，§8.2-8）
 just dev         # mygo dev 热重载（vite 5173）
 ```
 
