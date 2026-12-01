@@ -450,6 +450,18 @@ func scalarSummary(kind hub.EntityKind, payload string, sum *summarizer, key str
 	return sum.summary(kind, key)
 }
 
+// decodeReconcilePayloads 解码 canonical payload 与 presence local_values
+// （同构 DTO JSON）。
+func decodeReconcilePayloads(canonJSON, localJSON string, canon, fork any) error {
+	if err := json.Unmarshal([]byte(canonJSON), canon); err != nil {
+		return fmt.Errorf("解码 canonical: %w", err)
+	}
+	if err := json.Unmarshal([]byte(localJSON), fork); err != nil {
+		return fmt.Errorf("解码 presence: %w", err)
+	}
+	return nil
+}
+
 // scalarFields 标量类 canonical vs presence 的字段级差异（面板明细列）。
 func scalarFields(kind hub.EntityKind, canonJSON, localJSON string) ([]FieldDiff, error) {
 	add := func(out *[]FieldDiff, field, a, b string) {

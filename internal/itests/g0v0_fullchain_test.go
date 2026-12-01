@@ -62,24 +62,23 @@ func TestG0v0CompatFullChain(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildPlan(B): %v", err)
 	}
-	var setCreates, colCreates int
+	var setCreates, colCreates, scoreCreates int
 	for _, it := range planB.Items {
 		switch {
 		case it.Kind == hub.KindBeatmapSet && it.Action == deploy.ActionCreate:
 			setCreates++
 		case it.Kind == hub.KindCollection && it.Action == deploy.ActionCreate:
 			colCreates++
+		case it.Kind == hub.KindScore && it.Action == deploy.ActionCreate:
+			scoreCreates++
 		default:
 			t.Fatalf("计划 B 意外项 %+v", it)
 		}
 	}
-	if setCreates != 1 || colCreates != 1 {
-		t.Fatalf("计划 B = 集 create %d / 收藏 create %d（期望 1/1）: %+v", setCreates, colCreates, planB.Items)
+	if setCreates != 1 || colCreates != 1 || scoreCreates != 1 {
+		t.Fatalf("计划 B = 集 create %d / 收藏 create %d / 成绩 create %d（期望 1/1/1）: %+v",
+			setCreates, colCreates, scoreCreates, planB.Items)
 	}
-	planB.Items = append(planB.Items, deploy.PlanItem{
-		Kind: hub.KindScore, ContentKey: hub.ScoreContentKey(stdScoreA.BeatmapHash, stdScoreA.Hash),
-		Action: deploy.ActionCreate, Summary: "成绩 " + stdScoreA.Hash[:12] + "…",
-	})
 	reportB, err := runner.Deploy(ctx, planB, nil)
 	if err != nil {
 		t.Fatalf("Deploy(B): %v（report=%+v）", err, reportB)

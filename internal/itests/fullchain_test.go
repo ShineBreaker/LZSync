@@ -3,7 +3,7 @@ package itests
 // M2 全链集成验收（design.md §7-M2 / §8.2-5 全链往返）：两个构造库
 // （源含皮肤/成绩/新旧版本谱面，目标含旧版本与 B 独有集）→ 真实收集 →
 // hub 对账（版本更新强键 + 源独有 create）→ 计划（版本替换 + 新建 + 手工
-// 成绩项——BuildPlan 的 score 面尚未放开）→ 投放 → ① 目标现场轻量核对
+// 成绩项，hub.ReconcileAgainst 七类全量）→ 投放 → ① 目标现场轻量核对
 // （旧集软删、新集在、成绩挂接非悬空）② 结构档案写前后零漂移 ③ 重新收集
 // 目标（重新投影）后 hub canonical 与投放前逐键逐字段相等（payload 字节级
 // ——DTO Marshal 字段序确定，相等 ⇔ 逐字段相等）④ 版本更新取代的旧版本
@@ -221,12 +221,12 @@ func TestFullChainAllKindsBothLibraries(t *testing.T) {
 		t.Fatalf("对账构成：version-update=%v create=%d（期望 true/2）", gotV2, gotCreate)
 	}
 
-	// ---- 计划：BuildPlan（版本替换 + 谱面集/皮肤 create）+ 手工补成绩项 ----
+	// ---- 计划：BuildPlan 七类全量（版本替换 + 谱面集/皮肤/成绩 create）----
 	plan, err := deploy.BuildPlan(ctx, e.hub, refB, deploy.BuildOptions{Files: e.engine.Store})
 	if err != nil {
 		t.Fatalf("BuildPlan: %v", err)
 	}
-	var setCreates, skinCreates, versionReplaces int
+	var setCreates, skinCreates, scoreCreates, versionReplaces int
 	for _, it := range plan.Items {
 		switch {
 		case it.Kind == hub.KindBeatmapSet && it.Action == deploy.ActionVersionReplace:
@@ -235,23 +235,15 @@ func TestFullChainAllKindsBothLibraries(t *testing.T) {
 			setCreates++
 		case it.Kind == hub.KindSkin && it.Action == deploy.ActionCreate:
 			skinCreates++
+		case it.Kind == hub.KindScore && it.Action == deploy.ActionCreate:
+			scoreCreates++
 		default:
 			t.Errorf("计划项意外：%+v", it)
 		}
 	}
-	if versionReplaces != 1 || setCreates != 2 || skinCreates != 1 {
-		t.Fatalf("计划构成 = version-replace %d / set create %d / skin create %d（期望 1/2/1）: %+v",
-			versionReplaces, setCreates, skinCreates, plan.Items)
-	}
-	// BuildPlan 的 score 面未放开（后续块），成绩项以 hub canonical 键手工
-	// 补入（scorePlan 先例，deploy_score_test.go）。
-	for _, sc := range []fixture.SeedScore{scoreV2, scorePlain} {
-		plan.Items = append(plan.Items, deploy.PlanItem{
-			Kind:       hub.KindScore,
-			ContentKey: hub.ScoreContentKey(sc.BeatmapHash, sc.Hash),
-			Action:     deploy.ActionCreate,
-			Summary:    "成绩 " + sc.Hash[:12] + "…",
-		})
+	if versionReplaces != 1 || setCreates != 2 || skinCreates != 1 || scoreCreates != 2 {
+		t.Fatalf("计划构成 = version-replace %d / set create %d / skin create %d / score create %d（期望 1/2/1/2）: %+v",
+			versionReplaces, setCreates, skinCreates, scoreCreates, plan.Items)
 	}
 
 	// ---- 投放（A 收集时已收仓，CopyMissing 的源齐备）----

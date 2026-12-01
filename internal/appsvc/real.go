@@ -1,8 +1,8 @@
 package appsvc
 
-// 真实后端实现：库身份走 forks、对账走 hub，fork↔fork 对比与收集/投放
-// 编排分别委托 diff、collect、deploy 层。skin/score 与设置类仍由本层的
-// 过渡查询承载，见 reconcile_skin_score.go。
+// 真实后端实现：库身份走 forks、对账走 hub（七类实体统一经
+// hub.ReconcileAgainst），fork↔fork 对比与收集/投放编排分别委托 diff、
+// collect、deploy 层。
 
 import (
 	"context"
@@ -27,44 +27,30 @@ import (
 	"lzsync/internal/realmc"
 )
 
-// reconcileKinds hub.ReconcileAgainst 已放开的对账类型（collection/
-// beatmap_set）；skin/score 的对账查询面尚未在 hub/diff 放开，由本层
-// reconcileSkins/reconcileScores 直查过渡承载（见 reconcile_skin_score.go），
-// M3 设置类三类由 deploy.ReconcileSettings 过渡承载（同一文件）。
-var reconcileKinds = []hub.EntityKind{hub.KindCollection, hub.KindBeatmapSet}
+// reconcileKinds hub.ReconcileAgainst 覆盖的七类实体（§4.2：难度不产独立
+// 对账行，随父集整集管理）。
+var reconcileKinds = []hub.EntityKind{
+	hub.KindCollection, hub.KindBeatmapSet, hub.KindSkin, hub.KindScore,
+	hub.KindKeyBinding, hub.KindRulesetSetting, hub.KindModPreset,
+}
 
 // uiKinds 预演/恢复组数据面覆盖的全部实体类型（§6.2 类型 Tab 的数据面：
 // 谱面集/难度/收藏/皮肤/成绩/键位/规则集设置/ModPreset 八类）。难度不产
 // 独立对账行——难度生命周期挂在可软删的父集上整集管理（§4.2），仅占
-// Tab 位与 tombstone 遍历；M3 设置类三类经 deploy.ReconcileSettings
-// 进预演面（不可见即不可勾选投放的缺口由此闭合）。
+// Tab 位与 tombstone 遍历。
 var uiKinds = []hub.EntityKind{
 	hub.KindBeatmapSet, hub.KindBeatmap, hub.KindCollection, hub.KindSkin, hub.KindScore,
 	hub.KindKeyBinding, hub.KindRulesetSetting, hub.KindModPreset,
 }
 
-// allReconcileItems 组装 hub→fork 的全量对账结果：hub 公共对账面（两类）
-// + skin/score 过渡直查，按 (Kind, ContentKey) 确定性排序。
+// allReconcileItems 组装 hub→fork 的全量对账结果（hub 公共对账面，七类；
+// 皮肤/设置类摘要由 hub 自带，成绩摘要由 summarizer 补），按 (Kind,
+// ContentKey) 确定性排序。
 func (s *realCompare) allReconcileItems(ctx context.Context, target string) ([]hub.ReconcileItem, error) {
 	items, err := s.deps.Hub.ReconcileAgainst(ctx, target, reconcileKinds)
 	if err != nil {
 		return nil, err
 	}
-	skins, err := s.reconcileSkins(ctx, target)
-	if err != nil {
-		return nil, err
-	}
-	items = append(items, skins...)
-	scores, err := s.reconcileScores(ctx, target)
-	if err != nil {
-		return nil, err
-	}
-	items = append(items, scores...)
-	settings, err := s.reconcileSettings(ctx, target)
-	if err != nil {
-		return nil, err
-	}
-	items = append(items, settings...)
 	sort.Slice(items, func(i, j int) bool {
 		if items[i].Kind != items[j].Kind {
 			return items[i].Kind < items[j].Kind

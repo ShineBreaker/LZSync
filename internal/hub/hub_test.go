@@ -1300,3 +1300,99 @@ func TestPresenceOnlySkipsEntities(t *testing.T) {
 		t.Errorf("B 侧 tombstone = %d，期望 1", n)
 	}
 }
+
+// TestReconcileSimpleKinds 五类无版本链实体（skin/score/key_binding/
+// ruleset_setting/mod_preset）经 ReconcileAgainst 统一对账（原 deploy/appsvc
+// 过渡直查收口到 hub）：canonical 有、目标 presence 无 → create（tombstone
+// 命中 → Restorable）；presence 有且冲突字段不同 → conflict；一致 → 无动作。
+func TestReconcileSimpleKinds(t *testing.T) {
+	ctx := context.Background()
+	s := openMem(t)
+	t0 := time.UnixMilli(1770000000000)
+	scoreKey := func(bh, h string) string { return ScoreContentKey(bh, h) }
+	seed := Snapshot{ForkID: "src", CollectedAt: t0,
+		Skins: []Skin{
+			{ID: "a1111111-1111-4111-8111-1111111111a1", Hash: "sk-create", Name: "新皮", Creator: "c1"},
+			{ID: "b2222222-2222-4222-8222-2222222222b2", Hash: "sk-same", Name: "同皮", Creator: "c2"},
+			{ID: "c3333333-3333-4333-8333-3333333333c3", Hash: "sk-diff", Name: "改名了", Creator: "c3"},
+		},
+		Scores: []Score{
+			{ID: "d4444444-4444-4444-8444-4444444444d4", BeatmapHash: "bh1", Hash: "sc-create", TotalScore: 100},
+			{ID: "e5555555-5555-4555-8555-5555555555e5", BeatmapHash: "bh1", Hash: "sc-same", TotalScore: 200},
+			{ID: "f6666666-6666-4666-8666-6666666666f6", BeatmapHash: "bh1", Hash: "sc-diff", TotalScore: 300},
+		},
+		RulesetSettings: []RulesetSetting{
+			{RulesetName: "osu", Variant: 0, Key: "k-create", Value: "1"},
+			{RulesetName: "osu", Variant: 0, Key: "k-diff", Value: "2"},
+		},
+	}
+	if _, err := s.ApplySnapshot(ctx, seed); err != nil {
+		t.Fatalf("收集 src: %v", err)
+	}
+	// 目标：同皮一致、改名了不同名、sc-same 同值、sc-diff 异分、k-diff 异值；
+	// sk-create / sc-create / k-create 缺席（前两者先有再删 → tombstone → 恢复组）。
+	tgt := Snapshot{ForkID: "tgt", CollectedAt: t0,
+		Skins: []Skin{
+			{ID: "b2222222-2222-4222-8222-2222222222b2", Hash: "sk-same", Name: "同皮", Creator: "c2"},
+			{ID: "c3333333-3333-4333-8333-3333333333c3", Hash: "sk-diff", Name: "原名", Creator: "c3"},
+		},
+		Scores: []Score{
+			{ID: "e5555555-5555-4555-8555-5555555555e5", BeatmapHash: "bh1", Hash: "sc-same", TotalScore: 200},
+			{ID: "f6666666-6666-4666-8666-6666666666f6", BeatmapHash: "bh1", Hash: "sc-diff", TotalScore: 301},
+		},
+		RulesetSettings: []RulesetSetting{
+			{RulesetName: "osu", Variant: 0, Key: "k-diff", Value: "3"},
+		},
+	}
+	if _, err := s.ApplySnapshot(ctx, tgt); err != nil {
+		t.Fatalf("收集 tgt: %v", err)
+	}
+	items, err := s.ReconcileAgainst(ctx, "tgt", []EntityKind{KindSkin, KindScore, KindRulesetSetting, KindKeyBinding, KindModPreset})
+	if err != nil {
+		t.Fatalf("ReconcileAgainst: %v", err)
+	}
+	byKey := map[string]ReconcileItem{}
+	for _, it := range items {
+		byKey[string(it.Kind)+"\x00"+it.ContentKey] = it
+	}
+	want := map[string]ReconcileCategory{
+		"skin\x00sk-create":                        ReconcileCreate,
+		"skin\x00sk-diff":                          ReconcileConflict,
+		"score\x00" + scoreKey("bh1", "sc-create"): ReconcileCreate,
+		"score\x00" + scoreKey("bh1", "sc-diff"):   ReconcileConflict,
+		"ruleset_setting\x00" + RulesetSettingContentKey("osu", 0, "k-create"): ReconcileCreate,
+		"ruleset_setting\x00" + RulesetSettingContentKey("osu", 0, "k-diff"):   ReconcileConflict,
+	}
+	if len(items) != len(want) {
+		t.Fatalf("对账项数 = %d（期望 %d）: %+v", len(items), len(want), items)
+	}
+	for k, cat := range want {
+		it, ok := byKey[k]
+		if !ok {
+			t.Errorf("缺对账项 %q", k)
+			continue
+		}
+		if it.Category != cat {
+			t.Errorf("%q 分类 = %s（期望 %s）", k, it.Category, cat)
+		}
+		// 成绩摘要交上层 summarizer（规则集 · 分数 · 日期走整体索引），
+		// hub 不填；其余四类 hub 自带键级摘要。
+		if it.Summary == "" && it.Kind != KindScore {
+			t.Errorf("%q 摘要为空（hub 自带键级摘要）", k)
+		}
+	}
+	// 冲突字段：皮肤 Name、成绩 TotalScore、设置 Value。
+	if cf := byKey["skin\x00sk-diff"].ConflictFields; len(cf) != 1 || cf[0].Field != "Name" {
+		t.Errorf("皮肤冲突字段 = %+v", cf)
+	}
+	if cf := byKey["score\x00"+scoreKey("bh1", "sc-diff")].ConflictFields; len(cf) != 1 || cf[0].Field != "TotalScore" {
+		t.Errorf("成绩冲突字段 = %+v", cf)
+	}
+	if cf := byKey["ruleset_setting\x00"+RulesetSettingContentKey("osu", 0, "k-diff")].ConflictFields; len(cf) != 1 || cf[0].Field != "Value" {
+		t.Errorf("设置冲突字段 = %+v", cf)
+	}
+	// 不支持类型：难度随父集整集管理，显式报错而非静默。
+	if _, err := s.ReconcileAgainst(ctx, "tgt", []EntityKind{KindBeatmap}); err == nil {
+		t.Error("KindBeatmap 应报不支持")
+	}
+}

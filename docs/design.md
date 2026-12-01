@@ -97,6 +97,7 @@ LZSync 本体是一座**收全的仓库**（hub），每个 fork 都是它的导
 | G14 | 谱面集版本等价（§0.3 表；stable-legacy §4.1 对策的判定层落地） | ✅ 2026-11-30 `appsvc/decide.go loadSetEquivalence`：难度 MD5 集合全同的集哈希折叠为代表（非 legacy 来源优先）；原状：lazer 导入缓存哈希与 stable 目录复算哈希被当成两个版本——LZSync 投进 stable 的集被重收集成 791 条 stable-origin「新版本」，下一轮要 version-replace 回灌 lazer |
 | G15 | legacy 来源载荷不进 realm 端（B3） | ✅ 2026-11-30 `deploy.SetLegacyOriginReject` / `SkinIntersectionReject` 缺 Guid 拒绝 + 写入器兑底跳过；原状：stable 投影的空 Guid 难度/皮肤按 Guid 主键新建，第二行即撞主键整批回滚 |
 | G16 | §3.3 单项级批失败只停同 kind；计划项确定性排序 | ✅ 2026-11-30 `deploy.Deploy` 按 `batchFailureSystematic` 分类 + `NewPlan` 排序；原状：任一批失败整端中止且批成员每轮随机（装配层遍历 map） |
+| G17 | 对账面收口 hub：`hub.ReconcileAgainst` 覆盖七类实体（§4.4「对比 = hub 内 SQL 查询」） | ✅ 2026-12-01 hub `reconcileSimple`（skin/score/key_binding/ruleset_setting/mod_preset 规格数据化，键级摘要随行）；`deploy.BuildPlan` 补齐成绩面并复用 `SkinIntersectionReject` / `SetLegacyOriginReject` 出口闸；原状：皮肤/成绩/设置类在 appsvc 与 deploy 两处以 `hub.DB()` 直查过渡承载（三份同构代码），`BuildPlan` 无成绩面、集成测试手工补成绩项 |
 
 ---
 

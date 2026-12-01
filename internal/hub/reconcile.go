@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -60,8 +61,10 @@ func (s *Store) ReconcileAgainst(ctx context.Context, forkID string, kinds []Ent
 			items, err = s.reconcileCollections(ctx, forkID)
 		case KindBeatmapSet:
 			items, err = s.reconcileBeatmapSets(ctx, forkID)
+		case KindSkin, KindScore, KindKeyBinding, KindRulesetSetting, KindModPreset:
+			items, err = s.reconcileSimple(ctx, forkID, kind, simpleKindSpecs[kind])
 		default:
-			return nil, fmt.Errorf("hub: 对账不支持实体类型 %q（由后续 schema 迁移启用）", kind)
+			return nil, fmt.Errorf("hub: 对账不支持实体类型 %q（难度随父集整集管理，§4.2；其余类型未声明）", kind)
 		}
 		if err != nil {
 			return nil, err
@@ -428,4 +431,286 @@ func beatmapSetConflicts(hubSet, forkSet BeatmapSet) []ConflictField {
 	add("DateSubmitted", ts(hubSet.DateSubmitted), ts(forkSet.DateSubmitted))
 	add("DateRanked", ts(hubSet.DateRanked), ts(forkSet.DateRanked))
 	return out
+}
+
+// canonicalRow 无版本链实体的 canonical 行最小形态：编码内容键 + payload。
+type canonicalRow struct{ key, payload string }
+
+// simpleKind 无版本链实体（skin/score/key_binding/ruleset_setting/mod_preset）
+// 的对账规格（§4.2 第一层）：canonical 全部行 vs 目标 presence 差集 →
+// create（tombstone 命中归恢复组）；命中 presence 则比冲突字段（内容键段
+// 本身不比），有差异 → conflict。summary 为 nil 时 ReconcileItem.Summary
+// 留空，交上层 summarizer 按需补摘要。
+type simpleKind struct {
+	// rows 读全部 canonical 行（已编码内容键）；score 的键由两列拼出，
+	// 其余三类/skin 由 keyOf 从 payload 解码。
+	rows     func(ctx context.Context, s *Store) ([]canonicalRow, error)
+	summary  func(payload string) string
+	conflict func(canonJSON, forkJSON string) ([]ConflictField, error)
+}
+
+// simpleKindSpecs 五类无版本链实体的对账规格（键编码见 apply.go）。
+var simpleKindSpecs = map[EntityKind]simpleKind{
+	KindSkin: {
+		rows: func(ctx context.Context, s *Store) ([]canonicalRow, error) {
+			return s.loadCanonical(ctx, `SELECT content_hash, payload FROM skin ORDER BY content_hash`)
+		},
+		summary: func(p string) string {
+			var sk Skin
+			if json.Unmarshal([]byte(p), &sk) != nil {
+				return ""
+			}
+			return SkinSummary(sk)
+		},
+		conflict: func(c, f string) ([]ConflictField, error) {
+			var hubSk, forkSk Skin
+			if err := decodeBoth(c, f, &hubSk, &forkSk); err != nil {
+				return nil, err
+			}
+			var out []ConflictField
+			if hubSk.Name != forkSk.Name {
+				out = append(out, ConflictField{Field: "Name", HubValue: hubSk.Name, ForkValue: forkSk.Name})
+			}
+			if hubSk.Creator != forkSk.Creator {
+				out = append(out, ConflictField{Field: "Creator", HubValue: hubSk.Creator, ForkValue: forkSk.Creator})
+			}
+			return out, nil
+		},
+	},
+	KindScore: {
+		rows: func(ctx context.Context, s *Store) ([]canonicalRow, error) {
+			rows, err := s.db.QueryContext(ctx,
+				`SELECT beatmap_hash, content_hash, payload FROM score ORDER BY beatmap_hash, content_hash`)
+			if err != nil {
+				return nil, fmt.Errorf("hub: 读成绩 canonical: %w", err)
+			}
+			defer rows.Close()
+			var out []canonicalRow
+			for rows.Next() {
+				var bh, ch, p string
+				if err := rows.Scan(&bh, &ch, &p); err != nil {
+					return nil, fmt.Errorf("hub: 读成绩 canonical 行: %w", err)
+				}
+				out = append(out, canonicalRow{ScoreContentKey(bh, ch), p})
+			}
+			return out, rows.Err()
+		},
+		// 摘要交上层 summarizer（规则集 · 分数 · 日期走整体索引）。
+		conflict: func(c, f string) ([]ConflictField, error) {
+			var hubSc, forkSc Score
+			if err := decodeBoth(c, f, &hubSc, &forkSc); err != nil {
+				return nil, err
+			}
+			var out []ConflictField
+			add := func(field string, a, b any) {
+				ha, fa := fmt.Sprint(a), fmt.Sprint(b)
+				if ha != fa {
+					out = append(out, ConflictField{Field: field, HubValue: ha, ForkValue: fa})
+				}
+			}
+			add("Date", hubSc.Date.Format("2006-01-02 15:04:05"), forkSc.Date.Format("2006-01-02 15:04:05"))
+			add("TotalScore", hubSc.TotalScore, forkSc.TotalScore)
+			add("RankInt", hubSc.RankInt, forkSc.RankInt)
+			return out, nil
+		},
+	},
+	KindKeyBinding: {
+		rows: func(ctx context.Context, s *Store) ([]canonicalRow, error) {
+			return s.loadCanonicalDecoded(ctx, `SELECT payload FROM key_binding`, func(p string) (string, error) {
+				var kb KeyBinding
+				if err := json.Unmarshal([]byte(p), &kb); err != nil {
+					return "", err
+				}
+				return KeyBindingContentKey(kb.RulesetName, kb.Variant, kb.ActionInt, kb.KeyCombination), nil
+			})
+		},
+		summary: func(p string) string {
+			var kb KeyBinding
+			if json.Unmarshal([]byte(p), &kb) != nil {
+				return ""
+			}
+			return keyBindingSummary(kb)
+		},
+		// KeyCombination 入内容键后同键必等值，此比对退化为防御（键位行
+		// 的全部非 Guid 列都在身份里，update 语义已空）。
+		conflict: func(c, f string) ([]ConflictField, error) {
+			var x, y KeyBinding
+			if err := decodeBoth(c, f, &x, &y); err != nil {
+				return nil, err
+			}
+			if x.KeyCombination != y.KeyCombination {
+				return []ConflictField{{Field: "KeyCombination", HubValue: x.KeyCombination, ForkValue: y.KeyCombination}}, nil
+			}
+			return nil, nil
+		},
+	},
+	KindRulesetSetting: {
+		rows: func(ctx context.Context, s *Store) ([]canonicalRow, error) {
+			return s.loadCanonicalDecoded(ctx, `SELECT payload FROM ruleset_setting`, func(p string) (string, error) {
+				var rs RulesetSetting
+				if err := json.Unmarshal([]byte(p), &rs); err != nil {
+					return "", err
+				}
+				return RulesetSettingContentKey(rs.RulesetName, rs.Variant, rs.Key), nil
+			})
+		},
+		summary: func(p string) string {
+			var rs RulesetSetting
+			if json.Unmarshal([]byte(p), &rs) != nil {
+				return ""
+			}
+			return "规则集设置 " + rs.RulesetName + " · " + rs.Key + " = " + rs.Value
+		},
+		conflict: func(c, f string) ([]ConflictField, error) {
+			var x, y RulesetSetting
+			if err := decodeBoth(c, f, &x, &y); err != nil {
+				return nil, err
+			}
+			if x.Value != y.Value {
+				return []ConflictField{{Field: "Value", HubValue: x.Value, ForkValue: y.Value}}, nil
+			}
+			return nil, nil
+		},
+	},
+	KindModPreset: {
+		rows: func(ctx context.Context, s *Store) ([]canonicalRow, error) {
+			return s.loadCanonicalDecoded(ctx, `SELECT payload FROM mod_preset`, func(p string) (string, error) {
+				var mp ModPreset
+				if err := json.Unmarshal([]byte(p), &mp); err != nil {
+					return "", err
+				}
+				return ModPresetContentKey(mp.RulesetShortName, mp.Name), nil
+			})
+		},
+		summary: func(p string) string {
+			var mp ModPreset
+			if json.Unmarshal([]byte(p), &mp) != nil {
+				return ""
+			}
+			return "模组预设 " + strconv.Quote(mp.Name) + "（" + mp.RulesetShortName + "）"
+		},
+		conflict: func(c, f string) ([]ConflictField, error) {
+			var x, y ModPreset
+			if err := decodeBoth(c, f, &x, &y); err != nil {
+				return nil, err
+			}
+			var out []ConflictField
+			if x.Description != y.Description {
+				out = append(out, ConflictField{Field: "Description", HubValue: x.Description, ForkValue: y.Description})
+			}
+			if x.ModsJson != y.ModsJson {
+				out = append(out, ConflictField{Field: "ModsJson", HubValue: x.ModsJson, ForkValue: y.ModsJson})
+			}
+			return out, nil
+		},
+	},
+}
+
+// loadCanonical 读「(内容键列, payload 列)」两列查询的全部 canonical 行。
+func (s *Store) loadCanonical(ctx context.Context, query string) ([]canonicalRow, error) {
+	rows, err := s.db.QueryContext(ctx, query)
+	if err != nil {
+		return nil, fmt.Errorf("hub: 读 canonical: %w", err)
+	}
+	defer rows.Close()
+	var out []canonicalRow
+	for rows.Next() {
+		var k, p string
+		if err := rows.Scan(&k, &p); err != nil {
+			return nil, fmt.Errorf("hub: 读 canonical 行: %w", err)
+		}
+		out = append(out, canonicalRow{k, p})
+	}
+	return out, rows.Err()
+}
+
+// loadCanonicalDecoded 读「(payload 列)」单列查询的全部 canonical 行，
+// 内容键由 keyOf 从 payload 解码。
+func (s *Store) loadCanonicalDecoded(ctx context.Context, query string, keyOf func(payload string) (string, error)) ([]canonicalRow, error) {
+	rows, err := s.db.QueryContext(ctx, query)
+	if err != nil {
+		return nil, fmt.Errorf("hub: 读 canonical: %w", err)
+	}
+	defer rows.Close()
+	var out []canonicalRow
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			return nil, fmt.Errorf("hub: 读 canonical 行: %w", err)
+		}
+		k, err := keyOf(p)
+		if err != nil {
+			return nil, fmt.Errorf("hub: 解码 canonical payload: %w", err)
+		}
+		out = append(out, canonicalRow{k, p})
+	}
+	return out, rows.Err()
+}
+
+// reconcileSimple 无版本链实体的对账主体（规格见 simpleKind）：canonical
+// 全部行 vs 目标 presence 差集 → create（tombstone 命中归恢复组，默认排除
+// 出计划，§5.4 删除不复活）；命中 presence 则比冲突字段，一致则无动作。
+func (s *Store) reconcileSimple(ctx context.Context, forkID string, kind EntityKind, spec simpleKind) ([]ReconcileItem, error) {
+	rows, err := spec.rows(ctx, s)
+	if err != nil {
+		return nil, err
+	}
+	pres, err := s.presenceOf(ctx, forkID, kind)
+	if err != nil {
+		return nil, err
+	}
+	tombs, err := s.Tombstones(ctx, forkID)
+	if err != nil {
+		return nil, err
+	}
+	tombKeys := tombs[kind]
+	var out []ReconcileItem
+	for _, c := range rows {
+		local, inPres := pres[c.key]
+		if !inPres {
+			it := ReconcileItem{Kind: kind, ContentKey: c.key, Category: ReconcileCreate}
+			if spec.summary != nil {
+				it.Summary = spec.summary(c.payload)
+			}
+			if at, dead := tombKeys[c.key]; dead {
+				it.Restorable, it.DeletedAt = true, at
+			}
+			out = append(out, it)
+			continue
+		}
+		cf, err := spec.conflict(c.payload, local)
+		if err != nil {
+			return nil, fmt.Errorf("hub: %s %q: %w", kind, c.key, err)
+		}
+		if len(cf) > 0 {
+			it := ReconcileItem{Kind: kind, ContentKey: c.key, Category: ReconcileConflict, ConflictFields: cf}
+			if spec.summary != nil {
+				it.Summary = spec.summary(c.payload)
+			}
+			out = append(out, it)
+		}
+	}
+	return out, nil
+}
+
+// SkinSummary 皮肤摘要（与 appsvc 资料库页 summarizer 同形：名字用直角
+// 引号、作者用圆括号，预演行与资料库行一致）。
+func SkinSummary(sk Skin) string {
+	s := "皮肤「" + sk.Name + "」"
+	if sk.Creator != "" {
+		s += "（" + sk.Creator + "）"
+	}
+	return s
+}
+
+// keyBindingSummary 键位摘要（预览页人类可读锚点）。
+func keyBindingSummary(kb KeyBinding) string {
+	scope := "全局"
+	if kb.RulesetName != nil && *kb.RulesetName != "" {
+		scope = *kb.RulesetName
+		if kb.Variant != nil {
+			scope += fmt.Sprintf(" %dK", *kb.Variant)
+		}
+	}
+	return "键位 " + scope + " 动作 " + strconv.Itoa(kb.ActionInt) + " = " + kb.KeyCombination
 }

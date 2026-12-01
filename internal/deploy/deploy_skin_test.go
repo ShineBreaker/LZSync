@@ -321,22 +321,28 @@ func TestDeploySkinSkipProtectedAndOwnSkin(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildPlan: %v", err)
 	}
-	// 预演：指纹皮肤在计划面即判 skip（ActionSkip + 人话原因，§6.2）；
-	// Protected 皮肤 hub 正常收录（collect 侧才滤），计划面为 create。
-	planSkips := 0
+	// 预演：出口闸 SkinIntersectionReject（与三方判定路径同一套规则）在
+	// 计划面即把 Protected 与指纹皮肤判 skip（ActionSkip + 人话原因，§6.2）。
+	planSkips, sawProtected, sawOwn := 0, false, false
 	for _, it := range plan.Items {
-		if it.Action == ActionSkip {
-			planSkips++
-			if it.ContentKey != ownSkin.Hash || !strings.Contains(it.SkipReason, "fork 专有皮肤指纹") {
-				t.Errorf("预演 skip 项 = {%s %s %q}，期望指纹皮肤（D21）", it.Kind, it.ContentKey, it.SkipReason)
-			}
+		if it.Action != ActionSkip {
+			continue
+		}
+		planSkips++
+		switch {
+		case it.ContentKey == ownSkin.Hash && strings.Contains(it.SkipReason, "专有指纹"):
+			sawOwn = true
+		case it.ContentKey == protected.Hash && strings.Contains(it.SkipReason, "Protected 内置皮肤"):
+			sawProtected = true
+		default:
+			t.Errorf("预演 skip 项 = {%s %s %q}，期望指纹或 Protected 皮肤", it.Kind, it.ContentKey, it.SkipReason)
 		}
 	}
-	if planSkips != 1 {
-		t.Fatalf("计划面 skip 项 = %d（期望 1——指纹皮肤预演拒绝），plan=%+v", planSkips, plan.Items)
+	if planSkips != 2 || !sawProtected || !sawOwn {
+		t.Fatalf("计划面 skip 项 = %d（protected=%v own=%v，期望 2/true/true），plan=%+v", planSkips, sawProtected, sawOwn, plan.Items)
 	}
 	if len(plan.Items) != 3 {
-		t.Fatalf("计划项 = %d（期望 3：Protected create + 正常 create + 指纹 skip）", len(plan.Items))
+		t.Fatalf("计划项 = %d（期望 3：正常 create + Protected skip + 指纹 skip）", len(plan.Items))
 	}
 	store, err := filestore.Open(filepath.Join(t.TempDir(), "store"))
 	if err != nil {
@@ -355,7 +361,7 @@ func TestDeploySkinSkipProtectedAndOwnSkin(t *testing.T) {
 		if strings.Contains(st.Reason, "Protected 内置皮肤") {
 			protectedSkipped += st.Count
 		}
-		if strings.Contains(st.Reason, "fork 专有皮肤指纹") {
+		if strings.Contains(st.Reason, "专有指纹") {
 			ownSkipped += st.Count
 		}
 	}

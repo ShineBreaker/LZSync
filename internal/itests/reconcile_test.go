@@ -4,17 +4,19 @@ package itests
 // 版本更新夹具，断言 hub 对账分类正确——hub→fork 投放预演方向（M1 的产品
 // 面 = hub.ReconcileAgainst，appsvc 真实后端同源）产出 create / conflict /
 // version-update（元数据弱键入「需用户确认」组：Evidence=weak）；目标独有
-// 属 fork↔fork 对比（两份 presence 差集），diff.CompareForks 契约桩尚未
-// 施工（上报 notes），此处以 hub 内 SQL 差集断言其数据面完整可查。
+// 属 fork↔fork 对比（两份 presence 差集），由 diff.CompareForks 产出
+// target-only，并以 hub 内 SQL 差集交叉断言数据面完整可查。
 //
 // 夹具要点：fixture 镜像不承载 Beatmaps 列表列 → 投影的 Metadata 身份字段
 // 恒空 → 全部 OnlineID=0 的集会并进同一弱键 "meta:|"。为避免跨素材误配对，
 // 非弱键素材各给唯一正 OnlineID（强键互异）；弱键素材（W1/W2）保持 0。
 
 import (
+	"context"
 	"testing"
 	"time"
 
+	"lzsync/internal/diff"
 	"lzsync/internal/fixture"
 	"lzsync/internal/hub"
 )
@@ -133,8 +135,23 @@ func TestReconcileFourCategories(t *testing.T) {
 		t.Errorf("差集项数 = %d（%v），期望 4", len(items), items)
 	}
 
-	// ---- fork↔fork 目标独有（两份 presence 差集的 SQL 面，§4.4）----
+	// ---- fork↔fork 目标独有（diff.CompareForks 产出 target-only，§4.4）----
 	// g0v0 有而 lazer 无：恰 {TO}。
+	entries, err := diff.CompareForks(context.Background(), e.hub, fixture.ForkLazer, fixture.ForkG0v0,
+		[]hub.EntityKind{hub.KindBeatmapSet})
+	if err != nil {
+		t.Fatalf("CompareForks: %v", err)
+	}
+	var targetOnly []string
+	for _, en := range entries {
+		if en.Category == diff.CategoryTargetOnly {
+			targetOnly = append(targetOnly, en.ContentKey)
+		}
+	}
+	if len(targetOnly) != 1 || targetOnly[0] != TO.Hash {
+		t.Errorf("CompareForks 目标独有（g0v0 相对 lazer）= %v，期望 [%s]", targetOnly, shortHash(TO.Hash))
+	}
+	// SQL 差集交叉核对（数据面完整可查）。
 	if got := e.presenceDiff(fixture.ForkLazer, fixture.ForkG0v0, hub.KindBeatmapSet); len(got) != 1 || got[0] != TO.Hash {
 		t.Errorf("目标独有（g0v0−lazer）= %v，期望 [%s]", got, shortHash(TO.Hash))
 	}
