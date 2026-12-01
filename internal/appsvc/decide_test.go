@@ -754,6 +754,69 @@ func TestAssembleLegacySkinIsUnsupported(t *testing.T) {
 	}
 }
 
+// --- 配对否决（ui-spec §3.5「不是同一谱面」）---
+
+// TestRejectedPairingSplitsUnits：弱键身份被否决后，两个版本各成独立单位，
+// 缺席端各自补缺（而不是在同一单位里判成冲突 / 疑似版本更新）。
+func TestRejectedPairingSplitsUnits(t *testing.T) {
+	in, h := decideFixtureWithHub(t)
+	ctx := context.Background()
+	at := time.UnixMilli(1770000000000)
+	weak := func(hash string) hub.BeatmapSet {
+		return hub.BeatmapSet{ID: "id-" + hash, Hash: hash, Artist: "ar", Title: "T", AuthorUsername: "au",
+			Beatmaps: []hub.Beatmap{{ID: "bm-" + hash, Hash: "bh-" + hash, MD5Hash: "m-" + hash}}}
+	}
+	w1, w2 := weak("w1"), weak("w2")
+	if _, err := h.ApplySnapshot(ctx, hub.Snapshot{ForkID: "lazer", CollectedAt: at, BeatmapSets: []hub.BeatmapSet{w1}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.ApplySnapshot(ctx, hub.Snapshot{ForkID: "delta", CollectedAt: at, BeatmapSets: []hub.BeatmapSet{w2}}); err != nil {
+		t.Fatal(err)
+	}
+	ik, err := h.IdentityOf(ctx, "w1")
+	if err != nil || ik == "" {
+		t.Fatalf("IdentityOf: %q %v", ik, err)
+	}
+	in.hashIdent["w1"], in.hashIdent["w2"] = ik, ik
+	in.canon.sets["w1"], in.canon.sets["w2"] = true, true
+	in.canon.setOrigin["w1"], in.canon.setOrigin["w2"] = "lazer", "delta"
+	in.kinds[hub.KindBeatmapSet] = true
+	in.sources = []string{"delta", "ez2lazer", "lazer"}
+	in.targets = []string{"delta", "ez2lazer", "lazer"}
+	in.live = map[string]bool{"delta": true, "ez2lazer": true, "lazer": true}
+	in.presence["lazer"] = map[hub.EntityKind]map[string]string{hub.KindBeatmapSet: {"w1": `{}`}}
+	in.presence["delta"] = map[hub.EntityKind]map[string]string{hub.KindBeatmapSet: {"w2": `{}`}}
+	in.presence["ez2lazer"] = map[hub.EntityKind]map[string]string{hub.KindBeatmapSet: {}}
+
+	// 否决前：同单位、两个取值、无同步史 → 冲突，ez2lazer 零计划。
+	units, _ := buildUnits(in)
+	out := assemblePlans(in, units, decideAllWithFallback(in, units))
+	if out.pending.Conflicts != 1 || len(out.plans["ez2lazer"]) != 0 {
+		t.Fatalf("否决前：Conflicts=%d ez 计划=%+v（期望 1 / 空）", out.pending.Conflicts, out.plans["ez2lazer"])
+	}
+
+	// 否决后：拆成两个单位，各自唯一持有者 → ez2lazer 两条 create。
+	if err := h.RejectIdentity(ctx, ik); err != nil {
+		t.Fatal(err)
+	}
+	in.rejected, _ = h.RejectedIdentities(ctx)
+	units, ix := buildUnits(in)
+	if len(ix[string(hub.KindBeatmapSet)+"\x00w1"]) != 1 || len(ix[string(hub.KindBeatmapSet)+"\x00w2"]) != 1 {
+		t.Fatalf("否决后各版本应各成一个单位: ix=%v", ix)
+	}
+	out = assemblePlans(in, units, decideAllWithFallback(in, units))
+	if out.pending.Conflicts != 0 {
+		t.Errorf("否决后不应有冲突: %+v", out.pending)
+	}
+	got := map[string]bool{}
+	for _, it := range out.plans["ez2lazer"] {
+		got[it.ContentKey] = true
+	}
+	if !got["w1"] || !got["w2"] || len(out.plans["ez2lazer"]) != 2 {
+		t.Fatalf("否决后 ez2lazer 计划 = %+v，期望 w1 与 w2 各一条 create", out.plans["ez2lazer"])
+	}
+}
+
 // jsonUnmarshal 小封装（测试面少一次 import 噪音）。
 func jsonUnmarshal(s string, v any) error {
 	return json.Unmarshal([]byte(s), v)

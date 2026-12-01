@@ -565,6 +565,34 @@ func (s *realSync) CommitRun(runID string) (RunReport, error) {
 	return report, nil
 }
 
+// RejectPairing 「不是同一谱面」（ui-spec §3.5）：解析谱面集所在的弱键
+// 身份键并交 hub 标记否决；强键/未注册如实报错。不写任何端库。
+func (s *realSync) RejectPairing(kind hub.EntityKind, contentKey string) error {
+	if kind != hub.KindBeatmapSet {
+		return fmt.Errorf("appsvc: 只有谱面集的配对可以否决，got %s", kind)
+	}
+	if err := s.begin("keep", ""); err != nil {
+		return err
+	}
+	defer s.finish()
+	ik, err := s.deps.Hub.IdentityOf(context.Background(), contentKey)
+	if err != nil {
+		return err
+	}
+	if ik == "" {
+		return fmt.Errorf("appsvc: 谱面集 %s 未注册身份键（快照可能已过期，请刷新）", hashPrefixFor(contentKey))
+	}
+	return s.deps.Hub.RejectIdentity(context.Background(), ik)
+}
+
+// hashPrefixFor 内容键前缀（报告锚点，与 deploy.hashPrefix 同形）。
+func hashPrefixFor(h string) string {
+	if len(h) > 12 {
+		return h[:12]
+	}
+	return h
+}
+
 // KeepDifference 「接受差异」处置（§0-B12/G13）：勾选单位的各端基线推进
 // 为各自当前值——保留差异不再计冲突，任一端再改动照常判定。不写任何端
 // 库，只动 baseline 表。

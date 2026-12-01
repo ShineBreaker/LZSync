@@ -103,6 +103,7 @@ type decideInput struct {
 	tombs     map[string]map[hub.EntityKind]map[string]int64  // 目标端 → kind → 键 → deletedAt
 	evidence  map[string]bool                                 // beatmap identity_key → 强键已确认可用
 	hashIdent map[string]string                               // 内容哈希 → 注册身份键（identity_version 表锚）
+	rejected  map[string]bool                                 // 已否决的弱键身份键（ui-spec §3.5「不是同一谱面」）：其下各版本拆成独立单位
 	canon     *canonicalIndex                                 // canonical 载荷索引（create 的载荷来源）
 	sum       *summarizer
 }
@@ -390,6 +391,7 @@ func buildUnits(in *decideInput) (map[unitKey]*unitRow, map[string][]unitKey) {
 					if ik == "" {
 						ik, _ = hub.BeatmapSetIdentityKey(&bs)
 					}
+					ik = in.unitIdentityOf(ck, ik)
 					uk := unitKey{string(kind), ik, ""}
 					r := rowOf(uk)
 					hashes := decodeSetFP(r.cur[fork].fp)
@@ -1181,6 +1183,7 @@ func loadDecideInput(ctx context.Context, deps *Deps, sources, targets []string,
 		tombs:     map[string]map[hub.EntityKind]map[string]int64{},
 		evidence:  map[string]bool{},
 		hashIdent: map[string]string{},
+		rejected:  map[string]bool{},
 		canon: &canonicalIndex{
 			collections:     map[string]string{},
 			sets:            map[string]bool{},
@@ -1273,6 +1276,11 @@ func loadDecideInput(ctx context.Context, deps *Deps, sources, targets []string,
 	// 强键：选弱键会让该端后续新版本注册到 online: 后单位分裂（同一
 	// 物理集进两个单位 → 双向 create 重灌）。ORDER BY 强键优先 + 序
 	// 最小，哈希首个命中行即锚（确定性）。
+	// 已否决的弱键配对：各版本互不相干——单位身份退化为单版本
+	//（unitIdentityOf），不再共用一个判定单位。
+	if in.rejected, err = deps.Hub.RejectedIdentities(ctx); err != nil {
+		return nil, err
+	}
 	idAnchor, err := deps.Hub.DB().QueryContext(ctx, `
 SELECT content_hash, identity_key FROM identity_version
 ORDER BY CASE WHEN identity_key LIKE 'online:%' THEN 0 ELSE 1 END, identity_key`)
@@ -1288,7 +1296,8 @@ ORDER BY CASE WHEN identity_key LIKE 'online:%' THEN 0 ELSE 1 END, identity_key`
 		if _, ok := in.hashIdent[h]; !ok {
 			in.hashIdent[h] = ik
 		}
-		in.canon.beatmapVersions[ik] = append(in.canon.beatmapVersions[ik], h)
+		uik := in.unitIdentityOf(h, ik)
+		in.canon.beatmapVersions[uik] = append(in.canon.beatmapVersions[uik], h)
 	}
 	if err := idAnchor.Err(); err != nil {
 		idAnchor.Close()
@@ -1365,6 +1374,7 @@ ORDER BY CASE WHEN identity_key LIKE 'online:%' THEN 0 ELSE 1 END, identity_key`
 			if ik == "" {
 				ik, _ = hub.BeatmapSetIdentityKey(&bs)
 			}
+			ik = in.unitIdentityOf(k, ik)
 			if ik != "" {
 				uk := unitKey{string(hub.KindBeatmapSet), ik, ""}
 				// 等价类只登记代表哈希的候选（非代表哈希与之同版本，不重复入列）。
@@ -1641,6 +1651,19 @@ func setRepBetter(a, b string, origin map[string]string, firstSeen map[string]in
 	return a < b
 }
 
+// unitIdentityOf 谱面集内容哈希的判定单位身份：默认为注册身份键；若该
+// 身份键已被用户否决（「不是同一谱面」），退化为单版本单位 "set:<hash>"
+// ——各版本从此互不相干地补缺，永不产出该身份下的版本更新/冲突。
+func (in *decideInput) unitIdentityOf(contentHash, identityKey string) string {
+	if identityKey == "" {
+		return ""
+	}
+	if in.rejected[identityKey] {
+		return "set:" + contentHash
+	}
+	return identityKey
+}
+
 // setRepOf 取集哈希的等价类代表（未登记即自身）。
 func (c *canonicalIndex) setRepOf(h string) string {
 	if r, ok := c.setRep[h]; ok && r != "" {
@@ -1743,6 +1766,12 @@ func (s *realSync) unitsForSelection(ctx context.Context, sl Selection,
 			}
 		}
 	case hub.KindBeatmapSet:
+		// 先取已否决集再开游标：hub 连接池钉为单连接，游标未关时再查会
+		// 互相等连接而死锁。
+		rejected, err := s.deps.Hub.RejectedIdentities(ctx)
+		if err != nil {
+			return nil, err
+		}
 		rows, err := s.deps.Hub.DB().QueryContext(ctx,
 			`SELECT DISTINCT identity_key FROM identity_version WHERE content_hash=?`, sl.ContentKey)
 		if err != nil {
@@ -1753,6 +1782,10 @@ func (s *realSync) unitsForSelection(ctx context.Context, sl Selection,
 			if err := rows.Scan(&ik); err != nil {
 				rows.Close()
 				return nil, fmt.Errorf("扫身份键: %w", err)
+			}
+			// 已否决的弱键配对：单位身份与判定面一致退化为单版本。
+			if rejected[ik] {
+				ik = "set:" + sl.ContentKey
 			}
 			out[unitKey{string(hub.KindBeatmapSet), ik, ""}] = true
 		}

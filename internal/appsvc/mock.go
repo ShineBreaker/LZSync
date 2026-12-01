@@ -36,6 +36,7 @@ type mockBackend struct {
 	mu       sync.Mutex
 	scope    *SyncScope      // 内存态同步范围（M-4 冒烟，不落盘）
 	kept     map[string]bool // KeepDifference 已「接受差异」的 kind\x00key（ListConflicts 过滤）
+	rejected map[string]bool // RejectPairing 已否决的谱面集内容键（待确认行过滤）
 	baseline string          // 内存态基准端（演示）
 }
 
@@ -971,6 +972,23 @@ func (m *mockSync) RestoreBackup(forkID, backupPath string) error {
 
 // KeepDifference mock：记 kept 键集，ListConflicts 不再枚举（处置后不再
 // 提示的语义演示；mock 无 baseline 表，记忆态即语义）。
+func (m *mockSync) RejectPairing(kind hub.EntityKind, contentKey string) error {
+	if kind != hub.KindBeatmapSet {
+		return errors.New("appsvc: 只有谱面集的配对可以否决")
+	}
+	if err := m.begin("keep", ""); err != nil {
+		return err
+	}
+	defer m.finish()
+	m.b.mu.Lock()
+	defer m.b.mu.Unlock()
+	if m.b.rejected == nil {
+		m.b.rejected = map[string]bool{}
+	}
+	m.b.rejected[contentKey] = true
+	return nil
+}
+
 func (m *mockSync) KeepDifference(sel []Selection) error {
 	if len(sel) == 0 {
 		return errors.New("appsvc: 未选择任何条目")

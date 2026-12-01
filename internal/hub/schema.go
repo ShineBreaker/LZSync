@@ -2,7 +2,7 @@ package hub
 
 // SchemaVersion 当前 hub.db schema 版本（版本化迁移自管，§3.4；hub 是
 // LZSync 自有格式，与游戏库 schema 完全无关，S3 不受影响）。
-const SchemaVersion = 4
+const SchemaVersion = 5
 
 // ddl 是 schema v1 全部建表语句（§4.4 表族）。时间戳一律 Unix 毫秒。
 // 契约要点：
@@ -212,4 +212,13 @@ CREATE TABLE IF NOT EXISTS baseline(
 // migrations 是版本化迁移链：migrations[i] 把库从 schema 版本 i+1 升到
 // i+2（migrations[0] = v1→v2）。新增版本 = 追加一段 DDL 并抬高
 // SchemaVersion；禁止改写既有条目（旧库可能已按其落盘）。
-var migrations = []string{ddlV2, ddlV3, ddlV4}
+// ddlV5 是 schema v5 增量（配对否决，ui-spec §3.5「不是同一谱面」卡）：
+// beatmap_identity 加 rejected 列——用户否决弱键配对后，该身份键下的各
+// 版本视为互不相干的谱面（各自独立补缺），永不再提「疑似版本更新」。
+// SQLite 的 ALTER TABLE ADD COLUMN 在迁移事务内恰好执行一次（链按版本
+// 步进，中断整体回滚），无需 IF NOT EXISTS。
+const ddlV5 = `
+ALTER TABLE beatmap_identity ADD COLUMN rejected INTEGER NOT NULL DEFAULT 0;
+`
+
+var migrations = []string{ddlV2, ddlV3, ddlV4, ddlV5}

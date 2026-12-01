@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strconv"
 )
@@ -87,10 +88,13 @@ VALUES(?,?)`, ikey, bs.Hash); err != nil {
 		return 0, fmt.Errorf("hub: 写身份配对 (%q,%q): %w", ikey, bs.Hash, err)
 	}
 	if !strong {
-		var confirmed int
+		var confirmed, rejected int
 		if err := tx.QueryRowContext(ctx,
-			`SELECT user_confirmed FROM beatmap_identity WHERE identity_key=?`, ikey).Scan(&confirmed); err != nil {
+			`SELECT user_confirmed, rejected FROM beatmap_identity WHERE identity_key=?`, ikey).Scan(&confirmed, &rejected); err != nil {
 			return 0, fmt.Errorf("hub: 读身份键确认态 %q: %w", ikey, err)
+		}
+		if rejected == 1 {
+			return 0, nil // 已否决的配对：各版本互不相干，永不建链
 		}
 		if confirmed != 1 {
 			return 0, nil // 弱键未拍板：不建链
@@ -125,4 +129,76 @@ WHERE superseded_by IS NULL
 		return 0, fmt.Errorf("hub: 计版本链 %q: %w", ikey, err)
 	}
 	return n, nil
+}
+
+// IdentityOf 返回内容哈希注册的身份键（与判定层同序：强键优先 + 序最小；
+// 异域副本可同时挂强/弱键）。未注册返回空串。
+func (s *Store) IdentityOf(ctx context.Context, contentHash string) (string, error) {
+	var ik string
+	err := s.db.QueryRowContext(ctx, `
+SELECT identity_key FROM identity_version WHERE content_hash=?
+ORDER BY CASE WHEN identity_key LIKE 'online:%' THEN 0 ELSE 1 END, identity_key
+LIMIT 1`, contentHash).Scan(&ik)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("hub: 读 %q 的身份键: %w", contentHash, err)
+	}
+	return ik, nil
+}
+
+// RejectIdentity 用户否决弱键配对（ui-spec §3.5「不是同一谱面」）：标记
+// rejected=1、撤回确认；若此前确认过而已建链，解链让各版本重新成为各自
+// 独立的当前版本。强键（online:）不可否决——同一 OnlineID 就是同一谱面，
+// 否决只会制造双版本。
+func (s *Store) RejectIdentity(ctx context.Context, identityKey string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("hub: 开否决事务: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck
+	var evidence string
+	err = tx.QueryRowContext(ctx, `SELECT evidence FROM beatmap_identity WHERE identity_key=?`, identityKey).Scan(&evidence)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("hub: 身份键 %q 未注册，无可否决的配对", identityKey)
+	}
+	if err != nil {
+		return fmt.Errorf("hub: 读身份键 %q: %w", identityKey, err)
+	}
+	if evidence != EvidenceWeak {
+		return fmt.Errorf("hub: 身份键 %q 是 OnlineID 强键，不可否决（同一谱面 id 即同一谱面）", identityKey)
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE beatmap_identity SET rejected=1, user_confirmed=0 WHERE identity_key=?`, identityKey); err != nil {
+		return fmt.Errorf("hub: 写否决 %q: %w", identityKey, err)
+	}
+	if _, err := tx.ExecContext(ctx, `
+UPDATE beatmap_set SET superseded_by=NULL
+WHERE superseded_by IN (SELECT content_hash FROM identity_version WHERE identity_key=?)`, identityKey); err != nil {
+		return fmt.Errorf("hub: 解除 %q 的版本链: %w", identityKey, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("hub: 提交否决: %w", err)
+	}
+	return nil
+}
+
+// RejectedIdentities 全部已否决的身份键（判定层据此把各版本拆成独立单位；
+// 对账层据此不再产出弱键「疑似版本更新」）。
+func (s *Store) RejectedIdentities(ctx context.Context) (map[string]bool, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT identity_key FROM beatmap_identity WHERE rejected=1`)
+	if err != nil {
+		return nil, fmt.Errorf("hub: 读已否决身份键: %w", err)
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var ik string
+		if err := rows.Scan(&ik); err != nil {
+			return nil, fmt.Errorf("hub: 扫已否决身份键: %w", err)
+		}
+		out[ik] = true
+	}
+	return out, rows.Err()
 }

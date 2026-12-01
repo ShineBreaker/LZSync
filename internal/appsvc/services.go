@@ -279,6 +279,11 @@ type SyncService interface {
 	// CommitRun 执行已准备的一轮（§0.4 步骤 6-7）：逐目标端写入 → 重收集
 	// 刷新快照。未知/过期 runID 报错「请重新同步」。
 	CommitRun(runID string) (RunReport, error)
+	// RejectPairing 「不是同一谱面」处置（ui-spec §3.5 待确认卡的否决）：
+	// 把谱面集所在的弱键配对（元数据身份键）标记为已否决——此后各版本
+	// 互不相干、各自独立补缺，不再作为「疑似版本更新」提示。仅谱面集；
+	// OnlineID 强键不可否决。不写任何端库。
+	RejectPairing(kind hub.EntityKind, contentKey string) error
 	// KeepDifference 「接受差异」处置（§0-B12/G13）：勾选单位的各端基线
 	// 推进为各自当前值——冲突此后不再提示，任一端再改动照常判定。
 	// 不碰任何端库；未收集过的端不写基线（BaselineAbsent 行会伪装改动）。

@@ -297,6 +297,13 @@ ORDER BY CASE WHEN iv.identity_key LIKE 'online:%' THEN 0 ELSE 1 END, iv.identit
 	}
 	idRows.Close()
 
+	// 已否决的弱键配对：各版本互不相干，不再产出「疑似版本更新」
+	//（ui-spec §3.5「不是同一谱面」）。
+	rejected, err := s.RejectedIdentities(ctx)
+	if err != nil {
+		return nil, err
+	}
+
 	paired := map[string]bool{} // 已被 version-update 消费的 hub 当前版本键
 	var out []ReconcileItem
 
@@ -325,7 +332,7 @@ ORDER BY CASE WHEN iv.identity_key LIKE 'online:%' THEN 0 ELSE 1 END, iv.identit
 			out = append(out, it)
 			paired[tail] = true
 			matched = true
-		} else if id, ok := hashIdent[k]; ok && id.evidence == EvidenceWeak {
+		} else if id, ok := hashIdent[k]; ok && id.evidence == EvidenceWeak && !rejected[id.key] {
 			// 弱键疑似配对：hub 有同身份键的另一链尾且目标没有它 → 归入
 			// 版本更新（需用户确认组，默认不勾选，§4.2/§6.2）。
 			for _, h := range currentKeys {

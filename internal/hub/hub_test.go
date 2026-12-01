@@ -1396,3 +1396,82 @@ func TestReconcileSimpleKinds(t *testing.T) {
 		t.Error("KindBeatmap 应报不支持")
 	}
 }
+
+// TestRejectIdentitySplitsWeakPairing 配对否决（ui-spec §3.5「不是同一谱面」）：
+// 弱键配对被否决后，对账不再产出「疑似版本更新」，两个版本各自作为独立
+// 的 create 出现；强键不可否决；已确认建链的弱键否决时解链。
+func TestRejectIdentitySplitsWeakPairing(t *testing.T) {
+	ctx := context.Background()
+	s := openMem(t)
+	at := time.UnixMilli(1770000000000)
+	weak := func(hash, title string) BeatmapSet {
+		return BeatmapSet{Hash: hash, Artist: "ar", Title: title, AuthorUsername: "au",
+			Beatmaps: []Beatmap{{Hash: "bm-" + hash, MD5Hash: "md5-" + hash}}}
+	}
+	w1, w2 := weak("w1", "Same Title"), weak("w2", "Same Title")
+	for fork, set := range map[string]BeatmapSet{"a": w1, "b": w2} {
+		if _, err := s.ApplySnapshot(ctx, Snapshot{ForkID: fork, CollectedAt: at, BeatmapSets: []BeatmapSet{set}}); err != nil {
+			t.Fatalf("收集 %s: %v", fork, err)
+		}
+	}
+	ik, err := s.IdentityOf(ctx, "w1")
+	if err != nil || ik == "" {
+		t.Fatalf("IdentityOf(w1) = %q err=%v", ik, err)
+	}
+	if ik2, _ := s.IdentityOf(ctx, "w2"); ik2 != ik {
+		t.Fatalf("弱键配对应同身份键: %q vs %q", ik, ik2)
+	}
+	// 否决前：a 侧对账产出 w2 的弱键 version-update（疑似）。
+	items, err := s.ReconcileAgainst(ctx, "a", []EntityKind{KindBeatmapSet})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].Category != ReconcileVersionUpdate || items[0].Evidence != EvidenceWeak {
+		t.Fatalf("否决前对账 = %+v，期望 w1→w2 弱键 version-update", items)
+	}
+	if err := s.RejectIdentity(ctx, ik); err != nil {
+		t.Fatalf("RejectIdentity: %v", err)
+	}
+	rej, err := s.RejectedIdentities(ctx)
+	if err != nil || !rej[ik] {
+		t.Fatalf("RejectedIdentities = %v err=%v", rej, err)
+	}
+	// 否决后：不再配对，w2 作为 a 侧缺席的独立 create 出现。
+	items, err = s.ReconcileAgainst(ctx, "a", []EntityKind{KindBeatmapSet})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].Category != ReconcileCreate || items[0].ContentKey != "w2" {
+		t.Fatalf("否决后对账 = %+v，期望仅 w2 create", items)
+	}
+	// 强键不可否决。
+	strong := BeatmapSet{Hash: "s1", OnlineID: 42, Beatmaps: []Beatmap{{Hash: "bm-s1", MD5Hash: "m"}}}
+	if _, err := s.ApplySnapshot(ctx, Snapshot{ForkID: "a", CollectedAt: at, BeatmapSets: []BeatmapSet{strong}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RejectIdentity(ctx, "online:42"); err == nil {
+		t.Fatal("强键否决应报错")
+	}
+	// 未注册身份键如实报错。
+	if err := s.RejectIdentity(ctx, "meta:none|none|none"); err == nil {
+		t.Fatal("未注册身份键否决应报错")
+	}
+	// 已确认建链的弱键：否决时解链（两版本重新都是当前版本）。
+	if _, err := s.db.Exec(`UPDATE beatmap_identity SET rejected=0, user_confirmed=1 WHERE identity_key=?`, ik); err != nil {
+		t.Fatal(err)
+	}
+	// 重收集 w2 让链建立（confirmed=1 → w1.superseded_by = w2）。
+	if _, err := s.ApplySnapshot(ctx, Snapshot{ForkID: "b", CollectedAt: at.Add(time.Second), BeatmapSets: []BeatmapSet{w2}}); err != nil {
+		t.Fatal(err)
+	}
+	var sup sql.NullString
+	if err := s.db.QueryRow(`SELECT superseded_by FROM beatmap_set WHERE content_hash='w1'`).Scan(&sup); err != nil || !sup.Valid || sup.String != "w2" {
+		t.Fatalf("确认后应建链 w1→w2: %v err=%v", sup, err)
+	}
+	if err := s.RejectIdentity(ctx, ik); err != nil {
+		t.Fatalf("RejectIdentity(已建链): %v", err)
+	}
+	if err := s.db.QueryRow(`SELECT superseded_by FROM beatmap_set WHERE content_hash='w1'`).Scan(&sup); err != nil || sup.Valid {
+		t.Fatalf("否决应解链: %v err=%v", sup, err)
+	}
+}
