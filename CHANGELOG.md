@@ -5,6 +5,31 @@
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-01
+
+对账面收口 hub、Ez2Lazer ez 12 对齐、配对否决与设置页高级项。
+
+### 新增
+
+- **配对否决（「不是同一谱面」）**：待确认的疑似版本更新多了一张虚线卡——否决这条元数据配对后，两个版本视为互不相干的谱面各自补缺，不再提示（hub schema v5 的 `beatmap_identity.rejected`，OnlineID 配对不可否决）。冲突取值卡同时补上「保留差异」虚线卡。
+- **设置页高级项**：备份保留份数、链接策略（自动/复制/仅链接）、每批上限（按数据板块）、game.ini 键开关、按端补充守卫进程名、native 库实际加载路径与版本——改动即保存、运行期即时生效。
+- **日志查看器**：进程内 500 行环形缓冲旁路 `log` 输出（stderr 照常），设置页可刷新回看最近 200 行。
+- **从失败处重续**：报告里某端有失败批时给出「重续」按钮，重跑一轮即续（计划项按内容键幂等）。
+- **库卡健康检查**：库可读性、`.lock`/`.realm.management` 伴生文件、所在卷剩余空间、`files/` 是否含复制形态文件；异常时卡片给告警点、原因进悬浮。
+- **对账面收口 hub**：`hub.ReconcileAgainst` 覆盖全部七类实体（皮肤/成绩/键位/规则集设置/Mod 预设下沉到 hub，逐条对齐同一套 create/conflict/恢复组语义），`deploy.BuildPlan` 补齐成绩面并复用出口闸（legacy 载荷、Protected/专有/缺 Guid 皮肤）。
+- **真实库只读冒烟**：`go test -tags localdb ./internal/appsvc -run TestLocalRealmReadOnly`（默认不进 CI）。
+
+### 修复
+
+- **Ez2Lazer ez 12 结构对齐**：磁盘版本 52011 → 52012（`client_52012.realm`）；扩展列 10 → 7（移除 `Beatmap.XxyStarRating` 与 `Ruleset` 两列）、专有表 7 → 4（`EzAnalysisState` / `EzBeatmapSkillValue` / `EzBeatmapChartSkillInfo` / `EzChartDan`）；三个内置皮肤 Guid 全部登记；**任一 Ez 修订号都凭编码认身份**，旧 52011 库不因 Profile 抬版而失认。
+- **官方 mod / HitResult 名录按真机取样修正**：Statistics 键 15 → 18（2026 客户端把 `ignore` 拆成 `ignore_hit`/`ignore_miss`，并有 taiko 的 `good`/`perfect`，旧名录会把 998/1074 条真实成绩静默滤掉 4 个键）；mod 名录补规则集专属集与 `TC`/`TR`/`GR`，不再把官方端自己产生的联系方式成绩整条误拒。
+- **配置写入**：高级项落 `config.json.advanced` 并原子写；gate 内配置写入失败回滚内存态。
+
+### 构建与发布
+
+- **版本号**：`mygo.config.ts` 与 `lzsync.scm` 同步升至 `1.5.0`。
+- **验证**：四道门禁全绿；真实库只读冒烟四端（lazer 52 / delta 51 / g0v0 52 / ez2lazer 52012）识别、收集、预演全部通过。
+
 ## [1.4.0] - 2026-12-01
 
 同步引擎三处语义修正（谱面集版本等价、legacy 载荷全局交集、批失败边界）与 Ez2Lazer ez 12 兼容修复。起因是五端同步后 Ez2Lazer 零皮肤、谱面集只落到 168/3243——根因是一条 stable 回环而非皮肤本身（ADR-0004「2026-11-30 语义修正」）。
