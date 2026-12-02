@@ -3,6 +3,7 @@ package datamove
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -147,7 +148,11 @@ func TestInspectRejects(t *testing.T) {
 // → 执行 → 新目录就位、旧路径成垫片、链接指向新仓且可读、journal 完成、
 // 二次 Inspect 会把垫片解析到真实目录。
 func TestExecuteFullCycle(t *testing.T) {
-	base := t.TempDir()
+	realBase := t.TempDir()
+	base := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(realBase, base); err != nil {
+		t.Fatal(err)
+	}
 	old := filepath.Join(base, "old")
 	newDir := filepath.Join(base, "new")
 	if err := os.MkdirAll(old, 0o755); err != nil {
@@ -166,7 +171,13 @@ func TestExecuteFullCycle(t *testing.T) {
 	link := seedLink(t, gameDir, "x.osu", filepath.Join(old, "store"), h)
 
 	// 让 EndScanDirs 能发现该端：写一份最小 config.json。
-	if err := os.WriteFile(filepath.Join(old, "config.json"), []byte(`{"forks":[{"ForkID":"lazer","RealmPath":"`+filepath.Join(base, "game", "client.realm")+`"}]}`), 0o644); err != nil {
+	cfg, err := json.Marshal(map[string][]forkEntry{
+		"forks": {{ForkID: "lazer", RealmPath: filepath.Join(base, "game", "client.realm")}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(old, "config.json"), cfg, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	rep, err := Execute(old, newDir, Options{Log: t.Logf})
@@ -181,12 +192,8 @@ func TestExecuteFullCycle(t *testing.T) {
 	if rep.StoreBytes == 0 {
 		t.Error("报告缺仓体积（体检数字丢失）")
 	}
-	total := 0
-	for _, n := range rep.Ends {
-		total += n
-	}
-	if total == 0 {
-		t.Errorf("报告各端待改链接数全为 0（体检数字丢失）: %v", rep.Ends)
+	if rep.Ends[gameDir] != 1 || len(rep.Links) != 1 || rep.Links[0].Rewritten != 1 {
+		t.Errorf("期望体检和改写各一条链接: %v %+v", rep.Ends, rep.Links)
 	}
 	if _, err := os.Stat(filepath.Join(newDir, "hub.db")); err != nil {
 		t.Fatalf("新目录缺 hub.db: %v", err)
@@ -194,11 +201,17 @@ func TestExecuteFullCycle(t *testing.T) {
 	if target, err := os.Readlink(old); err != nil || target != newDir {
 		t.Fatalf("旧路径应为指向新目录的垫片: %q %v", target, err)
 	}
+	if target, err := os.Readlink(link); err != nil || target != filepath.Join(newDir, "store", h[:1], h[:2], h) {
+		t.Fatalf("游戏链接应直接指向新仓: %q %v", target, err)
+	}
 	if got, err := os.ReadFile(link); err != nil || string(got) != "blob-3" {
 		t.Fatalf("改写后链接应可读: %q %v", string(got), err)
 	}
 	if phase := JournalPhase(newDir); phase != PhaseDone {
 		t.Fatalf("journal 阶段 = %q，期望 done", phase)
+	}
+	if again, err := Execute(old, newDir, Options{}); err != nil || !again.AlreadyDone {
+		t.Fatalf("迁移重跑应识别已完成的日志: %+v %v", again, err)
 	}
 	// Inspect 对垫片路径应解析到真实目录（避免二次迁移把垫片当目录）。
 	rep2, err := Inspect(old, filepath.Join(base, "new2"), Options{DataRoot: base})

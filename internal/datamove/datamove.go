@@ -185,17 +185,18 @@ func Execute(oldDir, newDir string, opts Options) (Report, error) {
 		if newAbs, nerr := filepath.Abs(newDir); nerr == nil {
 			// oldDir 可能已经是上次迁移留下的垫片（解析后 == j.NewDir），
 			// 也可能仍是原始目录（j.OldDir）；两种入口都算同一对迁移。
-			if j, jerr := readJournal(newAbs); jerr == nil && j.Phase == PhaseDone &&
-				(j.OldDir == oldAbs || j.NewDir == oldAbs) {
-				return Report{OldDir: oldAbs, NewDir: newAbs, DryRun: opts.DryRun, AlreadyDone: true}, nil
-			}
-			if j, jerr := readJournal(newAbs); jerr == nil && j.Phase != PhaseDone &&
-				(j.OldDir == oldAbs || j.NewDir == oldAbs || j.NewDir == newAbs) {
-				if opts.DryRun {
-					return Report{OldDir: oldAbs, NewDir: newAbs, DryRun: true}, nil
+			if j, jerr := readJournal(newAbs); jerr == nil {
+				matchesOld := j.OldDir == oldAbs || foldPath(resolveForCompare(j.NewDir)) == foldPath(oldAbs)
+				if j.Phase == PhaseDone && matchesOld {
+					return Report{OldDir: oldAbs, NewDir: newAbs, DryRun: opts.DryRun, AlreadyDone: true}, nil
 				}
-				opts.logf("续跑未完成的迁移（阶段 %s）", j.Phase)
-				return resume(j, nil, opts)
+				if j.Phase != PhaseDone && (matchesOld || j.NewDir == newAbs) {
+					if opts.DryRun {
+						return Report{OldDir: oldAbs, NewDir: newAbs, DryRun: true}, nil
+					}
+					opts.logf("续跑未完成的迁移（阶段 %s）", j.Phase)
+					return resume(j, nil, opts)
+				}
 			}
 		}
 	}
@@ -307,8 +308,8 @@ func resume(j *Journal, base *Report, opts Options) (Report, error) {
 // 指向别处的不动（只计数）。返回统计。
 func RelinkDir(dir, oldStore, newStore string, logf func(string, ...any)) (LinkStats, error) {
 	st := LinkStats{Dir: dir}
-	oldPrefix := strings.TrimSuffix(oldStore, string(filepath.Separator)) + string(filepath.Separator)
-	newRoot := strings.TrimSuffix(newStore, string(filepath.Separator))
+	oldSuffix := storeSuffixMatcher(oldStore)
+	newSuffix := storeSuffixMatcher(newStore)
 	if _, err := os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
 		return st, nil // 该端没有 files/（从未导入过内容）
 	}
@@ -324,14 +325,12 @@ func RelinkDir(dir, oldStore, newStore string, logf func(string, ...any)) (LinkS
 			st.Foreign++
 			return nil
 		}
-		switch {
-		case strings.HasPrefix(target, oldPrefix):
-			suffix := strings.TrimPrefix(target, oldPrefix)
+		if suffix, ok := oldSuffix(target); ok {
 			if !isStoreSuffix(suffix) {
 				st.Foreign++ // 形似旧仓但不符合 <h0>/<h01>/<hash>
 				return nil
 			}
-			next := newRoot + string(filepath.Separator) + suffix
+			next := filepath.Join(newStore, suffix)
 			if _, serr := os.Stat(next); serr != nil {
 				st.Missing++ // 新仓没有这个哈希：不改成死链，保留原样并报告
 				return nil
@@ -343,9 +342,9 @@ func RelinkDir(dir, oldStore, newStore string, logf func(string, ...any)) (LinkS
 			if logf != nil && st.Rewritten%20000 == 0 {
 				logf("  %s：已改写 %d 条…", dir, st.Rewritten)
 			}
-		case strings.HasPrefix(target, newRoot+string(filepath.Separator)):
+		} else if _, ok := newSuffix(target); ok {
 			st.Already++
-		default:
+		} else {
 			st.Foreign++
 		}
 		return nil
@@ -356,7 +355,7 @@ func RelinkDir(dir, oldStore, newStore string, logf func(string, ...any)) (LinkS
 // Verify 迁移后校验：无残留旧前缀链接、无悬空链接、仓内文件按内容寻址
 // 自校验（抽样）、hub.db 可读且 integrity_check 通过。
 func Verify(j *Journal, logf func(string, ...any)) error {
-	oldPrefix := filepath.Join(j.OldDir, "store") + string(filepath.Separator)
+	oldSuffix := storeSuffixMatcher(filepath.Join(j.OldDir, "store"))
 	bad := 0
 	dangling := 0
 	for _, dir := range j.Ends {
@@ -368,7 +367,7 @@ func Verify(j *Journal, logf func(string, ...any)) error {
 			if rerr != nil {
 				return nil
 			}
-			if strings.HasPrefix(target, oldPrefix) {
+			if _, ok := oldSuffix(target); ok {
 				bad++
 				return nil
 			}
@@ -474,7 +473,7 @@ func readForksConfig(path string) ([]forkEntry, error) {
 // 布局不符的外链数）。
 func countStoreLinks(dir, oldStore string) (int, int, error) {
 	n, foreign := 0, 0
-	prefix := strings.TrimSuffix(oldStore, string(filepath.Separator)) + string(filepath.Separator)
+	oldSuffix := storeSuffixMatcher(oldStore)
 	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() || d.Type()&os.ModeSymlink == 0 {
 			return nil
@@ -483,8 +482,8 @@ func countStoreLinks(dir, oldStore string) (int, int, error) {
 		if rerr != nil {
 			return nil
 		}
-		if strings.HasPrefix(target, prefix) {
-			if isStoreSuffix(strings.TrimPrefix(target, prefix)) {
+		if suffix, ok := oldSuffix(target); ok {
+			if isStoreSuffix(suffix) {
 				n++
 			} else {
 				foreign++
@@ -493,6 +492,45 @@ func countStoreLinks(dir, oldStore string) (int, int, error) {
 		return nil
 	})
 	return n, foreign, err
+}
+
+// storeSuffixMatcher 保留数据目录本身的名字，只比较其父目录的身份。
+// 这样 /var 等父级别名等价，建垫片后的旧仓与新仓仍可区分。
+func storeSuffixMatcher(store string) func(string) (string, bool) {
+	sep := string(filepath.Separator)
+	prefix := filepath.Clean(store) + sep
+	dataDir := filepath.Dir(store)
+	dataName, storeName := foldPath(filepath.Base(dataDir)), foldPath(filepath.Base(store))
+	parent, _ := os.Stat(filepath.Dir(dataDir))
+	aliases := make(map[string]bool)
+	return func(target string) (string, bool) {
+		if suffix, ok := strings.CutPrefix(target, prefix); ok {
+			return suffix, true
+		}
+		if parent == nil || !filepath.IsAbs(target) || filepath.Clean(target) != target {
+			return "", false
+		}
+		for dir := filepath.Dir(target); dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
+			if foldPath(filepath.Base(dir)) != storeName {
+				continue
+			}
+			data := filepath.Dir(dir)
+			if foldPath(filepath.Base(data)) != dataName {
+				continue
+			}
+			candidate := filepath.Dir(data)
+			match, known := aliases[candidate]
+			if !known {
+				info, err := os.Stat(candidate)
+				match = err == nil && os.SameFile(parent, info)
+				aliases[candidate] = match
+			}
+			if match {
+				return target[len(dir)+1:], true
+			}
+		}
+		return "", false
+	}
 }
 
 // isWithin 判定 child 是否位于 parent 之内（含 macOS 的 /var ↔ /private/var
