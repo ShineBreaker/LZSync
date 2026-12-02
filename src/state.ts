@@ -2,7 +2,7 @@
 // 列表。state 模块是各页之间的唯一共享面——页切换重建 DOM，暂存与
 // 运行态不丢；订阅者切页时必须退订（页面返回 unsubscribe）。
 
-import { SyncService } from "./mygo";
+import { CompareService, SyncService } from "./mygo";
 import type { ProgressEvent, RunPreview, RunReport, Selection, EntityKind } from "./mygo";
 import { t } from "./i18n";
 import { errText, toast } from "./ui";
@@ -82,6 +82,27 @@ export function dropPendingClient(realmPath: string): void {
 
 const dataSubs = new Set<() => void>();
 
+async function loadInbox() {
+  const [conflicts, beatmaps] = await Promise.all([
+    CompareService.listConflicts(),
+    CompareService.library("beatmap_set"),
+  ]);
+  return { conflicts: conflicts ?? [], confirms: beatmaps.filter((item) => item.State === "confirm") };
+}
+
+let inboxRequest: ReturnType<typeof loadInbox> | undefined;
+
+/** 同步台与侧栏共享本次请求；数据变更后立即开始下一次读取。 */
+export function readInbox(): ReturnType<typeof loadInbox> {
+  if (!inboxRequest) {
+    const request = loadInbox().finally(() => {
+      if (inboxRequest === request) inboxRequest = undefined;
+    });
+    inboxRequest = request;
+  }
+  return inboxRequest;
+}
+
 export function onData(fn: () => void): () => void {
   dataSubs.add(fn);
   return () => dataSubs.delete(fn);
@@ -89,10 +110,7 @@ export function onData(fn: () => void): () => void {
 
 /** bumpData 触发一轮数据刷新（处置/注册/同步完成后各页与侧栏重取）。 */
 export function bumpData(): void {
-  for (const f of dataSubs) f();
-}
-
-function emitData(): void {
+  inboxRequest = undefined;
   for (const f of dataSubs) f();
 }
 
@@ -147,10 +165,6 @@ function set(p: Partial<RunView>): void {
 let execStaged: StagedEntry[] = [];
 let doneTimer = 0;
 
-function lane(forkID: string): LaneView {
-  return (view.lanes[forkID] ??= { pull: 0, write: 0 });
-}
-
 function previewTotal(p: RunPreview): number {
   return p.Targets.reduce((n, tp) => n + tp.Items, 0);
 }
@@ -193,7 +207,7 @@ export async function runStaged(): Promise<void> {
     settled++;
   }
   if (settled > 0) {
-    emitData();
+    bumpData();
     toast("ok", t("decide.rejected"));
   }
   if (keeps.length > 0) {
@@ -206,7 +220,7 @@ export async function runStaged(): Promise<void> {
       return;
     }
     for (const k of keeps) staged.remove(k.kind, k.contentKey);
-    emitData();
+    bumpData();
   }
   if (rest.length === 0) {
     flashDone(keeps.length + settled);
@@ -247,7 +261,7 @@ export async function confirmRun(): Promise<void> {
     if (report.BaselineError) toast("err", report.BaselineError);
     set({ phase: "done", report });
     afterDone(source);
-    emitData();
+    bumpData();
   } catch (e) {
     fail(e);
   }
@@ -310,22 +324,27 @@ const WRITE_STAGES: Record<string, [number, number]> = {
 
 export function handleProgress(ev: ProgressEvent): void {
   if (ev.ForkID === "") return;
+  const dir = view.phase === "preparing" ? "pull" : view.phase === "committing" ? "write" : null;
+  if (!dir) return;
+  const range = (dir === "pull" ? PULL_STAGES : WRITE_STAGES)[ev.Stage];
+  if (!range) return;
+  const lane = view.lanes[ev.ForkID] ??= { pull: 0, write: 0 };
   const frac = ev.Total > 0 ? Math.min(1, ev.Current / ev.Total) : 0;
-  const pullRange = PULL_STAGES[ev.Stage];
-  if (view.phase === "preparing" && pullRange) {
-    const previous = view.lanes[ev.ForkID] ?? { pull: 0, write: 0 };
-    const pull = Math.max(previous.pull, pullRange[0] + (pullRange[1] - pullRange[0]) * frac);
-    set({ lanes: { ...view.lanes, [ev.ForkID]: { ...previous, pull } } });
-    return;
-  }
-  const writeRange = WRITE_STAGES[ev.Stage];
-  if (view.phase === "committing" && writeRange) {
-    const previous = view.lanes[ev.ForkID] ?? { pull: 0, write: 0 };
-    const write = Math.max(previous.write, writeRange[0] + (writeRange[1] - writeRange[0]) * frac);
-    set({ lanes: { ...view.lanes, [ev.ForkID]: { ...previous, write } } });
+  const next = range[0] + (range[1] - range[0]) * frac;
+  if (next <= lane[dir]) return;
+  lane[dir] = next;
+  if (laneSubs.size && !laneFrame) {
+    laneFrame = requestAnimationFrame(() => {
+      laneFrame = 0;
+      for (const fn of laneSubs) fn();
+    });
   }
 }
 
-function emit(): void {
-  for (const f of runSubs) f();
+const laneSubs = new Set<() => void>();
+let laneFrame = 0;
+
+export function onLaneProgress(fn: () => void): () => void {
+  laneSubs.add(fn);
+  return () => laneSubs.delete(fn);
 }

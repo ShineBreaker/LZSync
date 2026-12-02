@@ -26,8 +26,10 @@ import {
   confirmRun,
   dropPendingClient,
   onData,
+  onLaneProgress,
   onRun,
   pendingClients,
+  readInbox,
   runView,
   staged,
   startAll,
@@ -75,6 +77,7 @@ export function renderHome(root: HTMLElement): () => void {
   let scope: SyncScope | null = null;
   let counts: Record<string, number> = {};
   let settingsDir = "";
+  let latestLoad = 0;
   let baselineFork = "";
   let runSummary: HTMLElement = el("div", { class: "run-summary hidden" });
 
@@ -94,17 +97,22 @@ export function renderHome(root: HTMLElement): () => void {
   }
 
   async function loadAll(): Promise<void> {
+    const id = ++latestLoad;
+    void loadInbox(id);
     try {
-      const settings = await SettingsService.get();
-      settingsDir = settings.BackupsDir;
-      baselineFork = settings.BaselineFork;
-      [cards, scope, counts] = await Promise.all([
-        LibraryService.list().then((c) => [...c].sort((a, b) => a.ForkID.localeCompare(b.ForkID))),
+      const [settings, clients, roles, totals] = await Promise.all([
+        SettingsService.get(),
+        LibraryService.list(),
         SettingsService.getSyncScope(),
         CompareService.hubCounts(),
       ]);
+      if (id !== latestLoad) return;
+      settingsDir = settings.BackupsDir;
+      baselineFork = settings.BaselineFork;
+      cards = [...clients].sort((a, b) => a.ForkID.localeCompare(b.ForkID));
+      scope = roles;
+      counts = totals;
       paintTopo();
-      void loadInbox();
       if (cards.length === 0 && !scanTried) {
         scanTried = true;
         void scanWithFeedback().catch((e) => toast("err", errText(e)));
@@ -434,6 +442,7 @@ export function renderHome(root: HTMLElement): () => void {
 
   function repaintRun(): void {
     const v = runView();
+    paintLaneFills(v.lanes);
     const anyTarget = (scope?.Forks ?? []).some((f) => f.Target);
     const noClients = cards.length === 0 && pendingClients.length === 0;
 
@@ -475,9 +484,6 @@ export function renderHome(root: HTMLElement): () => void {
     const plusN = new Map((v.preview?.Targets ?? []).map((tp) => [tp.ForkID, tp.Items]));
     const reports = new Map((v.report?.Forks ?? []).map((fr) => [fr.ForkID, fr]));
     for (const [fid, ln] of lanes) {
-      const rv = v.lanes[fid];
-      ln.pullFill.style.width = `${Math.round((rv?.pull ?? 0) * 100)}%`;
-      ln.writeFill.style.width = `${Math.round((rv?.write ?? 0) * 100)}%`;
       ln.lane.classList.toggle("skipped", skipped.has(fid) || reports.get(fid)?.Skipped === true);
       const pill = ln.pill;
       if (v.phase === "ready" && v.total > 0 && (plusN.get(fid) ?? 0) > 0) {
@@ -502,6 +508,14 @@ export function renderHome(root: HTMLElement): () => void {
         pill.className = "pill hidden";
         pill.onmouseenter = null;
       }
+    }
+  }
+
+  function paintLaneFills(values: ReturnType<typeof runView>["lanes"]): void {
+    for (const [fid, ln] of lanes) {
+      const rv = values[fid];
+      ln.pullFill.style.width = `${Math.round((rv?.pull ?? 0) * 100)}%`;
+      ln.writeFill.style.width = `${Math.round((rv?.write ?? 0) * 100)}%`;
     }
   }
 
@@ -604,12 +618,10 @@ export function renderHome(root: HTMLElement): () => void {
     baselineFork?: string;
   }
 
-  async function loadInbox(): Promise<void> {
+  async function loadInbox(id: number): Promise<void> {
     try {
-      const [conflicts, beatmaps] = await Promise.all([
-        CompareService.listConflicts(),
-        CompareService.library("beatmap_set" as EntityKind),
-      ]);
+      const { conflicts, confirms } = await readInbox();
+      if (id !== latestLoad) return;
       const items: InboxItem[] = conflicts.map((c) => ({
         mode: "conflict",
         kind: c.Kind,
@@ -618,8 +630,7 @@ export function renderHome(root: HTMLElement): () => void {
         holders: [...c.Forks].sort(),
         baselineFork: c.BaselineFork || undefined,
       }));
-      for (const it of beatmaps) {
-        if (it.State !== "confirm") continue;
+      for (const it of confirms) {
         items.push({
           mode: "confirm",
           kind: "beatmap_set",
@@ -758,6 +769,7 @@ export function renderHome(root: HTMLElement): () => void {
   // ---------- 订阅与清理 ----------
 
   unsubs.push(onRun(repaintRun));
+  unsubs.push(onLaneProgress(() => paintLaneFills(runView().lanes)));
   unsubs.push(onData(() => void loadAll()));
   // 拖拽高亮「＋」（mygo 透传文件落到 onFileDrop；DOM 拖拽事件能触发则高亮）。
   const addEl = () => topo.querySelector<HTMLElement>(".client.add");
@@ -767,6 +779,7 @@ export function renderHome(root: HTMLElement): () => void {
   document.addEventListener("dragleave", dragOff);
   document.addEventListener("drop", dragOff);
   unsubs.push(() => {
+    latestLoad++;
     document.removeEventListener("dragenter", dragOn);
     document.removeEventListener("dragleave", dragOff);
     document.removeEventListener("drop", dragOff);

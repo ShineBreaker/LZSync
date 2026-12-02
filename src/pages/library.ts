@@ -5,7 +5,7 @@
 import { t, trBackend } from "../i18n";
 import { CompareService } from "../mygo";
 import type { EntityKind, LibraryItem } from "../mygo";
-import { onData, onRun, runView, staged } from "../state";
+import { onData, runView, staged } from "../state";
 import {
   clear,
   closePopover,
@@ -25,6 +25,30 @@ import { conflictCards, dashedCard, singleCard, type DecideAction } from "./deci
 
 const PAGE = 80;
 const coverCache = new Map<string, string>();
+const loadingCovers = new Map<string, Promise<string>>();
+const coverBudget = 8 * 1024 * 1024; // data URL characters
+let coverChars = 0;
+
+function coverFor(key: string): Promise<string> {
+  const cached = coverCache.get(key);
+  if (cached) return Promise.resolve(cached);
+  const pending = loadingCovers.get(key);
+  if (pending) return pending;
+  const request = CompareService.coverImage(key).then((url) => {
+    if (url && url.length <= coverBudget) {
+      for (const [k, old] of coverCache) {
+        if (coverChars + url.length <= coverBudget) break;
+        coverCache.delete(k);
+        coverChars -= old.length;
+      }
+      coverCache.set(key, url);
+      coverChars += url.length;
+    }
+    return url;
+  }).catch(() => "").finally(() => loadingCovers.delete(key));
+  loadingCovers.set(key, request);
+  return request;
+}
 
 type Seg = "all" | "pending" | "deleted";
 
@@ -33,6 +57,8 @@ export function renderLibrary(root: HTMLElement, kind: EntityKind): () => void {
   clear(root);
   const unsubs: (() => void)[] = [];
   let items: LibraryItem[] = [];
+  let rows: LibraryItem[] = [];
+  let request = 0;
   let seg: Seg = "all";
   let query = "";
   let shown = 0;
@@ -41,6 +67,19 @@ export function renderLibrary(root: HTMLElement, kind: EntityKind): () => void {
   const head = el("div", { class: "lib-head" });
   const listBox = el("div", { class: "lrows" });
   root.append(head, listBox);
+  const covers = kind === "beatmap_set" ? new IntersectionObserver((entries) => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting || !entry.target.isConnected) continue;
+      const cover = entry.target as HTMLElement;
+      covers?.unobserve(cover);
+      void coverFor(cover.dataset.key!).then((url) => {
+        if (url && cover.isConnected) {
+          cover.style.backgroundImage = `url(${JSON.stringify(url)})`;
+          cover.parentElement?.classList.add("has-cover");
+        }
+      });
+    }
+  }, { root, rootMargin: "200px" }) : null;
 
   const filtered = (): LibraryItem[] => {
     const q = query.trim().toLowerCase();
@@ -96,9 +135,13 @@ export function renderLibrary(root: HTMLElement, kind: EntityKind): () => void {
   }
 
   async function load(): Promise<void> {
+    const id = ++request;
     try {
-      items = await CompareService.library(kind);
+      const result = await CompareService.library(kind);
+      if (id !== request) return;
+      items = result;
     } catch (e) {
+      if (id !== request) return;
       toast("err", errText(e));
       items = [];
     }
@@ -107,14 +150,15 @@ export function renderLibrary(root: HTMLElement, kind: EntityKind): () => void {
   }
 
   function repaint(): void {
+    covers?.disconnect();
     clear(listBox);
+    rows = seg === "all" && !query.trim() ? items : filtered();
     shown = 0;
     observer?.disconnect();
     appendChunk();
   }
 
   function appendChunk(): void {
-    const rows = filtered();
     const next = Math.min(shown + PAGE, rows.length);
     for (let i = shown; i < next; i++) {
       const it = rows[i];
@@ -125,7 +169,7 @@ export function renderLibrary(root: HTMLElement, kind: EntityKind): () => void {
       const sentinel = el("div", { class: "lsentinel" });
       listBox.append(sentinel);
       observer = new IntersectionObserver((ents) => {
-        if (ents.some((e) => e.isIntersecting)) {
+        if (sentinel.isConnected && ents.some((e) => e.isIntersecting)) {
           observer?.disconnect();
           sentinel.remove();
           appendChunk();
@@ -195,14 +239,9 @@ export function renderLibrary(root: HTMLElement, kind: EntityKind): () => void {
     row.append(el("span", { class: "lbar" }), check, main, cov);
 
     if (tall) {
-      const cover = el("span", { class: "lcover" });
+      const cover = el("span", { class: "lcover", "data-key": it.ContentKey });
       row.prepend(cover);
-      void coverFor(it.ContentKey).then((url) => {
-        if (url) {
-          cover.style.backgroundImage = `url(${JSON.stringify(url)})`;
-          row.classList.add("has-cover");
-        }
-      });
+      covers?.observe(cover);
     }
 
     // 行内决策卡：conflict/confirm 行点开；deleted 行给「恢复」卡。
@@ -272,14 +311,6 @@ export function renderLibrary(root: HTMLElement, kind: EntityKind): () => void {
     return box;
   }
 
-  async function coverFor(key: string): Promise<string> {
-    const hit = coverCache.get(key);
-    if (hit !== undefined) return hit;
-    const url = await CompareService.coverImage(key).catch(() => "");
-    coverCache.set(key, url);
-    return url;
-  }
-
   function onlineID(ik: string): string {
     const [p, v] = ik.split(":");
     if (p !== "online" || v === "-1" || v === "0" || !v) return "";
@@ -288,14 +319,12 @@ export function renderLibrary(root: HTMLElement, kind: EntityKind): () => void {
 
   listBox.classList.toggle("any-checked", staged.size > 0);
   unsubs.push(onData(() => void load()));
-  unsubs.push(onRun(() => {
-    // 运行状态改变时，悬浮词从「可补齐」切换为正式预览口径。
-    repaint();
-  }));
   unsubs.push(staged.onChange(() => {
     listBox.classList.toggle("any-checked", staged.size > 0);
   }));
   unsubs.push(() => {
+    request++;
+    covers?.disconnect();
     observer?.disconnect();
     closePopover();
   });

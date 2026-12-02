@@ -11,6 +11,7 @@ import {
   handleProgress,
   onData,
   onRun,
+  readInbox,
   runStaged,
   runView,
   staged,
@@ -74,13 +75,12 @@ let countsRequest = 0;
 async function refreshCounts(): Promise<void> {
   const request = ++countsRequest;
   try {
-    const [cf, lib, hc] = await Promise.all([
-      CompareService.listConflicts(),
-      CompareService.library("beatmap_set" as EntityKind),
+    const [inbox, hc] = await Promise.all([
+      readInbox(),
       CompareService.hubCounts(),
     ]);
     if (request !== countsRequest) return;
-    inboxCount = cf.length + lib.filter((i) => i.State === "confirm").length;
+    inboxCount = inbox.conflicts.length + inbox.confirms.length;
     counts = hc;
   } catch {
     // 计数失败只影响徽标——导航本身照常。
