@@ -125,10 +125,17 @@ func project(r *realmc.Realm, target forks.LibraryRef, prog ProgressFunc) (hub.S
 		return hub.Snapshot{}, fmt.Errorf("投影结构读取: %w", err)
 	}
 	current := 0
+	var lastProgress time.Time
 	report := func() {
-		if prog != nil {
-			prog(StageProject, current, total)
+		if prog == nil {
+			return
 		}
+		now := time.Now()
+		if current < total && now.Sub(lastProgress) < 16*time.Millisecond {
+			return
+		}
+		lastProgress = now
+		prog(StageProject, current, total)
 	}
 
 	// 谱面集（含难度归属与文件清单；链接列表列缺列时自然为空——

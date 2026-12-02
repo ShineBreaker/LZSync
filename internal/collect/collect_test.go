@@ -1048,3 +1048,56 @@ func TestCollectModeSnapshotOnly(t *testing.T) {
 		t.Errorf("IniKeysCollected = %d，期望 0（SnapshotOnly 不收 ini）", got)
 	}
 }
+
+func TestProjectionCacheRestoreAndRoleChange(t *testing.T) {
+	h := newHarness(t, nil)
+	ctx := context.Background()
+	build := func(name string) forks.LibraryRef {
+		ref, err := fixture.Build(ctx, fixture.Spec{
+			ForkID: fixture.ForkLazer, SchemaVersion: fixture.VersionLazer, DataDir: t.TempDir(),
+			Seed: fixture.Seed{Collections: []hub.Collection{{Name: name}}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ref
+	}
+	ref := build("before")
+	read := func(mode Mode) Report {
+		rep, err := h.runner.CollectWith(ctx, ref, Options{Mode: mode}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rep
+	}
+	read(ModeSnapshotOnly)
+	if len(h.runner.projections[ref.ForkID].data) == 0 {
+		t.Fatal("expected reusable projection")
+	}
+	if read(ModeSourceOnly).Entities[hub.KindCollection] != 1 {
+		t.Fatal("new source role must import the collection")
+	}
+	info, err := os.Stat(ref.RealmPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := build("after!")
+	data, err := os.ReadFile(other.RealmPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if int64(len(data)) != info.Size() {
+		t.Fatal("restore fixture must have the same size")
+	}
+	if err := os.WriteFile(ref.RealmPath, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(ref.RealmPath, info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	read(ModeSourceOnly)
+	values, err := h.hub.Presence(ctx, ref.ForkID, []hub.EntityKind{hub.KindCollection})
+	if err != nil || len(values[hub.KindCollection]) != 1 || values[hub.KindCollection]["after!"] == "" {
+		t.Fatalf("restore presence = %v, err = %v", values, err)
+	}
+}

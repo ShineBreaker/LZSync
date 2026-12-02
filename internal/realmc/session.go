@@ -247,6 +247,14 @@ func (r *Realm) SchemaVersion() uint64 {
 	return r.lib.realmGetSchemaVersion(r.h)
 }
 
+// ReadVersion reports the transaction version (distinct from the schema version).
+func (r *Realm) ReadVersion() (uint64, bool) {
+	var found bool
+	var id [2]uint64 // realm_version_id_t: version, reader slot
+	ok := r.lib.realmGetVersionID(r.h, &found, &id)
+	return id[0], ok && found
+}
+
 // Classes 枚举全部 class（名称 + 主键 + key）。
 // realm_get_class_keys 两段式取容量再填数（realm.h:1239）。
 func (r *Realm) Classes() ([]ClassInfo, error) {

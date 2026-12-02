@@ -43,10 +43,11 @@ type Library struct {
 	realmOpen  func(unsafe.Pointer) unsafe.Pointer // realm.h:874
 	realmClose func(unsafe.Pointer) bool           // realm.h:990
 
-	realmBeginRead  func(unsafe.Pointer) bool // realm.h:1004
-	realmBeginWrite func(unsafe.Pointer) bool // realm.h:1011
-	realmCommit     func(unsafe.Pointer) bool // realm.h:1025
-	realmRollback   func(unsafe.Pointer) bool // realm.h:1032
+	realmBeginRead    func(unsafe.Pointer) bool // realm.h:1004
+	realmGetVersionID func(unsafe.Pointer, *bool, *[2]uint64) bool
+	realmBeginWrite   func(unsafe.Pointer) bool // realm.h:1011
+	realmCommit       func(unsafe.Pointer) bool // realm.h:1025
+	realmRollback     func(unsafe.Pointer) bool // realm.h:1032
 
 	realmGetSchemaVersion   func(unsafe.Pointer) uint64                                            // realm.h:1137
 	realmGetNumClasses      func(unsafe.Pointer) uint64                                            // realm.h:1225
@@ -229,6 +230,7 @@ func (l *Library) bind() {
 	r(&l.realmClose, l.handle, "realm_close")
 
 	r(&l.realmBeginRead, l.handle, "realm_begin_read")
+	r(&l.realmGetVersionID, l.handle, "realm_get_version_id")
 	r(&l.realmBeginWrite, l.handle, "realm_begin_write")
 	r(&l.realmCommit, l.handle, "realm_commit")
 	r(&l.realmRollback, l.handle, "realm_rollback")

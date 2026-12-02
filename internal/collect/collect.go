@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"lzsync/internal/filestore"
 	"lzsync/internal/forks"
@@ -54,7 +55,9 @@ type Report struct {
 
 // Runner 执行对单个 fork 的完整收集。
 type Runner struct {
-	deps Deps
+	deps         Deps
+	projectionMu sync.Mutex
+	projections  map[string]projectionEntry
 }
 
 // Mode 收集模式（§0 角色模型：端的 Source/Target 角色决定收集面深浅）。
@@ -135,6 +138,7 @@ func (r *Runner) CollectWith(ctx context.Context, target forks.LibraryRef, opts 
 	// ② 只读投影：动态只读打开 + 单读事务内读全表。
 	// 开库失败（游戏运行时的进程锁等）如实上抛——上层按「跳过该库 +
 	// 提示」呈现（§3.2 收集段）。
+	stamp := fingerprintRealm(target.RealmPath)
 	ro, err := lib.OpenDynamicReadOnly(target.RealmPath)
 	if err != nil {
 		return report, fmt.Errorf("collect: 开库失败（游戏可能正在运行，已跳过该库）: %w", err)
@@ -143,7 +147,7 @@ func (r *Runner) CollectWith(ctx context.Context, target forks.LibraryRef, opts 
 		ro.Close()
 		return report, fmt.Errorf("collect: 开读事务: %w", err)
 	}
-	snap, err := project(ro, target, prog)
+	snap, err := r.projectRealm(ro, target, prog, stamp)
 	// 只读会话（RLM_SCHEMA_MODE_READ_ONLY）的读事务不做显式收尾：
 	// commit 与 rollback 都会报 errno=2005「Can't perform transactions on
 	// read-only Realms」（实测），Close 即正确结束——fixture 侧同款先例。
