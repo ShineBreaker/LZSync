@@ -30,7 +30,7 @@
 
 (package
   (name "lzsync")
-  (version "1.5.2")
+  (version "1.5.3")
   (source #f)
   (build-system trivial-build-system)
   (synopsis "管理多个 osu!lazer fork 数据目录的同步工具")
