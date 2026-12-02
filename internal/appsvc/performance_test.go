@@ -2,7 +2,9 @@ package appsvc
 
 import (
 	"crypto/sha256"
+	"encoding/base64"
 	"fmt"
+	"os"
 	"testing"
 
 	"lzsync/internal/fixture"
@@ -13,7 +15,11 @@ import (
 // Timings exclude fixture creation and the initial import into the hub.
 func BenchmarkPopulatedLibrary(b *testing.B) {
 	const sets = 3072
-	cover := []byte("fixture cover")
+	cover, err := os.ReadFile("../../resources/icon.png")
+	if err != nil {
+		b.Fatal(err)
+	}
+	expectedCover := "data:image/png;base64," + base64.StdEncoding.EncodeToString(cover)
 	coverHash := fmt.Sprintf("%x", sha256.Sum256(cover))
 	seed := fixture.Seed{Files: map[string][]byte{coverHash: cover}}
 	for i := 1; i <= sets; i++ {
@@ -23,7 +29,7 @@ func BenchmarkPopulatedLibrary(b *testing.B) {
 		if err != nil {
 			b.Fatal(err)
 		}
-		set.Files = append(set.Files, hub.NamedFile{Filename: "bg.jpg", Hash: coverHash})
+		set.Files = append(set.Files, hub.NamedFile{Filename: "bg.png", Hash: coverHash})
 		seed.BeatmapSets = append(seed.BeatmapSets, set)
 	}
 	backend, _, _, _ := newRunBackend(b, seed, seed)
@@ -35,8 +41,8 @@ func BenchmarkPopulatedLibrary(b *testing.B) {
 	b.Run("Cover", func(b *testing.B) {
 		for i := 0; i < b.N; i++ {
 			url, err := backend.Compare.CoverImage(seed.BeatmapSets[i%sets].Hash)
-			if err != nil || url != "data:image/jpeg;base64,Zml4dHVyZSBjb3Zlcg==" {
-				b.Fatalf("cover = %q, err = %v", url, err)
+			if err != nil || url != expectedCover {
+				b.Fatalf("incorrect cover (%d bytes), err = %v", len(url), err)
 			}
 		}
 	})
