@@ -182,14 +182,41 @@ func (s *Store) ApplySnapshot(ctx context.Context, snap Snapshot) (ApplyResult, 
 			}
 		}
 		if included(KindBeatmapSet) {
-			for i := range snap.BeatmapSets {
-				bs := &snap.BeatmapSets[i]
-				ins, err := insertBeatmapSet(ctx, tx, bs, snap.ForkID, now)
-				if err != nil {
+			// 大批重收集用一次索引扫描识别已入库的实体与仅有一个版本的身份。
+			// 遇到新版本立即摘除该身份，后续行照常按输入顺序维护版本链。
+			var knownSets, knownDiffs, singleVersions map[string]string
+			if len(snap.BeatmapSets) >= 128 {
+				if knownSets, err = readKeyPairs(ctx, tx, `SELECT content_hash, '' FROM beatmap_set`); err != nil {
 					return res, err
 				}
 				if included(KindBeatmap) {
+					if knownDiffs, err = readKeyPairs(ctx, tx, `SELECT content_hash, '' FROM beatmap`); err != nil {
+						return res, err
+					}
+				}
+				if singleVersions, err = readKeyPairs(ctx, tx, `
+SELECT iv.identity_key, MIN(iv.content_hash) FROM identity_version iv
+JOIN beatmap_identity bi ON bi.identity_key=iv.identity_key
+GROUP BY iv.identity_key HAVING COUNT(*)=1`); err != nil {
+					return res, err
+				}
+			}
+			for i := range snap.BeatmapSets {
+				bs := &snap.BeatmapSets[i]
+				if _, exists := knownSets[bs.Hash]; !exists {
+					ins, err := insertBeatmapSet(ctx, tx, bs, snap.ForkID, now)
+					if err != nil {
+						return res, err
+					}
+					if ins {
+						res.EntitiesWritten[KindBeatmapSet]++
+					}
+				}
+				if included(KindBeatmap) {
 					for j := range bs.Beatmaps {
+						if _, exists := knownDiffs[bs.Beatmaps[j].Hash]; exists {
+							continue
+						}
 						bmIns, err := insertBeatmap(ctx, tx, &bs.Beatmaps[j], bs.Hash, now)
 						if err != nil {
 							return res, err
@@ -199,9 +226,11 @@ func (s *Store) ApplySnapshot(ctx context.Context, snap Snapshot) (ApplyResult, 
 						}
 					}
 				}
-				if ins {
-					res.EntitiesWritten[KindBeatmapSet]++
+				identity, _ := identityKey(bs)
+				if hash, single := singleVersions[identity]; single && hash == bs.Hash {
+					continue
 				}
+				delete(singleVersions, identity)
 				links, err := maintainIdentity(ctx, tx, bs, now)
 				if err != nil {
 					return res, err
@@ -293,6 +322,23 @@ VALUES(?,?,?,?,?)`, snap.ForkID, now, string(countsJSON), string(skipsJSON), res
 	}
 	committed = true
 	return res, nil
+}
+
+func readKeyPairs(ctx context.Context, tx *sql.Tx, query string) (map[string]string, error) {
+	rows, err := tx.QueryContext(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var k, v string
+		if err := rows.Scan(&k, &v); err != nil {
+			return nil, err
+		}
+		out[k] = v
+	}
+	return out, rows.Err()
 }
 
 // insertCollection 收藏夹实体行（内容键 = Name）。§0-B2：payload 与
@@ -641,22 +687,18 @@ VALUES(?,?,?,?,?)`)
 		ins.Close()
 
 		// 同键重现 → 清除 tombstone（HB2 第三道闸）。
-		del, pErr := tx.PrepareContext(ctx, `
-DELETE FROM tombstone WHERE fork_id=? AND kind=? AND content_key=?`)
-		if pErr != nil {
-			return 0, 0, fmt.Errorf("hub: 预清 tombstone(%s): %w", p.kind, pErr)
+		result, err := tx.ExecContext(ctx, `
+DELETE FROM tombstone WHERE fork_id=? AND kind=? AND EXISTS (
+  SELECT 1 FROM presence p WHERE p.fork_id=tombstone.fork_id
+    AND p.kind=tombstone.kind AND p.content_key=tombstone.content_key)`, snap.ForkID, p.kind)
+		if err != nil {
+			return 0, 0, fmt.Errorf("hub: 清 tombstone(%s): %w", p.kind, err)
 		}
-		for _, k := range p.keys {
-			r, eErr := del.ExecContext(ctx, snap.ForkID, p.kind, k)
-			if eErr != nil {
-				del.Close()
-				return 0, 0, fmt.Errorf("hub: 清 tombstone %q(%s): %w", k, p.kind, eErr)
-			}
-			if n, aErr := r.RowsAffected(); aErr == nil {
-				cleared += int(n)
-			}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return 0, 0, err
 		}
-		del.Close()
+		cleared += int(n)
 	}
 	return added, cleared, nil
 }

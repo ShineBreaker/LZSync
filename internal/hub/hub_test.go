@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -29,6 +30,32 @@ func applySnap(t *testing.T, s *Store, snap Snapshot) ApplyResult {
 		t.Fatalf("ApplySnapshot(fork=%s): %v", snap.ForkID, err)
 	}
 	return res
+}
+
+func TestBulkSnapshotNewVersions(t *testing.T) {
+	store := openMem(t)
+	var sets []BeatmapSet
+	for i := 1; i <= 128; i++ {
+		sets = append(sets, mkSet(fmt.Sprint(i), int64(i), "Artist", "Title", "Mapper", "Hard"))
+	}
+	snap := Snapshot{ForkID: "a", BeatmapSets: sets, CollectedAt: t0}
+	applySnap(t, store, snap)
+	// Two new versions share the first set's identity. The old version can
+	// reappear in the same scan without becoming the tail again.
+	old := sets[0]
+	snap.BeatmapSets = append([]BeatmapSet{
+		mkSet("v2", 1, "Artist", "Title", "Mapper", "Hard"),
+		old,
+		mkSet("v3", 1, "Artist", "Title", "Mapper", "Hard"),
+	}, sets[1:]...)
+	result := applySnap(t, store, snap)
+	if result.VersionLinksCreated != 2 || result.EntitiesWritten[KindBeatmapSet] != 2 || result.EntitiesWritten[KindBeatmap] != 2 {
+		t.Fatalf("unexpected import: %+v", result)
+	}
+	tail, err := resolveChainTail(context.Background(), store.db, old.Hash)
+	if err != nil || tail != "v3" {
+		t.Fatalf("tail = %q, err = %v", tail, err)
+	}
 }
 
 func mkCollection(name, guid string, hashes ...string) Collection {
