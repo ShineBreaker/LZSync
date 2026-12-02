@@ -24,7 +24,7 @@ import (
 
 // newRunBackend 装配带 Files/Snapshots 的真实后端并注册两端 fixture。
 // aSeed/bSeed 各自播入 lazer / delta 库；角色随后由调用方调整。
-func newRunBackend(t *testing.T, aSeed, bSeed fixture.Seed) (*Backend, *hub.Store, forks.LibraryRef, forks.LibraryRef) {
+func newRunBackend(t testing.TB, aSeed, bSeed fixture.Seed) (*Backend, *hub.Store, forks.LibraryRef, forks.LibraryRef) {
 	t.Helper()
 	if _, err := realmc.Load(); err != nil {
 		t.Skipf("native 库不可用，跳过编排集成测试: %v", err)
@@ -751,7 +751,7 @@ func TestPrepareSelectedWinnerGameIni(t *testing.T) {
 	}
 }
 
-func mustBackups(t *testing.T, dir string) *guard.Backups {
+func mustBackups(t testing.TB, dir string) *guard.Backups {
 	t.Helper()
 	b, err := guard.OpenBackups(dir)
 	if err != nil {
