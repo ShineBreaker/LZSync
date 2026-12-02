@@ -315,15 +315,12 @@ func (s *realCompare) Library(kind hub.EntityKind) ([]LibraryItem, error) {
 	var ins []forkLibInput
 	for _, ref := range s.reg.all() { // all() 已按 ForkID 排序
 		role, _ := s.cfg.role(ref.ForkID)
-		items, err := s.allReconcileItems(ctx, ref.ForkID)
+		items, err := s.deps.Hub.ReconcileAgainst(ctx, ref.ForkID, []hub.EntityKind{kind})
 		if err != nil {
 			return nil, err
 		}
 		var preview []DiffRow
 		for _, it := range items {
-			if it.Kind != kind {
-				continue
-			}
 			row := reconcileToRow(it, sum)
 			if decs != nil && row.Category != CategoryRestore {
 				overlayRowDecision(&row, decs, ckIx, ref.ForkID)

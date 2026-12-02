@@ -6,6 +6,7 @@ package appsvc
 
 import (
 	"context"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -684,20 +685,19 @@ func (s *realCompare) CoverImage(contentKey string) (string, error) {
 	if s.deps.Files == nil {
 		return "", nil
 	}
-	// 拿谱面集当前版本行的 Files 列表。
-	sets, err := s.deps.Hub.CurrentBeatmapSets(context.Background())
+	var payload []byte
+	err := s.deps.Hub.DB().QueryRow(
+		`SELECT payload FROM beatmap_set WHERE content_hash=? AND superseded_by IS NULL`,
+		contentKey).Scan(&payload)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
 	if err != nil {
 		return "", err
 	}
-	var target *hub.BeatmapSet
-	for i := range sets {
-		if sets[i].Set.Hash == contentKey {
-			target = &sets[i].Set
-			break
-		}
-	}
-	if target == nil {
-		return "", nil
+	var target struct{ Files []hub.NamedFile }
+	if err := json.Unmarshal(payload, &target); err != nil {
+		return "", fmt.Errorf("appsvc: 解码谱面集 %q 封面: %w", contentKey, err)
 	}
 	// 选封面：文件名（不含扩展名）为 bg/background 优先，否则第一张图。
 	// 图片扩展名白名单收紧到常见几类（避免 .osz 内打包的脚本/字体/视频混进来）。

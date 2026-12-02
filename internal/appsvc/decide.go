@@ -1349,22 +1349,22 @@ ORDER BY CASE WHEN identity_key LIKE 'online:%' THEN 0 ELSE 1 END, identity_key`
 	}
 
 	// canonical 索引。
-	load := func(q string, fn func(key, payload string)) error {
+	load := func(q string, fn func(key, payload, origin string)) error {
 		rs, err := deps.Hub.DB().QueryContext(ctx, q)
 		if err != nil {
 			return err
 		}
 		defer rs.Close()
 		for rs.Next() {
-			var k, p string
-			if err := rs.Scan(&k, &p); err != nil {
+			var k, p, origin string
+			if err := rs.Scan(&k, &p, &origin); err != nil {
 				return err
 			}
-			fn(k, p)
+			fn(k, p, origin)
 		}
 		return rs.Err()
 	}
-	if err := load(`SELECT content_key, payload FROM collection`, func(k, p string) {
+	if err := load(`SELECT content_key, payload, origin_fork FROM collection`, func(k, p, _ string) {
 		in.canon.collections[k] = p
 		var c hub.Collection
 		if json.Unmarshal([]byte(p), &c) == nil {
@@ -1378,8 +1378,11 @@ ORDER BY CASE WHEN identity_key LIKE 'online:%' THEN 0 ELSE 1 END, identity_key`
 	}); err != nil {
 		return nil, fmt.Errorf("读 canonical 收藏: %w", err)
 	}
-	if err := load(`SELECT content_hash, payload FROM beatmap_set WHERE superseded_by IS NULL`, func(k, p string) {
+	// setOrigin covers historical versions as well as current ones.
+	for k := range in.canon.setOrigin {
 		in.canon.sets[k] = true
+	}
+	if err := load(`SELECT content_hash, payload, origin_fork FROM beatmap_set WHERE superseded_by IS NULL`, func(k, p, origin string) {
 		var bs hub.BeatmapSet
 		if json.Unmarshal([]byte(p), &bs) == nil {
 			ik := in.hashIdent[k]
@@ -1391,7 +1394,7 @@ ORDER BY CASE WHEN identity_key LIKE 'online:%' THEN 0 ELSE 1 END, identity_key`
 				uk := unitKey{string(hub.KindBeatmapSet), ik, ""}
 				// 等价类只登记代表哈希的候选（非代表哈希与之同版本，不重复入列）。
 				if in.canon.setRep[k] == k {
-					in.canon.units[uk] = append(in.canon.units[uk], unitVal{fp: encodeSetFP([]string{k}), payload: p})
+					in.canon.units[uk] = append(in.canon.units[uk], unitVal{fp: encodeSetFP([]string{k}), payload: p, source: origin})
 				}
 				in.canon.beatmapVersions[ik] = append(in.canon.beatmapVersions[ik], k)
 			}
@@ -1399,71 +1402,19 @@ ORDER BY CASE WHEN identity_key LIKE 'online:%' THEN 0 ELSE 1 END, identity_key`
 	}); err != nil {
 		return nil, fmt.Errorf("读 canonical 谱面集: %w", err)
 	}
-	if err := load(`SELECT content_hash, payload FROM beatmap_set`, func(k, _ string) {
-		in.canon.sets[k] = true
-	}); err != nil {
-		return nil, fmt.Errorf("读谱面集版本索引: %w", err)
-	}
-	if err := load(`SELECT content_hash, payload FROM skin`, func(k, p string) {
+	if err := load(`SELECT content_hash, payload, origin_fork FROM skin`, func(k, p, _ string) {
 		in.canon.skins[k] = p
 		uk := unitKey{string(hub.KindSkin), k, ""}
 		in.canon.units[uk] = append(in.canon.units[uk], unitVal{fp: "held", payload: p})
 	}); err != nil {
 		return nil, fmt.Errorf("读 canonical 皮肤: %w", err)
 	}
-	if err := load(`SELECT beatmap_hash || '|' || content_hash, payload FROM score`, func(k, p string) {
+	if err := load(`SELECT beatmap_hash || '|' || content_hash, payload, origin_fork FROM score`, func(k, p, origin string) {
 		in.canon.scores[k] = p
 		uk := unitKey{string(hub.KindScore), k, ""}
-		in.canon.units[uk] = append(in.canon.units[uk], unitVal{fp: "held", payload: p})
+		in.canon.units[uk] = append(in.canon.units[uk], unitVal{fp: "held", payload: p, source: origin})
 	}); err != nil {
 		return nil, fmt.Errorf("读 canonical 成绩: %w", err)
-	}
-	for _, q := range []struct {
-		query string
-		kind  hub.EntityKind
-	}{
-		{`SELECT content_hash, origin_fork FROM beatmap_set`, hub.KindBeatmapSet},
-		{`SELECT beatmap_hash || '|' || content_hash, origin_fork FROM score`, hub.KindScore},
-	} {
-		rs, qerr := deps.Hub.DB().QueryContext(ctx, q.query)
-		if qerr != nil {
-			return nil, fmt.Errorf("读 canonical 来源: %w", qerr)
-		}
-		for rs.Next() {
-			var contentKey, source string
-			if err := rs.Scan(&contentKey, &source); err != nil {
-				rs.Close()
-				return nil, fmt.Errorf("扫 canonical 来源: %w", err)
-			}
-			for uk, vals := range in.canon.units {
-				if uk.kind != string(q.kind) {
-					continue
-				}
-				if q.kind == hub.KindBeatmapSet {
-					matched := false
-					for _, v := range vals {
-						if len(decodeSetFP(v.fp)) == 1 && decodeSetFP(v.fp)[0] == contentKey {
-							matched = true
-							break
-						}
-					}
-					if !matched {
-						continue
-					}
-				} else if uk.identity != contentKey {
-					continue
-				}
-				for i := range vals {
-					vals[i].source = source
-				}
-				in.canon.units[uk] = vals
-			}
-		}
-		if err := rs.Err(); err != nil {
-			rs.Close()
-			return nil, fmt.Errorf("遍历 canonical 来源: %w", err)
-		}
-		rs.Close()
 	}
 	rows, err = deps.Hub.DB().QueryContext(ctx,
 		`SELECT ruleset_name, variant, action_int, key_combination, payload, origin_fork FROM key_binding`)
