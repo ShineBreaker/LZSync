@@ -1,0 +1,18 @@
+{
+  "name": "LZSync",
+  "identifier": "io.github.shinebreaker.lzsync",
+  "version": "1.5.3",
+  "copyright": "Copyright © 2026 ShineBreaker",
+  "icon": "resources/icon.png",
+  "out": "build",
+  "linux": {
+    "comment": "同步多个 osu!lazer fork 的数据：曲库、收藏夹、皮肤、成绩",
+    "categories": ["Utility", "Game"],
+    "command": "lzsync",
+    "maintainer": "ShineBreaker",
+    "webview": false
+  },
+  "macos": {
+    "dmgTitle": "LZSync"
+  }
+}
