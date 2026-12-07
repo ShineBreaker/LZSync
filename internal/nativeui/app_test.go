@@ -221,11 +221,11 @@ func TestAppStagedBarUptodate(t *testing.T) {
 	tt.Frame()
 	st.Run.StartStaged(c, st)
 	settle(t, tt, func() bool { return st.Run.Phase.Peek() == RunReady })
-	if !tt.HasExactText("已是最新") || countExact(tt, "同步") != 2 { // 侧栏 + 页标题，无主按钮「同步」
+	if !tt.HasExactText("已是最新") || countExact(tt, "同步") != 1 { // 仅侧栏保留「同步」，中枢与暂存条均切为「已是最新」
 		t.Fatalf("uptodate 态：%v", tt.Texts())
 	}
 	tt.Advance(2100 * time.Millisecond)
-	if st.Run.Phase.Peek() != RunIdle || tt.HasExactText("已是最新") || countExact(tt, "同步") != 3 {
+	if st.Run.Phase.Peek() != RunIdle || tt.HasExactText("已是最新") || countExact(tt, "同步") != 3 { // 侧栏 + 中枢主按钮 + 暂存条主按钮
 		t.Fatalf("回 idle 后 phase=%v texts=%v", st.Run.Phase.Peek(), tt.Texts())
 	}
 	assertClean(t, tt)
