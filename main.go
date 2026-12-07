@@ -1,7 +1,8 @@
 // LZSync 应用装配（design.md §3.1/§3.4/§1.4）：解析平台数据目录（P-3）→
 // 装配 hub/store/snapshots/backups/guard 协作依赖 → 构造 appsvc 五服务并
-// BindAs 暴露给前端（M-1）→ 真实/Mock 后端切换（M-4：native 库不可用或
-// LZSYNC_MOCK=1 时降级 Mock，P-2 不闪退）→ 同步进度经 mygo 事件推送（M-2）。
+// 包成 nativeui.ServicesBackend → 真实/Mock 后端切换（M-4：native 库不可用
+// 或 LZSYNC_MOCK=1 时降级 Mock，P-2 不闪退）→ 同步进度经进度中枢推送（M-2）
+// → 启动原生 UI 事件循环。
 package main
 
 import (
@@ -16,8 +17,6 @@ import (
 	"strings"
 	"sync/atomic"
 
-	"github.com/egoist/mygo"
-
 	"lzsync/internal/appsvc"
 	"lzsync/internal/datamove"
 	"lzsync/internal/filestore"
@@ -26,17 +25,11 @@ import (
 	"lzsync/internal/hub"
 	"lzsync/internal/inisettings"
 	"lzsync/internal/logbuf"
+	"lzsync/internal/nativeui"
 )
 
 //go:embed resources/icon.png
 var iconPNG []byte
-
-// SyncProgress 同步长任务进度事件（M-2：收集/投放执行不阻塞 UI，批级
-// 进度实时推送，main.go:36 的 Tick 先例的同款机制）。
-var SyncProgress = mygo.NewEvent[appsvc.ProgressEvent]("sync-progress")
-
-// 主窗口指针：进度事件按窗口定向投递（WhenReady 前的早期事件安全丢弃）。
-var mainWindow atomic.Pointer[mygo.Window]
 
 func main() {
 	// 子命令：数据目录迁移（design §3.4/§6.4）。必须在 mygo 启动前处理——
@@ -49,49 +42,27 @@ func main() {
 			os.Exit(runRepairLinks(os.Args[2:]))
 		}
 	}
-	backend := assembleBackend()
-
-	mygo.BindAs("LibraryService", backend.Library)
-	mygo.BindAs("CompareService", backend.Compare)
-	mygo.BindAs("SyncService", backend.Sync)
-	mygo.BindAs("ExportService", backend.Export)
-	mygo.BindAs("SettingsService", backend.Settings)
-	mygo.BindAs("DialogService", DialogService{})
-
-	mygo.App.WhenReady(func() {
-		win := mygo.NewWindow(mygo.WindowOptions{
-			Title:           "LZSync",
-			Width:           1080,
-			Height:          720,
-			MinWidth:        720,
-			MinHeight:       480,
-			BackgroundColor: "light-dark(#f6f7f9, #0f1115)", // src/style.css 的 --bg
-			StateKey:        "main",
-			URL:             "/",
-		})
-		if err := win.SetIcon(iconPNG); err != nil {
-			log.Printf("设置窗口图标失败: %v", err)
+	// 进度桥：后端先于 ServicesBackend 构造，用原子指针保证订阅端就绪前
+	// 的进度事件安全丢弃，就绪后零竞争转发到进度中枢。
+	var nb atomic.Pointer[nativeui.ServicesBackend]
+	backend := assembleBackend(func(ev appsvc.ProgressEvent) {
+		if b := nb.Load(); b != nil {
+			b.EmitProgress(ev)
 		}
-		mainWindow.Store(win)
 	})
+	services := nativeui.NewServicesBackend(backend)
+	nb.Store(services)
 
-	if err := mygo.App.Run(); err != nil {
+	if err := nativeui.New(services, nativeui.Options{Icon: iconPNG}).Run(); err != nil {
 		log.Fatal(err)
 	}
 }
 
 // assembleBackend 装配依赖并按可用性选择真实/Mock 后端（M-4）。
-func assembleBackend() *appsvc.Backend {
+func assembleBackend(prog appsvc.ProgressSink) *appsvc.Backend {
 	// 日志查看器（design §6.4）：把 log 输出旁路进进程内环形缓冲（stderr
 	// 照常输出），设置页经 SettingsService.GetLogs 回看。
 	logbuf.Install()
-	prog := func(ev appsvc.ProgressEvent) {
-		if w := mainWindow.Load(); w != nil {
-			if err := SyncProgress.Emit(w, ev); err != nil {
-				log.Printf("进度事件投递失败: %v", err)
-			}
-		}
-	}
 
 	if os.Getenv("LZSYNC_MOCK") != "" {
 		return appsvc.NewMockBackend("mock", "LZSYNC_MOCK=1 强制 Mock 后端（M-4 开发模式）", prog)
