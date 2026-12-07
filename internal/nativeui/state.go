@@ -1,0 +1,578 @@
+// 共享态（ui-spec.md §5）：路由、暂存处置表、一轮同步状态机、未识别客户端列表、
+// 文件拖拽高亮。移植 src/state.ts：state 是各页之间的唯一共享面——页切换重建元素，
+// 暂存与运行态不丢。
+//
+// 读访问器（StagedTable.Len/Get/All、RunState.CanStart、CoverCache.Get）内部用 Get
+// 读版本 / 相位 signal：放进绑定（func()、Show、For、Dynamic）即自动跟随；在事件
+// 处理器里读是无跟踪读（不报告）；唯独不要在 view 体里直接调用（Tester 会报 Untracked）。
+
+package nativeui
+
+import (
+	"cmp"
+	"maps"
+	"slices"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"lzsync/internal/appsvc"
+	"lzsync/internal/forks"
+	"lzsync/internal/hub"
+)
+
+// Route 侧栏路由。
+type Route uint8
+
+const (
+	RouteSync Route = iota
+	RouteBeatmapSets
+	RouteCollections
+	RouteSkins
+	RouteScores
+	RouteSettings
+)
+
+var routeKeys = [...]string{
+	RouteSync:        "nav.sync",
+	RouteBeatmapSets: "nav.beatmap_set",
+	RouteCollections: "nav.collection",
+	RouteSkins:       "nav.skin",
+	RouteScores:      "nav.score",
+	RouteSettings:    "nav.settings",
+}
+
+// TitleKey 路由的文案键。
+func (r Route) TitleKey() string { return routeKeys[r] }
+
+// Kind 资料库路由对应的实体类；非资料库路由返回 ""。
+func (r Route) Kind() hub.EntityKind {
+	switch r {
+	case RouteBeatmapSets:
+		return hub.KindBeatmapSet
+	case RouteCollections:
+		return hub.KindCollection
+	case RouteSkins:
+		return hub.KindSkin
+	case RouteScores:
+		return hub.KindScore
+	}
+	return ""
+}
+
+// AppState 全部页面共享的状态；只在主线程读写（goroutine 经 c.Post 回来）。
+type AppState struct {
+	Backend Backend
+	Lang    *ui.Signal[Lang]
+	Route   *ui.Signal[Route]
+	Staged  *StagedTable
+	Run     *RunState
+	Inbox   *ui.Signal[[]InboxItem]
+	Counts  *ui.Signal[map[string]int]
+	Data    *ui.Signal[uint64] // 数据变更版本；bump 后各页重新取数
+	Cover   *CoverCache
+	// PendingClients 未识别文件夹（Register 返回空 ForkID / 文件拖入），等用户指认。
+	PendingClients *ui.Signal[[]forks.LibraryRef]
+	// DragOver 文件正拖在「＋」节点上（高亮）。
+	DragOver *ui.Signal[bool]
+	// ScanTried 本会话已自动扫描过一次（空列表时的引导）。
+	ScanTried bool
+
+	inboxGen  uint64 // 收件箱请求代数：迟到结果丢弃
+	countsGen uint64 // 计数请求代数
+}
+
+// NewAppState 建共享态；coverBudget <= 0 → 封面缓存 8 MiB。
+func NewAppState(b Backend, coverBudget int) *AppState {
+	return &AppState{
+		Backend: b,
+		Lang:    ui.NewSignal(LangZH),
+		Route:   ui.NewSignal(RouteSync),
+		Staged:  NewStagedTable(),
+		Run:     NewRunState(),
+		Inbox:   ui.NewSignalFunc([]InboxItem{}, func(a, b []InboxItem) bool { return slices.EqualFunc(a, b, inboxItemEqual) }),
+		Counts:  ui.NewSignalFunc(map[string]int{}, maps.Equal),
+		Data:    ui.NewSignal[uint64](0),
+		Cover:   NewCoverCache(coverBudget),
+		PendingClients: ui.NewSignalFunc([]forks.LibraryRef{}, func(a, b []forks.LibraryRef) bool {
+			return slices.EqualFunc(a, b, func(x, y forks.LibraryRef) bool { return x == y })
+		}),
+		DragOver: ui.NewSignal(false),
+	}
+}
+
+// Bump 触发一轮数据刷新（处置 / 注册 / 同步完成后各页与侧栏重取）。
+func (a *AppState) Bump() {
+	a.Data.Update(func(v uint64) uint64 { return v + 1 })
+}
+
+// ToastLevel toast 级别（ui.ts ToastKind）：info / ok / err。
+type ToastLevel uint8
+
+const (
+	ToastInfo ToastLevel = iota
+	ToastOK
+	ToastErr
+)
+
+// Toast 瞬态提示：3.2 秒后消失；err 以主题 Danger 色显示。msg 为已翻译文本
+// （T(a.Lang.Get(), …)），在事件处理器 / Post 回调里调用。
+func (a *AppState) Toast(c *ui.Context, level ToastLevel, msg string) {
+	typ := ""
+	if level == ToastErr {
+		typ = "error"
+	}
+	c.AddToast(ui.Toast{Title: TrBackend(msg), Type: typ, Timeout: 3200 * time.Millisecond})
+}
+
+// RegisterPaths 注册一组文件夹（「＋」选择文件夹与全局文件拖入共用）：逐个上
+// goroutine；识别成功的 toast 并在结果落地后 Bump，未识别的进 PendingClients，失败 toast。
+func (a *AppState) RegisterPaths(c *ui.Context, paths []string) {
+	for _, path := range paths {
+		Go(c, func() (forks.LibraryRef, error) { return a.Backend.Register(path) }, func(ref forks.LibraryRef, err error) {
+			defer a.Bump()
+			if err != nil {
+				a.Toast(c, ToastErr, err.Error())
+				return
+			}
+			if ref.ForkID != "" {
+				a.Toast(c, ToastOK, T(a.Lang.Get(), "toast.registered", ref.ForkID))
+				return
+			}
+			a.PendingClients.Update(func(v []forks.LibraryRef) []forks.LibraryRef {
+				if slices.ContainsFunc(v, func(p forks.LibraryRef) bool { return p.RealmPath == ref.RealmPath }) {
+					return v
+				}
+				return append(slices.Clone(v), forks.LibraryRef{RealmPath: ref.RealmPath, DiskVersion: ref.DiskVersion})
+			})
+		})
+	}
+}
+
+// ---------- 暂存处置（§5：跨页存续，底部暂存条驱动） ----------
+
+// StageAction 暂存处置动作。
+type StageAction uint8
+
+const (
+	StageSelect StageAction = iota // 普通勾选：以中枢为准
+	StageWinner                    // 以某端当前值为准
+	StageKeep                      // 保留差异
+	StageReject                    // 不是同一谱面（否决配对）
+)
+
+// StagedEntry 一条暂存项。
+type StagedEntry struct {
+	Kind       hub.EntityKind
+	ContentKey string
+	Label      string
+	Action     StageAction
+	Winner     string // 仅 StageWinner 非空
+}
+
+type stageKey struct {
+	Kind       hub.EntityKind
+	ContentKey string
+}
+
+// StagedTable 暂存处置表（结构键：Kind + ContentKey）。
+type StagedTable struct {
+	entries map[stageKey]StagedEntry
+	version *ui.Signal[uint64]
+}
+
+// NewStagedTable 建空表。
+func NewStagedTable() *StagedTable {
+	return &StagedTable{entries: map[stageKey]StagedEntry{}, version: ui.NewSignal[uint64](0)}
+}
+
+// Version 表内容变更版本。
+func (t *StagedTable) Version() *ui.Signal[uint64] { return t.version }
+
+func (t *StagedTable) bump() { t.version.Update(func(v uint64) uint64 { return v + 1 }) }
+
+// Len 暂存项数（内部读 Version，绑定内调用即跟随）。
+func (t *StagedTable) Len() int {
+	t.version.Get()
+	return len(t.entries)
+}
+
+// Get 取一条暂存项。
+func (t *StagedTable) Get(kind hub.EntityKind, contentKey string) (StagedEntry, bool) {
+	t.version.Get()
+	e, ok := t.entries[stageKey{Kind: kind, ContentKey: contentKey}]
+	return e, ok
+}
+
+// Put 写入 / 覆盖一条暂存项。
+func (t *StagedTable) Put(e StagedEntry) {
+	t.entries[stageKey{Kind: e.Kind, ContentKey: e.ContentKey}] = e
+	t.bump()
+}
+
+// Remove 摘除一条；不存在则不动。
+func (t *StagedTable) Remove(kind hub.EntityKind, contentKey string) {
+	k := stageKey{Kind: kind, ContentKey: contentKey}
+	if _, ok := t.entries[k]; ok {
+		delete(t.entries, k)
+		t.bump()
+	}
+}
+
+// Clear 清空（暂存条 ✕）。
+func (t *StagedTable) Clear() {
+	if len(t.entries) > 0 {
+		clear(t.entries)
+		t.bump()
+	}
+}
+
+// All 全部暂存项的副本，按 Kind、ContentKey 排序。
+func (t *StagedTable) All() []StagedEntry {
+	t.version.Get()
+	out := make([]StagedEntry, 0, len(t.entries))
+	for _, e := range t.entries {
+		out = append(out, e)
+	}
+	slices.SortFunc(out, func(a, b StagedEntry) int {
+		if c := cmp.Compare(a.Kind, b.Kind); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.ContentKey, b.ContentKey)
+	})
+	return out
+}
+
+// ---------- 一轮状态机（§3.2：idle→preparing→ready→committing→done→idle） ----------
+
+// RunPhase 一轮同步的相位。
+type RunPhase uint8
+
+const (
+	RunIdle RunPhase = iota
+	RunPreparing
+	RunReady
+	RunCommitting
+	RunDone
+)
+
+// RunSource 本轮来源：全量（库卡）或勾选（暂存条）。
+type RunSource uint8
+
+const (
+	RunAll RunSource = iota
+	RunSelection
+)
+
+// LaneProgress 单端两条轨道的进度（0..1）：Pull 收集方向、Write 写入方向。
+type LaneProgress struct {
+	Pull  float32
+	Write float32
+}
+
+// RunState 一轮同步状态机。相位 / 预览 / 报告 / 轨道进度都是 signal；execStaged 与
+// doneCancel 只在主线程（事件处理器、After、Post 回调）读写。
+type RunState struct {
+	Phase     *ui.Signal[RunPhase]
+	Source    *ui.Signal[RunSource]
+	Total     *ui.Signal[int]                // 预览写入项合计
+	Preview   *ui.Signal[*appsvc.RunPreview] // nil = 无
+	Report    *ui.Signal[*appsvc.RunReport]  // nil = 无
+	Lanes     *ui.Signal[map[string]LaneProgress]
+	DoneFlash *ui.Signal[int] // 完成闪示计数（暂存条「✓ N」）
+
+	execStaged []StagedEntry // 勾选轮已执行的暂存项（done 后从表摘除）
+	doneCancel func()        // 1.8 秒闪示定时器的取消函数
+}
+
+// NewRunState 建 idle 状态机。
+func NewRunState() *RunState {
+	return &RunState{
+		Phase:     ui.NewSignal(RunIdle),
+		Source:    ui.NewSignal(RunAll),
+		Total:     ui.NewSignal(0),
+		Preview:   ui.NewSignal[*appsvc.RunPreview](nil),
+		Report:    ui.NewSignal[*appsvc.RunReport](nil),
+		Lanes:     ui.NewSignalFunc(map[string]LaneProgress{}, maps.Equal),
+		DoneFlash: ui.NewSignal(0),
+	}
+}
+
+// CanStart busy 期间不可起步（内部读 Phase，绑定内调用即跟随）。
+func (r *RunState) CanStart() bool {
+	p := r.Phase.Get()
+	return p == RunIdle || p == RunDone
+}
+
+// reset 进入 preparing：清空上轮预览 / 报告 / 轨道 / 闪示（相位最后置，让读到的已是重置后的值）。
+func (r *RunState) reset(src RunSource) {
+	r.cancelDone()
+	r.Source.Set(src)
+	r.Total.Set(0)
+	r.Preview.Set(nil)
+	r.Report.Set(nil)
+	r.Lanes.Set(map[string]LaneProgress{})
+	r.DoneFlash.Set(0)
+	r.Phase.Set(RunPreparing)
+}
+
+func previewTotal(p *appsvc.RunPreview) int {
+	n := 0
+	for _, t := range p.Targets {
+		n += t.Items
+	}
+	return n
+}
+
+// StartAll 库卡主按钮：全量轮。
+func (r *RunState) StartAll(c *ui.Context, a *AppState) {
+	if !r.CanStart() {
+		return
+	}
+	r.reset(RunAll)
+	Go(c, func() (*appsvc.RunPreview, error) {
+		p, err := a.Backend.PrepareRun()
+		return &p, err
+	}, func(p *appsvc.RunPreview, err error) {
+		if err != nil {
+			r.fail(c, a, err)
+			return
+		}
+		r.ready(c, p)
+	})
+}
+
+// StartStaged 暂存条「同步」：先逐个否决配对（RejectPairing）、再保留差异
+// （KeepDifference），最后勾选轮。前两类是「以后怎么判」的处置，不进本轮写入；
+// 每步失败即 toast 停止（此前已处置的项已从表摘除）。
+func (r *RunState) StartStaged(c *ui.Context, a *AppState) {
+	if !r.CanStart() {
+		return
+	}
+	entries := a.Staged.All()
+	var rejects, keeps, rest []StagedEntry
+	for _, e := range entries {
+		switch e.Action {
+		case StageReject:
+			rejects = append(rejects, e)
+		case StageKeep:
+			keeps = append(keeps, e)
+		default:
+			rest = append(rest, e)
+		}
+	}
+	r.execStaged = entries
+	sel := make([]appsvc.Selection, 0, len(rest))
+	for _, e := range rest {
+		sel = append(sel, appsvc.Selection{Kind: e.Kind, ContentKey: e.ContentKey, Winner: e.Winner})
+	}
+	r.rejectStaged(c, a, rejects, keeps, sel, 0)
+}
+
+// rejectStaged 逐个否决配对：每个后端调用上 goroutine，串行推进（settled = 已否决数）。
+func (r *RunState) rejectStaged(c *ui.Context, a *AppState, rejects, keeps []StagedEntry, sel []appsvc.Selection, settled int) {
+	if len(rejects) > 0 {
+		e := rejects[0]
+		GoErr(c, func() error { return a.Backend.RejectPairing(e.Kind, e.ContentKey) }, func(err error) {
+			if err != nil {
+				a.Toast(c, ToastErr, err.Error())
+				return
+			}
+			a.Staged.Remove(e.Kind, e.ContentKey)
+			r.rejectStaged(c, a, rejects[1:], keeps, sel, settled+1)
+		})
+		return
+	}
+	if settled > 0 {
+		a.Bump()
+		a.Toast(c, ToastOK, T(a.Lang.Get(), "decide.rejected"))
+	}
+	if len(keeps) > 0 {
+		ks := make([]appsvc.Selection, 0, len(keeps))
+		for _, k := range keeps {
+			ks = append(ks, appsvc.Selection{Kind: k.Kind, ContentKey: k.ContentKey})
+		}
+		GoErr(c, func() error { return a.Backend.KeepDifference(ks) }, func(err error) {
+			if err != nil {
+				a.Toast(c, ToastErr, err.Error())
+				return
+			}
+			for _, k := range keeps {
+				a.Staged.Remove(k.Kind, k.ContentKey)
+			}
+			a.Bump()
+			r.prepareStaged(c, a, sel, settled+len(keeps))
+		})
+		return
+	}
+	r.prepareStaged(c, a, sel, settled)
+}
+
+// prepareStaged 勾选轮：无剩余勾选直接闪示，否则 PrepareSelected。
+func (r *RunState) prepareStaged(c *ui.Context, a *AppState, sel []appsvc.Selection, settled int) {
+	if len(sel) == 0 {
+		r.flashDone(c, settled)
+		return
+	}
+	r.reset(RunSelection)
+	Go(c, func() (*appsvc.RunPreview, error) {
+		p, err := a.Backend.PrepareSelected(sel)
+		return &p, err
+	}, func(p *appsvc.RunPreview, err error) {
+		if err != nil {
+			r.fail(c, a, err)
+			return
+		}
+		r.ready(c, p)
+	})
+}
+
+// ready 预览就绪：合计写入项；0 项时「已是最新」约 2 秒回 idle。
+func (r *RunState) ready(c *ui.Context, p *appsvc.RunPreview) {
+	total := previewTotal(p)
+	r.Preview.Set(p)
+	r.Total.Set(total)
+	r.Phase.Set(RunReady)
+	if total == 0 {
+		c.After(2*time.Second, func() {
+			if r.Phase.Peek() == RunReady && r.Total.Peek() == 0 {
+				r.Phase.Set(RunIdle)
+				r.Preview.Set(nil)
+			}
+		})
+	}
+}
+
+// Confirm 二步确认：ready → committing → CommitRun → done；BaselineError 走 toast。
+func (r *RunState) Confirm(c *ui.Context, a *AppState) {
+	p := r.Preview.Peek()
+	if r.Phase.Peek() != RunReady || p == nil {
+		return
+	}
+	runID, source := p.RunID, r.Source.Peek()
+	r.Phase.Set(RunCommitting)
+	Go(c, func() (*appsvc.RunReport, error) {
+		rep, err := a.Backend.CommitRun(runID)
+		return &rep, err
+	}, func(rep *appsvc.RunReport, err error) {
+		if err != nil {
+			r.fail(c, a, err)
+			return
+		}
+		if rep.BaselineError != "" {
+			a.Toast(c, ToastErr, rep.BaselineError)
+		}
+		r.Report.Set(rep)
+		r.Phase.Set(RunDone)
+		r.afterDone(c, a, source)
+		a.Bump()
+	})
+}
+
+// Cancel 取消：ready → 本地丢弃预览；preparing/committing → CancelRun（后端让在途
+// 调用以错误返回，经 fail 回 idle；CancelRun 只是置取消标志，可直接调）。
+func (r *RunState) Cancel(c *ui.Context, a *AppState) {
+	switch r.Phase.Peek() {
+	case RunReady:
+		r.Phase.Set(RunIdle)
+		r.Preview.Set(nil)
+		r.Total.Set(0)
+	case RunPreparing, RunCommitting:
+		a.Backend.CancelRun()
+	}
+}
+
+// fail 失败回 idle：toast + 清预览 / 报告 / 轨道。
+func (r *RunState) fail(c *ui.Context, a *AppState, err error) {
+	a.Toast(c, ToastErr, err.Error())
+	r.Preview.Set(nil)
+	r.Report.Set(nil)
+	r.Total.Set(0)
+	r.Lanes.Set(map[string]LaneProgress{})
+	r.Phase.Set(RunIdle)
+}
+
+func (r *RunState) cancelDone() {
+	if r.doneCancel != nil {
+		r.doneCancel()
+		r.doneCancel = nil
+	}
+}
+
+// flashDone 处置类（否决 / 保留）完成闪示「✓ n」，1.8 秒后回 idle。
+func (r *RunState) flashDone(c *ui.Context, n int) {
+	r.cancelDone()
+	r.Phase.Set(RunDone)
+	r.DoneFlash.Set(n)
+	r.doneCancel = c.After(1800*time.Millisecond, func() {
+		r.doneCancel = nil
+		r.Phase.Set(RunIdle)
+		r.DoneFlash.Set(0)
+	})
+}
+
+// afterDone 勾选轮完成：已执行的暂存项在 1.8 秒闪示后从表摘除并回 idle；全量轮不动暂存表。
+func (r *RunState) afterDone(c *ui.Context, a *AppState, source RunSource) {
+	if source != RunSelection {
+		return
+	}
+	keys := r.execStaged
+	r.execStaged = nil
+	r.cancelDone()
+	r.DoneFlash.Set(len(keys))
+	r.doneCancel = c.After(1800*time.Millisecond, func() {
+		r.doneCancel = nil
+		for _, k := range keys {
+			a.Staged.Remove(k.Kind, k.ContentKey)
+		}
+		r.Phase.Set(RunIdle)
+		r.DoneFlash.Set(0)
+	})
+}
+
+// 阶段 → 轨道比例区间：收集三段 / 写入五段（进度单调不减）。
+var (
+	pullStages  = map[string][2]float32{"project": {0, 1.0 / 3}, "apply": {1.0 / 3, 2.0 / 3}, "adopt": {2.0 / 3, 1}}
+	writeStages = map[string][2]float32{"guard": {0, 0.2}, "backup": {0.2, 0.4}, "link": {0.4, 0.6}, "write": {0.6, 0.8}, "verify": {0.8, 1}}
+)
+
+// HandleProgress 连线进度分派（主线程；ev.ForkID 空 = 全局步序事件，忽略）：
+// preparing 记 pull、committing 记 write，按阶段区间折算，只前进不后退。
+// 每次更新都换新 map（signal 以 maps.Equal 判等）。
+func (r *RunState) HandleProgress(ev appsvc.ProgressEvent) {
+	if ev.ForkID == "" {
+		return
+	}
+	stages, pull := writeStages, false
+	switch r.Phase.Peek() {
+	case RunPreparing:
+		stages, pull = pullStages, true
+	case RunCommitting:
+	default:
+		return
+	}
+	from, ok := stages[ev.Stage]
+	if !ok {
+		return
+	}
+	frac := float32(0)
+	if ev.Total > 0 {
+		frac = min(1, float32(ev.Current)/float32(ev.Total))
+	}
+	next := from[0] + (from[1]-from[0])*frac
+	lanes := maps.Clone(r.Lanes.Peek())
+	lane := lanes[ev.ForkID]
+	if pull {
+		if next <= lane.Pull {
+			return
+		}
+		lane.Pull = next
+	} else {
+		if next <= lane.Write {
+			return
+		}
+		lane.Write = next
+	}
+	lanes[ev.ForkID] = lane
+	r.Lanes.Set(lanes)
+}
