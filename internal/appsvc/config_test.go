@@ -147,3 +147,27 @@ func TestConfigDiscoverAppendIgnoreAndRegister(t *testing.T) {
 		t.Fatal("重载后 delta 应在配置中")
 	}
 }
+
+func TestConfigAdvancedDebugLogRoundtrip(t *testing.T) {
+	dir := t.TempDir()
+	c, err := loadSyncConfig(dir)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if c.advanced().DebugLog {
+		t.Fatal("默认不应开启 DebugLog")
+	}
+	if err := c.mutateAdvanced(func(a *advancedConfig) error {
+		a.DebugLog = true
+		return nil
+	}); err != nil {
+		t.Fatalf("mutateAdvanced: %v", err)
+	}
+	c2, err := loadSyncConfig(dir)
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if !c2.advanced().DebugLog {
+		t.Fatal("重载后 DebugLog 应保持开启")
+	}
+}

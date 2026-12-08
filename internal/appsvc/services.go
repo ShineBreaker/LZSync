@@ -219,6 +219,8 @@ type SettingsInfo struct {
 	GuardExtra map[string][]string
 	// BaselineFork 基准端（设置页可改，收件箱外环 + 冲突处置默认参照）。
 	BaselineFork string
+	// LogFilePath 当日落盘日志文件路径（<dataDir>/logs/lzsync-YYYYMMDD.log；未落盘为空）。
+	LogFilePath string
 }
 
 // LibraryService 库管理（§6.1）。
@@ -369,6 +371,8 @@ type AdvancedSettings struct {
 	// IniKeys game.ini 共有键目录（只读，渲染用）：全部可开关的键、
 	// 红灯标注与默认批大小等不在此。按字母序。
 	IniKeys []IniKeyInfo `json:"IniKeys"`
+	// DebugLog 是否开启 [DEBUG] 详尽日志（运行期即时生效，同时受 LZSYNC_DEBUG=1 覆盖）。
+	DebugLog bool `json:"DebugLog"`
 }
 
 // IniKeyInfo game.ini 键目录项。

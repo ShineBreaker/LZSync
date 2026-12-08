@@ -170,6 +170,12 @@ func newRealBackend(deps Deps, prog ProgressSink) (*Backend, error) {
 		Mode:     "real",
 		Reason:   "",
 	}
+	forkList := make([]string, 0, len(reg.all()))
+	for _, r := range reg.all() {
+		role, _ := cfg.role(r.ForkID)
+		forkList = append(forkList, fmt.Sprintf("%s(pull=%v,write=%v)", r.ForkID, role.Source, role.Target))
+	}
+	logbuf.Infof("真实后端就绪：dataDir=%s forks=[%s] debug=%v", deps.DataDir, strings.Join(forkList, ", "), logbuf.DebugEnabled())
 	return b, nil
 }
 
@@ -1173,6 +1179,7 @@ func (s *realSync) Cancel() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.cancel != nil {
+		logbuf.Infof("sync: 用户请求取消当前任务（kind=%s fork=%s）", s.status.Kind, s.status.ForkID)
 		s.cancel()
 	}
 }
@@ -1203,7 +1210,12 @@ func (s *realSync) RestoreBackup(forkID, backupPath string) error {
 	if err := s.dRunner().CheckTargetAvailable(ref); err != nil {
 		return err
 	}
-	return s.deps.Backups.Restore(backupPath, ref.RealmPath)
+	if err := s.deps.Backups.Restore(backupPath, ref.RealmPath); err != nil {
+		logbuf.Errorf("restore: %s 还原失败（%s）: %v", forkID, backupPath, err)
+		return err
+	}
+	logbuf.Infof("restore: %s 已从 %s 还原", forkID, filepath.Base(backupPath))
+	return nil
 }
 
 func (s *realSync) cRunner() *collect.Runner {
@@ -1385,6 +1397,7 @@ func applyAdvanced(deps *Deps, a advancedConfig) {
 		}
 	}
 	inisettings.SetUserDisabled(a.IniKeysDisabled)
+	logbuf.SetDebug(a.DebugLog || logbuf.EnvDebug())
 }
 
 // iniKeysCatalog game.ini 键目录：全部共有键，标注红灯（四端任一红灯即
@@ -1420,6 +1433,7 @@ func (s *realSettings) GetAdvanced() (AdvancedSettings, error) {
 		BatchSizes:      a.BatchSizes,
 		IniKeysDisabled: a.IniKeysDisabled,
 		IniKeys:         iniKeysCatalog(disabled),
+		DebugLog:        a.DebugLog,
 	}, nil
 }
 
@@ -1468,11 +1482,13 @@ func (s *realSettings) SetAdvanced(a AdvancedSettings) error {
 		cfg.LinkMode = string(filestore.LinkPolicy(a.LinkMode))
 		cfg.BatchSizes = cloneAdvanced(advancedConfig{BatchSizes: a.BatchSizes}).BatchSizes
 		cfg.IniKeysDisabled = append([]string(nil), a.IniKeysDisabled...)
+		cfg.DebugLog = a.DebugLog
 		return nil
 	}); err != nil {
 		return err
 	}
 	applyAdvanced(&s.deps, s.cfg.advanced())
+	logbuf.Infof("settings: 高级设置已更新（debug=%v linkMode=%s backupKeep=%d）", a.DebugLog, a.LinkMode, a.BackupKeep)
 	return nil
 }
 
@@ -1497,6 +1513,7 @@ func (s *realSettings) Get() (SettingsInfo, error) {
 		LinkNote:     "按 §5.3 自动分级：符号链接 → 硬链接（同卷）→ 复制兜底；探测不可用时逐级降级",
 		NativeLibOK:  true,
 		BaselineFork: s.cfg.baseline(),
+		LogFilePath:  logbuf.FilePath(),
 	}
 	if lib, err := realmc.Load(); err == nil {
 		info.NativeLibPath, info.NativeLibVersion = lib.Path(), lib.Version()

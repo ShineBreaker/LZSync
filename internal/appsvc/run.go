@@ -18,6 +18,7 @@ import (
 	"lzsync/internal/deploy"
 	"lzsync/internal/forks"
 	"lzsync/internal/hub"
+	"lzsync/internal/logbuf"
 )
 
 // PendingSummary 一轮同步的待处理计数（§0-B4/B5/B6：绝不自动落地的行）。
@@ -157,7 +158,13 @@ func (s *realSync) PrepareSelected(sel []Selection) (RunPreview, error) {
 }
 
 func (s *realSync) prepareRun(ctx context.Context, sel []Selection) (RunPreview, error) {
+	startedAt := time.Now()
+	modeLabel := "全量"
+	if sel != nil {
+		modeLabel = fmt.Sprintf("勾选(%d项)", len(sel))
+	}
 	if err := s.begin("run", ""); err != nil {
+		logbuf.Warnf("sync: 预演被拒（%s）: %v", modeLabel, err)
 		return RunPreview{}, err
 	}
 	defer s.finish()
@@ -186,6 +193,16 @@ func (s *realSync) prepareRun(ctx context.Context, sel []Selection) (RunPreview,
 			role ForkRole
 		}{ref, role})
 	}
+	logbuf.Infof("sync: 开始预演 [%s] 参与端=%d 目标交集=%v gameIni=%v", modeLabel, len(parts), intersection, wantGameIni)
+	if sel != nil {
+		for i, sl := range sel {
+			if i >= 20 {
+				logbuf.Debugf("sync: 勾选明细（其余 %d 项省略）", len(sel)-i)
+				break
+			}
+			logbuf.Debugf("sync: sel[%d] kind=%s key=%s winner=%q", i, sl.Kind, hashPrefixFor(sl.ContentKey), sl.Winner)
+		}
+	}
 
 	run := &preparedRun{
 		plans:          map[string]*deploy.Plan{},
@@ -211,6 +228,7 @@ func (s *realSync) prepareRun(ctx context.Context, sel []Selection) (RunPreview,
 		run.modes[p.ref.ForkID] = collectMode(p.role)
 		if err := s.guardClear(p.ref.ForkID); err != nil {
 			run.skipped[p.ref.ForkID] = fmt.Sprintf("游戏运行中：%s", err.Error())
+			logbuf.Warnf("sync: 跳过 %s（%s）", p.ref.ForkID, run.skipped[p.ref.ForkID])
 			continue
 		}
 		opts := collect.Options{
@@ -218,6 +236,7 @@ func (s *realSync) prepareRun(ctx context.Context, sel []Selection) (RunPreview,
 			Kinds:   kinds,
 			GameIni: wantGameIni, // 仅目标端也收 ini 快照（v(t) 与基线输入，读侧不改文件）
 		}
+		collectAt := time.Now()
 		s.prog(ProgressEvent{Service: "run", Stage: string(collect.StageProject), ForkID: p.ref.ForkID, At: time.Now(),
 			Message: fmt.Sprintf("开始收集 %s", p.ref.ForkID)})
 		cr, err := s.cRunner().CollectWith(ctx, p.ref, opts, func(stage collect.Stage, current, total int) {
@@ -226,8 +245,11 @@ func (s *realSync) prepareRun(ctx context.Context, sel []Selection) (RunPreview,
 		})
 		if err != nil {
 			run.skipped[p.ref.ForkID] = err.Error() // 收集失败的端不写（presence 失真）
+			logbuf.Errorf("sync: 收集 %s 失败（%s）：%v", p.ref.ForkID, time.Since(collectAt).Round(time.Millisecond), err)
 			continue
 		}
+		logbuf.Debugf("sync: 收集 %s 完成（%s, mode=%v, entities=%v, skips=%d）",
+			p.ref.ForkID, time.Since(collectAt).Round(time.Millisecond), run.modes[p.ref.ForkID], cr.Entities, len(cr.Skips))
 		run.collectReports[p.ref.ForkID] = &cr
 		run.fresh[p.ref.ForkID] = true
 		if s.deps.GameIni != nil && wantGameIni {
@@ -250,6 +272,7 @@ func (s *realSync) prepareRun(ctx context.Context, sel []Selection) (RunPreview,
 	}
 	outcome, err := runDecisions(ctx, &s.deps, sourceIDs, intersection, live, kinds, wantGameIni, run.freshIni)
 	if err != nil {
+		logbuf.Errorf("sync: 三方判定失败：%v", err)
 		return RunPreview{}, fmt.Errorf("三方判定: %w", err)
 	}
 	run.units, run.decs, run.pending = outcome.units, outcome.decs, outcome.pending
@@ -288,7 +311,11 @@ func (s *realSync) prepareRun(ctx context.Context, sel []Selection) (RunPreview,
 		}
 		resolvedPlans, resolvedIni, forced, rejects, err := s.resolveSel(ctx, resolved, outcome)
 		if err != nil {
+			logbuf.Errorf("sync: 勾选处置装配失败：%v", err)
 			return RunPreview{}, fmt.Errorf("处置装配: %w", err)
+		}
+		for k, reason := range rejects {
+			logbuf.Warnf("sync: 勾选处置被拒 key=%s reason=%s", k, reason)
 		}
 		for t, m := range resolvedIni {
 			if run.ini[t] == nil {
@@ -382,6 +409,30 @@ func (s *realSync) prepareRun(ctx context.Context, sel []Selection) (RunPreview,
 	s.mu.Lock()
 	s.runs = map[string]*preparedRun{runID: run} // 只保留最新一轮
 	s.mu.Unlock()
+	totalItems := 0
+	var targetBriefs []string
+	for _, tp := range targets {
+		totalItems += tp.Items
+		targetBriefs = append(targetBriefs, fmt.Sprintf("%s=%d", tp.ForkID, tp.Items))
+		if logbuf.DebugEnabled() {
+			logbuf.Debugf("sync: 预览 %s items=%d breakdown=%v", tp.ForkID, tp.Items, tp.Breakdown)
+			if plan := run.plans[tp.ForkID]; plan != nil {
+				skipReasons := map[string]int{}
+				for _, it := range plan.Items {
+					if it.Action == deploy.ActionSkip {
+						skipReasons[it.SkipReason]++
+					}
+				}
+				if len(skipReasons) > 0 {
+					logbuf.Debugf("sync: 预览 %s 跳过原因=%v", tp.ForkID, skipReasons)
+				}
+			}
+		}
+	}
+	logbuf.Infof("sync: 预演完成 [%s] runID=%s 耗时=%s 可写入=%d [%s] 跳过端=%d 待处理(冲突=%d 待确认=%d 恢复=%d)",
+		modeLabel, runID, time.Since(startedAt).Round(time.Millisecond), totalItems,
+		strings.Join(targetBriefs, ", "), len(skipped),
+		run.pending.Conflicts, run.pending.NeedsConfirm, run.pending.Restore)
 	return RunPreview{RunID: runID, Targets: targets, Skipped: skipped, Pending: run.pending}, nil
 }
 
@@ -390,8 +441,10 @@ func (s *realSync) prepareRun(ctx context.Context, sel []Selection) (RunPreview,
 // Source 端中挑最新快照）→ 对写入成功的目标端按原 Mode 重收集刷新快照。
 // 未知/过期 runID → 错误「请重新同步」。
 func (s *realSync) CommitRun(runID string) (RunReport, error) {
+	startedAt := time.Now()
 	// 先拿忙锁再消费 runID——busy 时直接报错而非把计划删掉丢掉。
 	if err := s.begin("run", ""); err != nil {
+		logbuf.Warnf("sync: 执行被拒 runID=%s: %v", runID, err)
 		return RunReport{}, err
 	}
 	defer s.finish()
@@ -402,8 +455,10 @@ func (s *realSync) CommitRun(runID string) (RunReport, error) {
 	}
 	s.mu.Unlock()
 	if !ok {
+		logbuf.Warnf("sync: 执行计划不存在或已过期 runID=%s", runID)
 		return RunReport{}, errors.New("appsvc: 本轮同步计划已失效或不存在，请重新同步")
 	}
+	logbuf.Infof("sync: 开始写入 runID=%s 参与端=%v", runID, run.order)
 	ctx, cancel := context.WithCancel(context.Background())
 	s.setCancel(cancel)
 	defer cancel()
@@ -473,12 +528,21 @@ func (s *realSync) CommitRun(runID string) (RunReport, error) {
 				// realm 投放失败 → 本端不做 ini、不重收集、基线不动。
 				fr.Error = derr.Error()
 				fresh[fid] = false
+				logbuf.Errorf("sync: 投放到 %s 失败：%v", fid, derr)
 				report.Forks = append(report.Forks, fr)
 				continue
 			}
 			// 单项级批失败（干净回滚，其他板块已继续）：已提交批照常重收集
 			// 与推进基线，失败事实进 ForkRunReport.Error 让主页面可见。
-			addError(rep.PartialFailureSummary())
+			if partial := rep.PartialFailureSummary(); partial != "" {
+				logbuf.Errorf("sync: 投放到 %s 部分批次失败：%s", fid, partial)
+				for _, fb := range rep.FailedBatches {
+					logbuf.Errorf("sync:   失败批 #%d（%d项）: %s", fb.BatchIndex, len(fb.Items), fb.Reason)
+				}
+				addError(partial)
+			}
+			logbuf.Infof("sync: 投放到 %s 完成（写入=%d 跳过类=%d 失败批=%d 备份=%s）",
+				fid, len(rep.Applied), len(rep.Skipped), len(rep.FailedBatches), rep.BackupPath)
 			realmOK = true
 			report.Pending.Unsupported += intersectionSkipCount(rep)
 		}
@@ -501,6 +565,7 @@ func (s *realSync) CommitRun(runID string) (RunReport, error) {
 					freshIni[fid] = true
 				}
 			} else {
+				logbuf.Errorf("sync: %s 写入 game.ini 失败：%v", fid, gerr)
 				addError(gerr.Error())
 				freshIni[fid] = false // ini 写入失败 → 该端 ini 基线不动
 			}
@@ -534,6 +599,7 @@ func (s *realSync) CommitRun(runID string) (RunReport, error) {
 				fr.Collect = &cr
 			} else {
 				fresh[fid] = false // 重收集失败 → 最终值不可信，基线不动
+				logbuf.Errorf("sync: %s 投放成功但重收集失败：%v", fid, cerr)
 				addError(fmt.Sprintf("投放成功但重收集失败：%s", cerr.Error()))
 			}
 		}
@@ -560,8 +626,23 @@ func (s *realSync) CommitRun(runID string) (RunReport, error) {
 		return fresh
 	}, only != nil, time.Now().UnixMilli())
 	if err := s.deps.Hub.AdvanceBaselines(ctx, rows); err != nil {
+		logbuf.Errorf("sync: 基线推进失败：%v", err)
 		report.BaselineError = err.Error()
 	}
+	appliedTotal, errForks, skipForks := 0, 0, 0
+	for _, fr := range report.Forks {
+		if fr.Deploy != nil {
+			appliedTotal += len(fr.Deploy.Applied)
+		}
+		if fr.Error != "" {
+			errForks++
+		}
+		if fr.Skipped {
+			skipForks++
+		}
+	}
+	logbuf.Infof("sync: 写入结束 runID=%s 耗时=%s 写入=%d 出错端=%d 跳过端=%d baselineErr=%q",
+		runID, time.Since(startedAt).Round(time.Millisecond), appliedTotal, errForks, skipForks, report.BaselineError)
 	return report, nil
 }
 
@@ -582,7 +663,12 @@ func (s *realSync) RejectPairing(kind hub.EntityKind, contentKey string) error {
 	if ik == "" {
 		return fmt.Errorf("appsvc: 谱面集 %s 未注册身份键（快照可能已过期，请刷新）", hashPrefixFor(contentKey))
 	}
-	return s.deps.Hub.RejectIdentity(context.Background(), ik)
+	if err := s.deps.Hub.RejectIdentity(context.Background(), ik); err != nil {
+		logbuf.Errorf("sync: 否决配对失败 key=%s ik=%s: %v", hashPrefixFor(contentKey), ik, err)
+		return err
+	}
+	logbuf.Infof("sync: 已否决弱键配对 key=%s ik=%s", hashPrefixFor(contentKey), ik)
+	return nil
 }
 
 // hashPrefixFor 内容键前缀（报告锚点，与 deploy.hashPrefix 同形）。
@@ -672,7 +758,12 @@ func (s *realSync) KeepDifference(sel []Selection) error {
 		}
 		return live
 	}, true, time.Now().UnixMilli())
-	return s.deps.Hub.AdvanceBaselines(ctx, baseRows)
+	if err := s.deps.Hub.AdvanceBaselines(ctx, baseRows); err != nil {
+		logbuf.Errorf("sync: 保留差异失败（%d项）: %v", len(sel), err)
+		return err
+	}
+	logbuf.Infof("sync: 已保留差异（%d项 → %d条基线）", len(sel), len(baseRows))
+	return nil
 }
 
 // suRows 勾选轮的基线推进面：只含勾选单位（未勾选的冲突保持冻结）。

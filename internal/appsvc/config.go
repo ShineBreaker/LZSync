@@ -94,6 +94,8 @@ type advancedConfig struct {
 	// 此面；只能减不能加——加键意味着把四端共有集之外/红灯键拉进同步
 	// 面，S10 不允许。
 	IniKeysDisabled []string `json:"ini_keys_disabled,omitempty"`
+	// DebugLog 开启详尽调试日志（[DEBUG] 级别：逐端项数、勾选明细、跳过原因）。
+	DebugLog bool `json:"debug_log,omitempty"`
 }
 
 // configStore 同步范围配置的持久化载体（Deps.DataDir/config.json）。

@@ -65,16 +65,19 @@ func assembleBackend(prog appsvc.ProgressSink) *appsvc.Backend {
 	logbuf.Install()
 
 	if os.Getenv("LZSYNC_MOCK") != "" {
+		logbuf.Infof("启动后端：LZSYNC_MOCK=1 强制 Mock 模式")
 		return appsvc.NewMockBackend("mock", "LZSYNC_MOCK=1 强制 Mock 后端（M-4 开发模式）", prog)
 	}
 
 	deps, err := openDeps()
 	if err != nil {
+		logbuf.Errorf("数据目录装配失败，已降级 Mock：%v", err)
 		return appsvc.NewMockBackend("mock-fallback",
 			fmt.Sprintf("数据目录装配失败，已降级 Mock：%s", err), prog)
 	}
 	backend, err := appsvc.NewRealBackend(deps, prog)
 	if err != nil {
+		logbuf.Errorf("真实后端不可用，已降级 Mock：%v", err)
 		return appsvc.NewMockBackend("mock-fallback",
 			fmt.Sprintf("真实后端不可用（P-2 降级）：%s", err), prog)
 	}
@@ -89,6 +92,11 @@ func openDeps() (appsvc.Deps, error) {
 	}
 	if err := os.MkdirAll(dataDir, 0o755); err != nil {
 		return appsvc.Deps{}, fmt.Errorf("创建数据目录 %s: %w", dataDir, err)
+	}
+	if logPath, _, lErr := logbuf.InstallFile(filepath.Join(dataDir, "logs")); lErr != nil {
+		logbuf.Warnf("日志文件初始化失败（仅保留进程内日志）: %v", lErr)
+	} else if logPath != "" {
+		logbuf.Infof("日志文件已就绪：%s（debug=%v）", logPath, logbuf.DebugEnabled())
 	}
 	h, err := hub.Open(filepath.Join(dataDir, "hub.db"))
 	if err != nil {

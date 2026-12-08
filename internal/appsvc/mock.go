@@ -1049,6 +1049,7 @@ func (b *mockBackend) Get() (SettingsInfo, error) {
 		NativeLibOK:  false,
 		NativeLibErr: "Mock 后端不加载 native 库（M-4 冒烟模式）",
 		BaselineFork: b.getBaseline(),
+		LogFilePath:  "/mock/data/logs/lzsync-mock.log",
 	}, nil
 }
 
@@ -1063,6 +1064,7 @@ func (b *mockBackend) GetAdvanced() (AdvancedSettings, error) {
 		BatchSizes:      map[string]int{},
 		IniKeysDisabled: []string{"SavePassword", "Skin"},
 		IniKeys:         iniKeysCatalog(disabled),
+		DebugLog:        b.advanced.DebugLog,
 	}, nil
 }
 
