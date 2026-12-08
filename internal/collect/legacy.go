@@ -13,6 +13,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"io/fs"
 	"math"
 	"os"
@@ -45,7 +46,11 @@ func (r *Runner) collectLegacyWith(ctx context.Context, target forks.LibraryRef,
 	if err := r.deps.Guard.EnsureClearFork(target.ForkID); err != nil {
 		return report, err
 	}
-	snap, err := legacyProject(target.DataDir, prog)
+	var store *filestore.Store
+	if r.deps.Files != nil {
+		store = r.deps.Files.Store
+	}
+	snap, err := legacyProject(target.DataDir, store, prog)
 	if err != nil {
 		return report, fmt.Errorf("collect: stable 投影 %s: %w", target.DataDir, err)
 	}
@@ -139,6 +144,15 @@ func (r *Runner) adoptLegacyFiles(root string, mode Mode) legacyAdoptStats {
 			}
 			switch mode {
 			case ModeFull:
+				// 已是指向仓内有效常规文件的符号链接：与 realm 端 AdoptDir 的
+				// 幂等快路径对齐，跳过 AdoptFile 里的全量 Store.Verify 复算
+				//（仓文件写入即校验、内容寻址不可变；悬空或外指链接仍落
+				// AdoptFile 暴露）。
+				if _, ok := storeSymlinkHash(path, r.deps.Files.Store); ok {
+					stats.adopted++
+					stats.modes[filestore.LinkSymlink]++
+					return nil
+				}
 				linkMode, aerr := r.deps.Files.AdoptFile(path)
 				if aerr != nil {
 					stats.skipped++
@@ -179,7 +193,7 @@ func (r *Runner) adoptLegacyFiles(root string, mode Mode) legacyAdoptStats {
 //   - osu!.db → 难度补充字段（MD5、星数、AR/CS/HP/OD、音频名等），
 //     解析失败只计数不阻断（目录扫描自足）；
 //   - collection.db → Collections。
-func legacyProject(root string, prog ProgressFunc) (hub.Snapshot, error) {
+func legacyProject(root string, store *filestore.Store, prog ProgressFunc) (hub.Snapshot, error) {
 	snap := hub.Snapshot{
 		ForkID:      "stable",
 		CollectedAt: time.Now().UTC(),
@@ -217,7 +231,7 @@ func legacyProject(root string, prog ProgressFunc) (hub.Snapshot, error) {
 		if prog != nil {
 			prog(StageProject, i, len(setDirs))
 		}
-		if bs := projectLegacySet(filepath.Join(songsDir, e.Name()), dbIndex[e.Name()], count); bs != nil {
+		if bs := projectLegacySet(filepath.Join(songsDir, e.Name()), dbIndex[e.Name()], store, count); bs != nil {
 			snap.BeatmapSets = append(snap.BeatmapSets, *bs)
 		}
 	}
@@ -248,7 +262,7 @@ func legacyProject(root string, prog ProgressFunc) (hub.Snapshot, error) {
 		if !e.IsDir() {
 			continue
 		}
-		if skin := projectLegacySkin(filepath.Join(skinsDir, e.Name()), e.Name(), count); skin != nil {
+		if skin := projectLegacySkin(filepath.Join(skinsDir, e.Name()), e.Name(), store, count); skin != nil {
 			snap.Skins = append(snap.Skins, *skin)
 		}
 	}
@@ -267,7 +281,7 @@ func legacyProject(root string, prog ProgressFunc) (hub.Snapshot, error) {
 // projectLegacySet 投影单个 Songs/ 集目录。dbRows 是 osu!.db 中 FolderName
 // 等于该目录名的难度行（可为空——投放后未导入、或 db 损坏）。返回 nil =
 // 该目录不是谱面集（无 .osu，已计数）。
-func projectLegacySet(dir string, dbRows []legacydb.BeatmapEntry, count func(string)) *hub.BeatmapSet {
+func projectLegacySet(dir string, dbRows []legacydb.BeatmapEntry, store *filestore.Store, count func(string)) *hub.BeatmapSet {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		count("集目录不可读")
@@ -374,16 +388,22 @@ func projectLegacySet(dir string, dbRows []legacydb.BeatmapEntry, count func(str
 	}
 
 	// Files = 目录内全部常规文件（Filename 为集内相对名，与 lazer 端
-	// RealmNamedFileUsage.Filename 同形态）。
+	// RealmNamedFileUsage.Filename 同形态）。已回链指向自有内容寻址仓
+	// 的符号链接直接 O(1) 取仓哈希，避免每轮全量重读数十 GB 媒体字节。
 	for _, n := range names {
 		var h string
 		if c, ok := contents[n]; ok {
 			h = fileSHA256Hex(c)
-		} else if content, rerr := os.ReadFile(filepath.Join(dir, n)); rerr == nil {
-			h = fileSHA256Hex(content)
 		} else {
-			count("集内文件不可读")
-			continue
+			p := filepath.Join(dir, n)
+			if sh, ok := storeSymlinkHash(p, store); ok {
+				h = sh
+			} else if sh, rerr := hashFileStream(p); rerr == nil {
+				h = sh
+			} else {
+				count("集内文件不可读")
+				continue
+			}
 		}
 		bs.Files = append(bs.Files, hub.NamedFile{Hash: h, Filename: n})
 	}
@@ -395,7 +415,7 @@ func projectLegacySet(dir string, dbRows []legacydb.BeatmapEntry, count func(str
 //（全部文件按相对路径排序，每项 "relpath\n"+文件 SHA-256 拼接后整体
 // SHA-256）——与 lazer 的 .ini+.json 哈希不同构，stable 皮肤作为该端
 // 变体自有其键（B2 各端分别存；跨端配对走 Name 弱键，stable-legacy §4）。
-func projectLegacySkin(dir, name string, count func(string)) *hub.Skin {
+func projectLegacySkin(dir, name string, store *filestore.Store, count func(string)) *hub.Skin {
 	if _, err := os.Stat(filepath.Join(dir, "skin.ini")); err != nil {
 		count("Skins/ 子目录无 skin.ini（非皮肤目录，跳过）")
 		return nil
@@ -413,13 +433,17 @@ func projectLegacySkin(dir, name string, count func(string)) *hub.Skin {
 		if d == nil || !isRegularOrLink(d.Type()) {
 			return nil
 		}
-		content, rerr := os.ReadFile(p)
-		if rerr != nil {
-			count("皮肤文件不可读（跳过该文件）")
-			return nil
+		h, ok := storeSymlinkHash(p, store)
+		if !ok {
+			var rerr error
+			h, rerr = hashFileStream(p)
+			if rerr != nil {
+				count("皮肤文件不可读（跳过该文件）")
+				return nil
+			}
 		}
 		rel, _ := filepath.Rel(dir, p)
-		files = append(files, skinFile{rel: rel, hash: fileSHA256Hex(content)})
+		files = append(files, skinFile{rel: rel, hash: h})
 		return nil
 	}); err != nil {
 		count("皮肤目录扫描失败")
@@ -592,4 +616,45 @@ func isRegularOrLink(t fs.FileMode) bool {
 func fileSHA256Hex(content []byte) string {
 	sum := sha256.Sum256(content)
 	return hex.EncodeToString(sum[:])
+}
+
+// hashFileStream 流式计算文件 SHA-256（避免大音频/视频文件整块读入内存）。
+func hashFileStream(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// storeSymlinkHash 检查 path 是否是指向自有内容寻址仓内有效常规文件的符号链接。
+// 仓内文件写入即校验、内容寻址不可变，命中时直接返回路径携带的 64 位 SHA-256，
+// 避免每轮同步重复读取数十 GB 媒体文件；悬空链接或外指链接一律返回 false。
+func storeSymlinkHash(path string, store *filestore.Store) (string, bool) {
+	if store == nil {
+		return "", false
+	}
+	info, err := os.Lstat(path)
+	if err != nil || info.Mode()&os.ModeSymlink == 0 {
+		return "", false
+	}
+	target, err := os.Readlink(path)
+	if err != nil {
+		return "", false
+	}
+	base := filepath.Base(target)
+	want := store.Path(base)
+	if want == "" || target != want {
+		return "", false
+	}
+	st, err := os.Stat(target)
+	if err != nil || !st.Mode().IsRegular() {
+		return "", false
+	}
+	return base, true
 }

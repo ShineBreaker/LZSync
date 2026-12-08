@@ -205,6 +205,61 @@ func TestLegacyCollectFullChain(t *testing.T) {
 	}
 }
 
+func TestStoreSymlinkHashFastPath(t *testing.T) {
+	dir := t.TempDir()
+	store, err := filestore.Open(filepath.Join(dir, "store"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(dir, "audio.mp3")
+	body := []byte("sample-audio-bytes")
+	if err := os.WriteFile(src, body, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Put(src); err != nil {
+		t.Fatal(err)
+	}
+	wantHash := fileSHA256Hex(body)
+	storePath := store.Path(wantHash)
+
+	// 1. 指向仓内有效常规文件的符号链接 → 直接 O(1) 返回仓哈希。
+	validLink := filepath.Join(dir, "valid.mp3")
+	if err := os.Symlink(storePath, validLink); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := storeSymlinkHash(validLink, store); !ok || got != wantHash {
+		t.Fatalf("有效仓链接 = (%q, %v)，期望 (%q, true)", got, ok, wantHash)
+	}
+
+	// 2. 普通文件 → 不走快路径。
+	if _, ok := storeSymlinkHash(src, store); ok {
+		t.Fatal("普通文件不应命中 storeSymlinkHash")
+	}
+
+	// 3. 外指符号链接（即使文件名长得像哈希）→ 不走快路径。
+	extTarget := filepath.Join(dir, wantHash)
+	if err := os.WriteFile(extTarget, []byte("other"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	extLink := filepath.Join(dir, "ext.mp3")
+	if err := os.Symlink(extTarget, extLink); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := storeSymlinkHash(extLink, store); ok {
+		t.Fatal("指向仓外的符号链接不应命中 storeSymlinkHash")
+	}
+
+	// 4. 悬空仓链接（目标文件被移除）→ 不走快路径，确保损坏能暴露。
+	danglingHash := fileSHA256Hex([]byte("missing-in-store"))
+	danglingLink := filepath.Join(dir, "dangling.mp3")
+	if err := os.Symlink(store.Path(danglingHash), danglingLink); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := storeSymlinkHash(danglingLink, store); ok {
+		t.Fatal("悬空仓链接不应命中 storeSymlinkHash")
+	}
+}
+
 func TestLegacyCollectRequiresDependencies(t *testing.T) {
 	root, _, _, _ := buildStableDir(t)
 	dir := t.TempDir()
