@@ -22,11 +22,11 @@ func (w *beatmapSetWriter) sameGuidSet(obj realmObjectPtr, bs hub.BeatmapSet) (b
 		return false, nil
 	}
 	want, err := parseGuid(bs.ID)
-	if err != nil {
-		return false, nil
+	if err != nil || want == ([16]byte{}) {
+		return false, nil // 载荷无 Guid（legacy 投影/夹具）：不按同对象处理
 	}
 	got, err := w.r.GetGuid(obj, key)
-	if err != nil {
+	if err != nil || got == ([16]byte{}) {
 		return false, nil
 	}
 	return got == want, nil

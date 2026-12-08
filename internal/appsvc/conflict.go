@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strings"
 
+	"lzsync/internal/deploy"
 	"lzsync/internal/hub"
 )
 
@@ -583,6 +584,32 @@ func comboSummary(set map[string]bool) string {
 // 冲突清单（ListConflicts）与 game.ini 冲突明细
 // ---------------------------------------------------------------------------
 
+// conflictUnsupported 该单位是否「全局交集不接受」而根本无法投放（无端可
+// 拍板）：键位按持有端投影试算 KeyBindingIntersectionReject（端专有动作号/
+// 端不具备键位表都会命中），规则集类按规则集名录（官方四集恒可解析）。
+// 这类单位只应出现在连线悬浮的不支持计数里，不进待处理（ui-spec §3.5）。
+func conflictUnsupported(uk unitKey, row *unitRow, in *decideInput) bool {
+	switch uk.kind {
+	case string(hub.KindKeyBinding):
+		for f, v := range row.cur {
+			var kb hub.KeyBinding
+			if json.Unmarshal([]byte(v.payload), &kb) != nil {
+				continue
+			}
+			return deploy.KeyBindingIntersectionReject(f, in.targets, kb) != ""
+		}
+	case string(hub.KindRulesetSetting):
+		if rn, _, _, err := decodeSettingKey(uk.identity); err == nil {
+			return deploy.RulesetIntersectionReject(rn, in.targets) != ""
+		}
+	case string(hub.KindModPreset):
+		if rsn, _, err := decodePresetKey(uk.identity); err == nil {
+			return deploy.RulesetIntersectionReject(rsn, in.targets) != ""
+		}
+	}
+	return false
+}
+
 // ListConflicts 全类冲突枚举（CompareService 实现）：快照态跑三方判定
 // （不跑收集——与 UnitConflict 同口径的「最近一轮同步后」数据），冲突/
 // 保护/异值单位 → 可处置行。收藏成员级冲突按收藏名归并为一行（处置
@@ -610,6 +637,9 @@ func (s *realCompare) ListConflicts() ([]ConflictRow, error) {
 		row := out.units[uk]
 		if row == nil {
 			continue // 纯基线残留单位（无 presence）——面板无可展示值
+		}
+		if conflictUnsupported(uk, row, out.in) {
+			continue // 全局交集不接受 = 无端可拍板，不进待处理（ui-spec §3.5）
 		}
 		cr := conflictRowFor(uk, row, out.in, sum, s.cfg.baseline())
 		if cr.ContentKey == "" {
