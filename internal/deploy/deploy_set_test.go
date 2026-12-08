@@ -1303,6 +1303,85 @@ func TestDeployBeatmapSetRulesetMissingScalarCols(t *testing.T) {
 	})
 }
 
+// TestDeployBeatmapSetVersionReplaceSameGuid 同 Guid 版本替换：同一谱面集在
+// 各端共享 BeatmapSet.ID，版本更新只改内容键——目标端那一行就是「新版本」
+// 对象，必须就地换内容（Hash/标量/Files/难度），不能新建（撞主键 1013）。
+func TestDeployBeatmapSetVersionReplaceSameGuid(t *testing.T) {
+	lib := mustLib(t)
+	ctx := context.Background()
+
+	seedV1, seedV2, err := fixture.VersionChangeSeeds()
+	if err != nil {
+		t.Fatalf("VersionChangeSeeds: %v", err)
+	}
+	v1, v2 := seedV1.BeatmapSets[0], seedV2.BeatmapSets[0]
+	// 关键：两版本共享同一集 Guid（真实数据的常态）。
+	sharedID := "71111111-2222-4333-8444-555555555556"
+	v1.ID, v2.ID = sharedID, sharedID
+	for i := range v2.Beatmaps {
+		v2.Beatmaps[i].ID = fmt.Sprintf("71333333-3333-4333-8333-3333333333%02d", i)
+	}
+
+	refB, err := fixture.Build(ctx, fixture.Spec{
+		ForkID: fixture.ForkDelta, SchemaVersion: fixture.VersionDelta,
+		DataDir: t.TempDir(), Seed: fixture.Seed{BeatmapSets: []hub.BeatmapSet{v1}, Files: seedV1.Files},
+	})
+	if err != nil {
+		t.Fatalf("fixture.Build(B): %v", err)
+	}
+	h := openMemHub(t)
+	applySnap(t, h, hub.Snapshot{ForkID: refB.ForkID, CollectedAt: t0, BeatmapSets: []hub.BeatmapSet{v1}})
+	applySnap(t, h, hub.Snapshot{ForkID: fixture.ForkLazer, CollectedAt: t0.Add(time.Hour),
+		BeatmapSets: []hub.BeatmapSet{v2}})
+
+	store, err := filestore.Open(filepath.Join(t.TempDir(), "store"))
+	if err != nil {
+		t.Fatalf("filestore.Open: %v", err)
+	}
+	fillStore(t, store, seedV2.Files)
+
+	plan, err := BuildPlan(ctx, h, refB, BuildOptions{Files: store})
+	if err != nil {
+		t.Fatalf("BuildPlan: %v", err)
+	}
+	report, err := NewRunner(Deps{Hub: h, Files: filestore.NewEngine(store)}).Deploy(ctx, plan, nil)
+	if err != nil {
+		t.Fatalf("Deploy: %v（report=%+v）", err, report)
+	}
+	if len(report.Applied) != 1 || report.Applied[0].Action != ActionVersionReplace {
+		t.Fatalf("Applied = %+v（期望 1 项 version-replace）", report.Applied)
+	}
+
+	withSetReader(t, lib, refB.RealmPath, func(sr *setReader) {
+		if got := classRowCount(t, sr, "BeatmapSet"); got != 1 {
+			t.Errorf("BeatmapSet 行数 = %d（期望 1——同 Guid 就地刷新不新增行）", got)
+		}
+		gotV2, ok := sr.readSetProjection(v2.Hash)
+		if !ok {
+			t.Fatal("就地刷新后读回缺新内容键的集行")
+		}
+		if gotV2.DeletePending {
+			t.Error("就地刷新后集行不应处于软删态")
+		}
+		assertSetDeepEqual(t, gotV2, v2, v2.OnlineID, false)
+		if _, old := sr.readSetProjection(v1.Hash); old {
+			t.Error("旧内容键不应再存在（同一行已换成新键）")
+		}
+		if got := classRowCount(t, sr, "Beatmap"); got != uint64(len(v2.Beatmaps)) {
+			t.Errorf("Beatmap 行数 = %d（期望 %d——旧难度已删，只留新版本难度）", got, len(v2.Beatmaps))
+		}
+	})
+
+	// 重续幂等：同计划重跑 → 现场已是新内容键，零 applied。
+	report2, err := NewRunner(Deps{Hub: h, Files: filestore.NewEngine(store)}).Deploy(ctx, plan, nil)
+	if err != nil {
+		t.Fatalf("重跑 Deploy: %v", err)
+	}
+	if len(report2.Applied) != 0 {
+		t.Errorf("重跑 Applied = %+v（期望零——已收敛）", report2.Applied)
+	}
+}
+
 // TestDeployBeatmapSetVersionReplace 版本更新分类（版本链尾 ≠ 目标
 // presence 版本，强键）→ ActionVersionReplace 计划项 → 投放落地 §5.4 三步
 // （本测试聚焦集行形态：新版本整链 + 旧集软删保留），重续幂等。

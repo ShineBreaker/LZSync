@@ -392,6 +392,16 @@ func (w *beatmapSetWriter) execVersionReplace(bs hub.BeatmapSet, oldKey string, 
 	}
 
 	defer w.r.ReleaseObject(oldRow)
+	// 同 Guid 版本就地刷新：同一谱面集在各端共享 BeatmapSet Guid，版本更新后
+	// 内容键变了但 Guid 不变——新建会撞主键（errno 1013）整批回滚。目标端那
+	// 一行本身就是「新版本」对象，故就地换内容（Hash/标量/Files/难度全换）。
+	if same, gerr := w.sameGuidSet(oldRow, bs); gerr == nil && same {
+		note, serr := w.replaceContentInPlace(oldRow, bs, scope)
+		if serr != nil {
+			return applied{}, skipStat{}, "", serr
+		}
+		return applied{action: ActionVersionReplace}, skipStat{}, note, nil
+	}
 	// ① 新版本整套（§5.4：以 origin_guid 新建全链，未变难度的 blob 由
 	// 链接先行保证幂等，§5.3）。
 	obj, err := w.createSet(bs, scope)

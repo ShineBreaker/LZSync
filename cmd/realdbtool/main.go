@@ -28,7 +28,7 @@ func main() {
 	var (
 		dataDir  = flag.String("data-dir", filepath.Join(home, ".local/share/lzsync-realdbtest"), "LZSync 自有数据目录（hub/store/snapshots/backups）")
 		dataRoot = flag.String("data-root", filepath.Join(home, ".local/share"), "fork 数据根")
-		phase    = flag.String("phase", "full", "scan|collect|compare|deploy|run|conflicts|verify|full")
+		phase    = flag.String("phase", "full", "scan|collect|compare|deploy|run|conflicts|resolve|verify|full")
 		forkList = flag.String("forks", "lazer,delta,g0v0", "收集顺序（逗号分隔）")
 		deployTo = flag.String("deploy-to", "delta", "投放目标 fork")
 		maxSets  = flag.Int("max-sets", 3, "计划中谱面集上限")
@@ -36,7 +36,10 @@ func main() {
 		maxScore = flag.Int("max-scores", 3, "计划中成绩上限")
 		confirm  = flag.Bool("confirm-write", false, "允许执行投放（写目标库）")
 		detail   = flag.Bool("detail", false, "conflicts 阶段打印逐项明细与待确认谱面集")
+		base     = flag.String("base", "lazer", "resolve 阶段的默认胜者端（以它当前值为准）")
+		override flagSet // -override "<标题子串>=<fork>"（可重复）
 	)
+	flag.Var(&override, "override", `resolve 阶段的例外胜者，形如 -override "Dance in the end=delta"（可重复）`)
 	flag.Parse()
 
 	b, closeHub, err := openBackend(*dataDir, *dataRoot)
@@ -72,6 +75,10 @@ func main() {
 		} else {
 			fmt.Println("[run] 未传 -confirm-write，跳过 CommitRun（准备阶段已完成）")
 		}
+	case "resolve":
+		// 一键拍板：全部冲突/待确认项按 -base（默认 lazer）取值，-override
+		// 为指定条目改换胜者端；经 PrepareSelected → CommitRun 真实落地。
+		doResolve(b, *base, []string(override), *confirm)
 	case "full":
 		doScan(b)
 		doCollect(b, strings.Split(*forkList, ","))
@@ -254,15 +261,8 @@ func skipNote(r appsvc.DiffRow) string {
 	return ""
 }
 
-// doPrepareRun 一轮同步准备段（§0.4 步骤 1-4 真链路）：逐端收集 → 三方
-// 判定 → 逐端计划计数与待处理计数打印。
-func doPrepareRun(b *appsvc.Backend) appsvc.RunPreview {
-	fmt.Println("===== R1) PrepareRun（收集+三方判定+逐端计划）=====")
-	pv, err := b.Sync.PrepareRun()
-	if err != nil {
-		fmt.Printf("[run] PrepareRun 失败：%v\n", err)
-		os.Exit(1)
-	}
+// printTargets 逐目标端打印计划项与分解（预演结果）。
+func printTargets(pv appsvc.RunPreview) {
 	sort.Slice(pv.Targets, func(i, j int) bool { return pv.Targets[i].ForkID < pv.Targets[j].ForkID })
 	for _, tp := range pv.Targets {
 		var bd []string
@@ -277,6 +277,18 @@ func doPrepareRun(b *appsvc.Backend) appsvc.RunPreview {
 	}
 	fmt.Printf("[pending] 冲突=%d 需确认=%d 恢复=%d 不支持=%d\n",
 		pv.Pending.Conflicts, pv.Pending.NeedsConfirm, pv.Pending.Restore, pv.Pending.Unsupported)
+}
+
+// doPrepareRun 一轮同步准备段（§0.4 步骤 1-4 真链路）：逐端收集 → 三方
+// 判定 → 逐端计划计数与待处理计数打印。
+func doPrepareRun(b *appsvc.Backend) appsvc.RunPreview {
+	fmt.Println("===== R1) PrepareRun（收集+三方判定+逐端计划）=====")
+	pv, err := b.Sync.PrepareRun()
+	if err != nil {
+		fmt.Printf("[run] PrepareRun 失败：%v\n", err)
+		os.Exit(1)
+	}
+	printTargets(pv)
 	if len(pv.Pending.ByKind) > 0 {
 		kinds := make([]string, 0, len(pv.Pending.ByKind))
 		for k := range pv.Pending.ByKind {
@@ -320,6 +332,24 @@ func doConflicts(b *appsvc.Backend, detail bool) {
 	sort.Strings(kinds)
 	for _, k := range kinds {
 		fmt.Printf("    %-18s %d (无 lazer=%d)\n", k, byKind[k], noLazerByKind[k])
+	}
+	// 基准端分布：默认勾选时按它入暂存（StageWinner），直接影响本轮写入。
+	baseDist := map[string]int{}
+	for _, r := range rows {
+		key := r.Kind + "|" + r.BaselineFork
+		if r.BaselineFork == "" {
+			key = r.Kind + "|(无)"
+		}
+		baseDist[key]++
+	}
+	bkeys := make([]string, 0, len(baseDist))
+	for k := range baseDist {
+		bkeys = append(bkeys, k)
+	}
+	sort.Strings(bkeys)
+	fmt.Println("--- 基准端分布 ---")
+	for _, k := range bkeys {
+		fmt.Printf("    %-28s %d\n", k, baseDist[k])
 	}
 	if detail {
 		fmt.Println("--- 全部 beatmap_set / ruleset_setting 冲突 ---")

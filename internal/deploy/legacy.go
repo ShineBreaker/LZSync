@@ -421,6 +421,12 @@ func (r *Runner) loadLegacySetPayload(ctx context.Context, item PlanItem) (hub.B
 	err := r.deps.Hub.DB().QueryRowContext(ctx,
 		`SELECT payload FROM beatmap_set WHERE content_hash=? AND superseded_by IS NULL`, item.ContentKey).Scan(&payload)
 	if errors.Is(err, sql.ErrNoRows) {
+		// 计划生成后 hub 版本链可能已推进（另一目标端写后重收集会把旧版链上去）：
+		// 内容键本身仍是用户拍板的那一版，按它直取而不因「不是链尾」失败。
+		err = r.deps.Hub.DB().QueryRowContext(ctx,
+			`SELECT payload FROM beatmap_set WHERE content_hash=?`, item.ContentKey).Scan(&payload)
+	}
+	if errors.Is(err, sql.ErrNoRows) {
 		return bs, fmt.Errorf("deploy: hub 缺谱面集行 %s（并发清除？）", item.ContentKey)
 	}
 	if err != nil {
