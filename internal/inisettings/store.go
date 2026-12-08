@@ -13,6 +13,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -82,6 +84,35 @@ func (s *Store) Load(forkID string) (map[string]string, time.Time, bool, error) 
 		return nil, time.Time{}, false, fmt.Errorf("inisettings: 解码 %s 快照: %w", forkID, err)
 	}
 	return snap.Keys, snap.CollectedAt, true, nil
+}
+
+// Epoch 返回快照目录的文件元数据指纹（供上层只读缓存做 O(1) 失效判定）。
+// 仅读目录项元数据（通常 ≤5 个文件），几十微秒完成，同时捕获进程内外改动。
+func (s *Store) Epoch() string {
+	if s == nil || s.Dir == "" {
+		return ""
+	}
+	entries, err := os.ReadDir(s.Dir)
+	if err != nil {
+		return ""
+	}
+	var b strings.Builder
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		b.WriteString(e.Name())
+		b.WriteByte(':')
+		b.WriteString(strconv.FormatInt(info.Size(), 10))
+		b.WriteByte(':')
+		b.WriteString(strconv.FormatInt(info.ModTime().UnixNano(), 10))
+		b.WriteByte(';')
+	}
+	return b.String()
 }
 
 // writeFileAtomic 是 S12 的文件级原子写原语：同目录临时文件 → rename

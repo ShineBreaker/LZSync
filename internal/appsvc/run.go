@@ -462,6 +462,7 @@ func (s *realSync) CommitRun(runID string) (RunReport, error) {
 		return RunReport{}, err
 	}
 	defer s.finish()
+	defer s.stats.invalidate("")
 	s.mu.Lock()
 	run, ok := s.runs[runID]
 	if ok {

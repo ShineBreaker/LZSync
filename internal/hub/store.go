@@ -38,6 +38,8 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("hub: 设置 busy_timeout: %w", err)
 	}
+	_, _ = db.Exec(`PRAGMA cache_size=-32768`)
+	_, _ = db.Exec(`PRAGMA temp_store=MEMORY`)
 	s := &Store{db: db}
 	if err := s.migrate(); err != nil {
 		db.Close()
@@ -104,6 +106,20 @@ func (s *Store) Close() error {
 // SQL 查询」）；一切写入必须走本包领域方法以维持事务纪律。
 func (s *Store) DB() *sql.DB {
 	return s.db
+}
+
+// Epoch 返回库数据变更代号（供上层只读缓存做 O(1) 失效判定）：
+//   - total_changes() 捕获本连接上一切写入（含经 DB() 的直写）；
+//   - PRAGMA data_version 捕获其他连接/外部进程的提交。
+func (s *Store) Epoch(ctx context.Context) (string, error) {
+	var changes, dataVer int64
+	if err := s.db.QueryRowContext(ctx, `SELECT total_changes()`).Scan(&changes); err != nil {
+		return "", fmt.Errorf("hub: 读 total_changes: %w", err)
+	}
+	if err := s.db.QueryRowContext(ctx, `PRAGMA data_version`).Scan(&dataVer); err != nil {
+		return "", fmt.Errorf("hub: 读 data_version: %w", err)
+	}
+	return strconv.FormatInt(changes, 10) + ":" + strconv.FormatInt(dataVer, 10), nil
 }
 
 // SchemaVersion 返回库内 meta 表记录的当前 schema 版本。

@@ -69,12 +69,23 @@ func (s *realCompare) allReconcileItems(ctx context.Context, target string) ([]h
 type registry struct {
 	mu   sync.Mutex
 	byID map[string]forks.LibraryRef
+	gen  uint64
+}
+
+func (r *registry) epoch() uint64 {
+	if r == nil {
+		return 0
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.gen
 }
 
 func (r *registry) put(ref forks.LibraryRef) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.byID[ref.ForkID] = ref
+	r.gen++
 }
 
 func (r *registry) get(forkID string) (forks.LibraryRef, bool) {
@@ -99,6 +110,7 @@ func (r *registry) remove(forkID string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	delete(r.byID, forkID)
+	r.gen++
 }
 
 // newRealBackend 构造真实后端：加载 native 库（P-2 判定）→ 载入同步范围
@@ -161,10 +173,11 @@ func newRealBackend(deps Deps, prog ProgressSink) (*Backend, error) {
 	if err := cmp.loadPersistedPlan(); err != nil {
 		return nil, err
 	}
+	dirStats := newDirStatsCache(deps.DataDir)
 	b := &Backend{
-		Library:  &realLibrary{deps: deps, reg: reg, cfg: cfg},
+		Library:  &realLibrary{deps: deps, reg: reg, cfg: cfg, stats: dirStats},
 		Compare:  cmp,
-		Sync:     &realSync{deps: deps, reg: reg, cfg: cfg, cmp: cmp, prog: prog},
+		Sync:     &realSync{deps: deps, reg: reg, cfg: cfg, cmp: cmp, stats: dirStats, prog: prog},
 		Export:   newRealExport(deps, reg),
 		Settings: &realSettings{deps: deps, reg: reg, cfg: cfg},
 		Mode:     "real",
@@ -194,14 +207,16 @@ func discoverRefs(deps Deps) (refs []forks.LibraryRef, err error) {
 // --- LibraryService ---
 
 type realLibrary struct {
-	deps Deps
-	reg  *registry
-	cfg  *configStore
+	deps  Deps
+	reg   *registry
+	cfg   *configStore
+	stats *dirStatsCache
 }
 
 // Scan 扫描数据根（§6.1 自动发现）：不在配置且不在 ignored 的发现追加为
 // 拉取+写入双角色并落盘；ignored 路径（用户 Remove 过的）不再加回。
 func (s *realLibrary) Scan() ([]forks.LibraryRef, error) {
+	s.stats.invalidate("")
 	refs, err := forks.Discover(s.deps.DataRoot)
 	if err != nil {
 		return nil, err
@@ -347,7 +362,8 @@ func (s *realLibrary) AssignFork(path, forkID string) (forks.LibraryRef, error) 
 	return ref, nil
 }
 
-// List 组装库卡片（状态灯数据，§6.1）。
+// List 组装库卡片（状态灯数据，§6.1）。多端并行扫描 + 大目录体积缓存，
+// 进程状态/可读性/磁盘余量始终实时探测。
 func (s *realLibrary) List() []LibraryCard {
 	refs := s.reg.all()
 	running := map[string]bool{}
@@ -356,10 +372,16 @@ func (s *realLibrary) List() []LibraryCard {
 			running[name] = true
 		}
 	}
-	cards := make([]LibraryCard, 0, len(refs))
-	for _, ref := range refs {
-		cards = append(cards, buildCard(ref, running))
+	cards := make([]LibraryCard, len(refs))
+	var wg sync.WaitGroup
+	for i, ref := range refs {
+		wg.Add(1)
+		go func(idx int, r forks.LibraryRef) {
+			defer wg.Done()
+			cards[idx] = buildCardCached(r, running, s.stats)
+		}(i, ref)
 	}
+	wg.Wait()
 	return cards
 }
 
@@ -377,6 +399,10 @@ func (s *realLibrary) Remove(forkID string) error {
 
 // buildCard 从解析结果组装卡片：体积统计 + 版本标注 + 运行状态。
 func buildCard(ref forks.LibraryRef, running map[string]bool) LibraryCard {
+	return buildCardCached(ref, running, nil)
+}
+
+func buildCardCached(ref forks.LibraryRef, running map[string]bool, cache *dirStatsCache) LibraryCard {
 	card := LibraryCard{
 		ForkID:          ref.ForkID,
 		DataDir:         ref.DataDir,
@@ -400,7 +426,13 @@ func buildCard(ref forks.LibraryRef, running map[string]bool) LibraryCard {
 	} else if st, err := os.Stat(ref.RealmPath); err == nil {
 		card.RealmSize = st.Size()
 	}
-	card.FilesSize, card.FilesCount = dirStats(card.FilesDir)
+	if sz, cnt, copied, hit := cache.lookup(ref, card.FilesDir); hit {
+		card.FilesSize, card.FilesCount, card.CopyMode = sz, cnt, copied
+	} else {
+		card.FilesSize, card.FilesCount = dirStats(card.FilesDir)
+		card.CopyMode = hasCopiedFiles(card.FilesDir)
+		cache.store(ref, card.FilesDir, card.FilesSize, card.FilesCount, card.CopyMode)
+	}
 	if p, ok := forks.Profile(ref.ForkID); ok {
 		for _, name := range p.ProcessNames {
 			if running[name] {
@@ -410,7 +442,6 @@ func buildCard(ref forks.LibraryRef, running map[string]bool) LibraryCard {
 		}
 	}
 	card.Readable, card.LockFiles, card.ManagementDir, card.DiskFree = healthOf(ref, card.RealmSize)
-	card.CopyMode = hasCopiedFiles(card.FilesDir)
 	switch {
 	case !card.Readable:
 		card.HealthNote = "库文件不可读（路径失效或权限不足）"
@@ -533,8 +564,10 @@ type realCompare struct {
 	reg  *registry
 	cfg  *configStore // G12：数据页行态叠加三方判定要读同步范围
 
-	mu   sync.Mutex
-	plan deploy.Plan // 持久化的当前计划（plan.json）
+	mu      sync.Mutex
+	plan    deploy.Plan // 持久化的当前计划（plan.json）
+	cacheMu sync.Mutex
+	cache   *compareCacheSnap
 }
 
 // PreviewDeploy hub 真相 → 单 fork 投放预演（hub 内纯 SQL，§6.2）：
@@ -548,7 +581,7 @@ func (s *realCompare) PreviewDeploy(target string) ([]DiffRow, error) {
 		return nil, err
 	}
 	decs, ckIx := s.decisionOverlay(ctx)
-	sum := newSummarizer(s.deps.Hub)
+	sum := s.cachedSummarizer(ctx)
 	rows := make([]DiffRow, 0, len(items))
 	for _, it := range items {
 		row := reconcileToRow(it, sum)
@@ -568,19 +601,17 @@ func (s *realCompare) decisionOverlay(ctx context.Context) (map[unitKey]*unitDec
 	if s.cfg == nil {
 		return nil, nil
 	}
-	sources := s.cfg.sourceForkIDs()
-	targets := s.cfg.targetForkIDs()
-	live := make(map[string]bool, len(targets))
-	for _, t := range targets {
-		live[t] = true
+	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
+	snap := s.snapshotLocked(ctx)
+	if snap.overlayDecs != nil {
+		return snap.overlayDecs, snap.decIx
 	}
-	in, err := loadDecideInput(ctx, &s.deps, sources, targets, live,
-		scopeKinds(s.cfg), false, nil)
-	if err != nil {
+	if err := s.ensureDecideLocked(ctx, snap); err != nil || !snap.hasDecideIn {
 		return nil, nil
 	}
-	units, ix := buildUnits(in)
-	return decideAll(units, in.sources, in.targets), ix
+	snap.overlayDecs = decideAll(snap.decUnits, snap.decIn.sources, snap.decIn.targets)
+	return snap.overlayDecs, snap.decIx
 }
 
 // overlayRowDecision 行态叠加判定结果：行涉及的任一单位全局冲突、或本端
@@ -978,51 +1009,59 @@ func newSummarizer(h *hub.Store) *summarizer {
 		scoreSum:  map[string]string{},
 	}
 	ctx := context.Background()
-	// 标题索引覆盖全表而非仅链尾：待处理/冲突行指向的常是版本链的另一端
-	// （历史版本），只索引链尾会让这些行退化成短哈希。
-	if rows, err := h.DB().QueryContext(ctx,
-		`SELECT content_hash, payload FROM beatmap_set`); err == nil {
+	// 标题索引覆盖全表而非仅链尾：用 SQLite json_extract 只取 3 个标量字段，
+	// 避免把 50+ MB 的 beatmap_set/skin/score 整段 JSON 拉进 Go 逐行反序列化。
+	if rows, err := h.DB().QueryContext(ctx, `
+SELECT content_hash, artist, title, author FROM beatmap_set_meta`); err == nil {
 		for rows.Next() {
-			var k, v string
-			if err := rows.Scan(&k, &v); err != nil {
+			var k, artist, title, author string
+			if err := rows.Scan(&k, &artist, &title, &author); err != nil {
 				break // 摘要尽力而为：单行失败退回内容键前缀
 			}
-			var bs struct{ Artist, Title, AuthorUsername string }
-			if json.Unmarshal([]byte(v), &bs) == nil && bs.Title != "" {
-				s.setTitles[k] = fmt.Sprintf("%s - %s（%s）", bs.Artist, bs.Title, bs.AuthorUsername)
+			if title != "" {
+				s.setTitles[k] = fmt.Sprintf("%s - %s（%s）", artist, title, author)
 			}
 		}
 		rows.Close()
 	}
-	if rows, err := h.DB().QueryContext(ctx,
-		`SELECT content_hash, payload FROM skin`); err == nil {
+	if rows, err := h.DB().QueryContext(ctx, `
+SELECT content_hash,
+       COALESCE(json_extract(payload, '$.Name'), ''),
+       COALESCE(json_extract(payload, '$.Creator'), '')
+FROM skin`); err == nil {
 		for rows.Next() {
-			var k, v string
-			if err := rows.Scan(&k, &v); err != nil {
+			var k, name, creator string
+			if err := rows.Scan(&k, &name, &creator); err != nil {
 				break // 摘要尽力而为：单行失败退回内容键前缀
 			}
-			var sk hub.Skin
-			if json.Unmarshal([]byte(v), &sk) == nil {
-				s.skinNames[k] = fmt.Sprintf("皮肤「%s」", sk.Name)
-				if sk.Creator != "" {
-					s.skinNames[k] += "（" + sk.Creator + "）"
-				}
+			label := fmt.Sprintf("皮肤「%s」", name)
+			if creator != "" {
+				label += "（" + creator + "）"
 			}
+			s.skinNames[k] = label
 		}
 		rows.Close()
 	}
-	if rows, err := h.DB().QueryContext(ctx,
-		`SELECT beatmap_hash, content_hash, payload FROM score`); err == nil {
+	if rows, err := h.DB().QueryContext(ctx, `
+SELECT beatmap_hash, content_hash,
+       COALESCE(json_extract(payload, '$.RulesetShortName'), ''),
+       COALESCE(json_extract(payload, '$.TotalScore'), 0),
+       COALESCE(json_extract(payload, '$.Date'), '')
+FROM score`); err == nil {
 		for rows.Next() {
-			var bh, ch, v string
-			if err := rows.Scan(&bh, &ch, &v); err != nil {
+			var bh, ch, ruleset, dateRaw string
+			var total int64
+			if err := rows.Scan(&bh, &ch, &ruleset, &total, &dateRaw); err != nil {
 				break
 			}
-			var sc hub.Score
-			if json.Unmarshal([]byte(v), &sc) == nil {
-				s.scoreSum[hub.ScoreContentKey(bh, ch)] = fmt.Sprintf("成绩 %s · %d 分 · %s",
-					sc.RulesetShortName, sc.TotalScore, sc.Date.Format("2006-01-02"))
+			dateStr := dateRaw
+			if len(dateStr) >= 10 {
+				dateStr = dateStr[:10]
+			} else if t, perr := time.Parse(time.RFC3339Nano, dateRaw); perr == nil {
+				dateStr = t.Format("2006-01-02")
 			}
+			s.scoreSum[hub.ScoreContentKey(bh, ch)] = fmt.Sprintf("成绩 %s · %d 分 · %s",
+				ruleset, total, dateStr)
 		}
 		rows.Close()
 	}
@@ -1064,13 +1103,14 @@ func shortKey(key string) string {
 // --- SyncService ---
 
 type realSync struct {
-	deps Deps
-	reg  *registry
-	cfg  *configStore
-	cmp  *realCompare
-	prog ProgressSink
-	cRun *collect.Runner
-	dRun *deploy.Runner
+	deps  Deps
+	reg   *registry
+	cfg   *configStore
+	cmp   *realCompare
+	stats *dirStatsCache
+	prog  ProgressSink
+	cRun  *collect.Runner
+	dRun  *deploy.Runner
 
 	mu     sync.Mutex
 	cancel context.CancelFunc
@@ -1109,6 +1149,9 @@ func (s *realSync) Collect(forkID string) (collect.Report, error) {
 	}
 	if report.Skips == nil {
 		report.Skips = []hub.SkipStat{}
+	}
+	if err == nil && report.FilesAdopted > 0 {
+		s.stats.invalidate("")
 	}
 	return report, err
 }
@@ -1171,6 +1214,9 @@ func (s *realSync) DeployCurrentPlan() (deploy.Report, error) {
 	if report.Repointed == nil {
 		report.Repointed = []deploy.RepointedItem{}
 	}
+	if err == nil {
+		s.stats.invalidate("")
+	}
 	return report, err
 }
 
@@ -1214,6 +1260,7 @@ func (s *realSync) RestoreBackup(forkID, backupPath string) error {
 		logbuf.Errorf("restore: %s 还原失败（%s）: %v", forkID, backupPath, err)
 		return err
 	}
+	s.stats.invalidate("")
 	logbuf.Infof("restore: %s 已从 %s 还原", forkID, filepath.Base(backupPath))
 	return nil
 }

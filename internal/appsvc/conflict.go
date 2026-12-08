@@ -23,18 +23,17 @@ import (
 func (s *realCompare) UnitConflict(kind hub.EntityKind, contentKey string) (ConflictDetail, error) {
 	ctx := context.Background()
 	d := ConflictDetail{Kind: string(kind), ContentKey: contentKey}
-	sum := newSummarizer(s.deps.Hub)
 	parts := s.participants()
 
 	d.CanPickHub = true
 	switch kind {
 	case hub.KindBeatmapSet:
-		return s.unitConflictSet(ctx, contentKey, parts, sum, d)
+		return s.unitConflictSet(ctx, contentKey, parts, s.cachedSummarizer(ctx), d)
 	case hub.KindCollection:
 		return s.unitConflictCollection(ctx, contentKey, parts, d)
 	case hub.KindSkin, hub.KindScore,
 		hub.KindRulesetSetting, hub.KindModPreset:
-		return s.unitConflictScalar(ctx, kind, contentKey, parts, sum, d)
+		return s.unitConflictScalar(ctx, kind, contentKey, parts, s.cachedSummarizer(ctx), d)
 	case hub.KindKeyBinding:
 		return s.unitConflictKeyBinding(ctx, contentKey, parts, d)
 	case hub.EntityKind(hub.BaselineKindGameIni):
@@ -85,7 +84,7 @@ ORDER BY CASE WHEN identity_key LIKE 'online:%' THEN 0 ELSE 1 END, identity_key`
 // 中枢 = 传入键的版本链尾。
 func (s *realCompare) unitConflictSet(ctx context.Context, contentKey string,
 	parts []string, sum *summarizer, d ConflictDetail) (ConflictDetail, error) {
-	anchor, err := s.setIdentityAnchor(ctx)
+	anchor, err := s.cachedIdentityAnchor(ctx)
 	if err != nil {
 		return d, err
 	}
@@ -616,32 +615,40 @@ func conflictUnsupported(uk unitKey, row *unitRow, in *decideInput) bool {
 // 粒度 = 整夹拍板）。
 func (s *realCompare) ListConflicts() ([]ConflictRow, error) {
 	ctx := context.Background()
-	live := map[string]bool{}
-	freshIni := map[string]bool{}
-	for _, f := range s.participants() {
-		live[f] = true
-		freshIni[f] = true
+	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
+	snap := s.snapshotLocked(ctx)
+	if snap.hasConflicts {
+		return cloneConflictRows(snap.conflicts), nil
 	}
-	out, err := runDecisions(ctx, &s.deps, s.cfg.sourceForkIDs(), s.cfg.targetForkIDs(),
-		live, scopeKinds(s.cfg), s.cfg.sectionEnabled(SectionGameIni), freshIni)
-	if err != nil {
+	if err := s.ensureDecideLocked(ctx, snap); err != nil {
 		return nil, err
 	}
-	sum := newSummarizer(s.deps.Hub)
+	if !snap.hasDecideIn {
+		return nil, nil
+	}
+	if snap.conflictDecs == nil {
+		snap.conflictDecs = decideAllWithFallback(snap.decIn, snap.decUnits)
+	}
+	sum := snap.sum
+	if sum == nil {
+		sum = newSummarizer(s.deps.Hub)
+		snap.sum = sum
+	}
 	var rows []ConflictRow
 	seen := map[string]int{} // 归并键 → rows 下标
-	for uk, dec := range out.decs {
+	for uk, dec := range snap.conflictDecs {
 		if !(dec.conflict || len(dec.protected) > 0 || len(dec.divergent) > 0) {
 			continue
 		}
-		row := out.units[uk]
+		row := snap.decUnits[uk]
 		if row == nil {
 			continue // 纯基线残留单位（无 presence）——面板无可展示值
 		}
-		if conflictUnsupported(uk, row, out.in) {
+		if conflictUnsupported(uk, row, snap.decIn) {
 			continue // 全局交集不接受 = 无端可拍板，不进待处理（ui-spec §3.5）
 		}
-		cr := conflictRowFor(uk, row, out.in, sum, s.cfg.baseline())
+		cr := conflictRowFor(uk, row, snap.decIn, sum, s.cfg.baseline())
 		if cr.ContentKey == "" {
 			continue
 		}
@@ -664,6 +671,8 @@ func (s *realCompare) ListConflicts() ([]ConflictRow, error) {
 		}
 		return rows[i].ContentKey < rows[j].ContentKey
 	})
+	snap.conflicts = cloneConflictRows(rows)
+	snap.hasConflicts = true
 	return rows, nil
 }
 
@@ -852,18 +861,28 @@ func unionStrings(a, b []string) []string {
 func (s *realCompare) unitConflictIni(ctx context.Context, key string,
 	parts []string, d ConflictDetail) (ConflictDetail, error) {
 	d.CanPickHub = false // ini 无 canonical——中枢无可选值，只能选端
-	base, err := s.deps.Hub.Baselines(ctx)
+	rows, err := s.deps.Hub.DB().QueryContext(ctx,
+		`SELECT value FROM baseline WHERE kind=? AND identity=? AND member=''`,
+		hub.BaselineKindGameIni, key)
 	if err != nil {
-		return d, err
+		return d, fmt.Errorf("appsvc: 读 game.ini 基线 %q: %w", key, err)
 	}
 	vals := map[string]bool{}
 	seen := false
-	for _, r := range base {
-		if r.Kind == hub.BaselineKindGameIni && r.Identity == key && r.Member == "" {
-			seen = true
-			vals[r.Value] = true
+	for rows.Next() {
+		var v string
+		if err := rows.Scan(&v); err != nil {
+			rows.Close()
+			return d, fmt.Errorf("appsvc: 扫 game.ini 基线 %q: %w", key, err)
 		}
+		seen = true
+		vals[v] = true
 	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return d, err
+	}
+	rows.Close()
 	baseVal := ""
 	switch {
 	case !seen:

@@ -197,6 +197,15 @@ var libraryKinds = map[hub.EntityKind]bool{
 // HubCounts 库内各类条目数（CompareService 实现）。
 func (s *realCompare) HubCounts() (map[string]int, error) {
 	ctx := context.Background()
+	s.cacheMu.Lock()
+	snap := s.snapshotLocked(ctx)
+	if snap.hubCounts != nil {
+		out := cloneCounts(snap.hubCounts)
+		s.cacheMu.Unlock()
+		return out, nil
+	}
+	s.cacheMu.Unlock()
+
 	out := map[string]int{
 		string(hub.KindBeatmapSet): 0, string(hub.KindCollection): 0,
 		string(hub.KindSkin): 0, string(hub.KindScore): 0,
@@ -217,6 +226,11 @@ SELECT
 	out[string(hub.KindCollection)] = cols
 	out[string(hub.KindSkin)] = skins
 	out[string(hub.KindScore)] = scores
+
+	s.cacheMu.Lock()
+	snap = s.snapshotLocked(ctx)
+	snap.hubCounts = cloneCounts(out)
+	s.cacheMu.Unlock()
 	return out, nil
 }
 
@@ -226,26 +240,30 @@ func (s *realCompare) canonItems(ctx context.Context, kind hub.EntityKind, sum *
 	var out []canonItem
 	switch kind {
 	case hub.KindBeatmapSet:
-		anchor, err := s.setIdentityAnchor(ctx)
+		anchor, err := s.cachedIdentityAnchor(ctx)
 		if err != nil {
 			return nil, err
 		}
 		rows, err := s.deps.Hub.DB().QueryContext(ctx,
-			`SELECT content_hash, payload FROM beatmap_set WHERE superseded_by IS NULL`)
+			`SELECT content_hash FROM beatmap_set WHERE superseded_by IS NULL`)
 		if err != nil {
 			return nil, fmt.Errorf("appsvc: 读 canonical 谱面集: %w", err)
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var k, p string
-			if err := rows.Scan(&k, &p); err != nil {
+			var k string
+			if err := rows.Scan(&k); err != nil {
 				return nil, fmt.Errorf("appsvc: 扫谱面集: %w", err)
 			}
 			ik := anchor[k]
 			if ik == "" {
-				var bs hub.BeatmapSet
-				if json.Unmarshal([]byte(p), &bs) == nil {
-					ik, _ = hub.BeatmapSetIdentityKey(&bs)
+				var p string
+				if s.deps.Hub.DB().QueryRowContext(ctx,
+					`SELECT payload FROM beatmap_set WHERE content_hash=?`, k).Scan(&p) == nil {
+					var bs hub.BeatmapSet
+					if json.Unmarshal([]byte(p), &bs) == nil {
+						ik, _ = hub.BeatmapSetIdentityKey(&bs)
+					}
 				}
 			}
 			out = append(out, canonItem{ContentKey: k, IdentityKey: ik, Summary: sum.summary(kind, k)})
@@ -305,7 +323,16 @@ func (s *realCompare) Library(kind hub.EntityKind) ([]LibraryItem, error) {
 		return nil, fmt.Errorf("appsvc: 资料库页不支持实体类型 %q", kind)
 	}
 	ctx := context.Background()
-	sum := newSummarizer(s.deps.Hub)
+	s.cacheMu.Lock()
+	snap := s.snapshotLocked(ctx)
+	if cached, ok := snap.libraries[kind]; ok {
+		out := cloneLibraryItems(cached)
+		s.cacheMu.Unlock()
+		return out, nil
+	}
+	s.cacheMu.Unlock()
+
+	sum := s.cachedSummarizer(ctx)
 	canon, err := s.canonItems(ctx, kind, sum)
 	if err != nil {
 		return nil, err
@@ -362,5 +389,10 @@ func (s *realCompare) Library(kind hub.EntityKind) ([]LibraryItem, error) {
 			Preview: preview, Deleted: deleted, Presence: presence,
 		})
 	}
-	return buildLibrary(kind, canon, ins), nil
+	res := buildLibrary(kind, canon, ins)
+	s.cacheMu.Lock()
+	snap = s.snapshotLocked(ctx)
+	snap.libraries[kind] = cloneLibraryItems(res)
+	s.cacheMu.Unlock()
+	return res, nil
 }

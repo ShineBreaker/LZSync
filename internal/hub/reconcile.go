@@ -217,6 +217,9 @@ func (s *Store) reconcileCollections(ctx context.Context, forkID string) ([]Reco
 			out = append(out, it)
 			continue
 		}
+		if c.payload == local {
+			continue
+		}
 		var hubC, forkC Collection
 		if err := decodeBoth(c.payload, local, &hubC, &forkC); err != nil {
 			return nil, fmt.Errorf("hub: 收藏 %q: %w", c.key, err)
@@ -232,22 +235,35 @@ func (s *Store) reconcileCollections(ctx context.Context, forkID string) ([]Reco
 	return out, nil
 }
 
+type beatmapSetCompareMeta struct {
+	title         string
+	dateSubmitted string
+	dateRanked    string
+}
+
 func (s *Store) reconcileBeatmapSets(ctx context.Context, forkID string) ([]ReconcileItem, error) {
-	// hub 当前版本集合 = 版本链尾（HB1）。
+	// hub 当前版本集合 = 版本链尾（HB1）。直读触发器维护的 beatmap_set_meta 标量列，
+	// 完全不触碰 47+ MB 的 beatmap_set.payload。
 	hubRows, err := s.db.QueryContext(ctx, `
-SELECT content_hash, payload FROM beatmap_set WHERE superseded_by IS NULL ORDER BY content_hash`)
+SELECT s.content_hash,
+       COALESCE(m.title, ''),
+       COALESCE(m.date_submitted, ''),
+       COALESCE(m.date_ranked, '')
+FROM beatmap_set s
+LEFT JOIN beatmap_set_meta m ON m.content_hash = s.content_hash
+WHERE s.superseded_by IS NULL ORDER BY s.content_hash`)
 	if err != nil {
 		return nil, fmt.Errorf("hub: 读谱面集 canonical: %w", err)
 	}
-	current := map[string]string{}
+	current := map[string]beatmapSetCompareMeta{}
 	var currentKeys []string
 	for hubRows.Next() {
-		var k, v string
-		if err := hubRows.Scan(&k, &v); err != nil {
+		var k, title, submitted, ranked string
+		if err := hubRows.Scan(&k, &title, &submitted, &ranked); err != nil {
 			hubRows.Close()
 			return nil, fmt.Errorf("hub: 读谱面集 canonical 行: %w", err)
 		}
-		current[k] = v
+		current[k] = beatmapSetCompareMeta{title: title, dateSubmitted: submitted, dateRanked: ranked}
 		currentKeys = append(currentKeys, k)
 	}
 	if err := hubRows.Err(); err != nil {
@@ -256,10 +272,60 @@ SELECT content_hash, payload FROM beatmap_set WHERE superseded_by IS NULL ORDER 
 	}
 	hubRows.Close()
 
-	pres, err := s.presenceOf(ctx, forkID, KindBeatmapSet)
+	// 一次性预加载全部非空 superseded_by 边，内存解析链尾（消除每行 N+1 SQL 查询）。
+	supRows, err := s.db.QueryContext(ctx,
+		`SELECT content_hash, superseded_by FROM beatmap_set WHERE superseded_by IS NOT NULL`)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("hub: 读版本链: %w", err)
 	}
+	superseded := map[string]string{}
+	for supRows.Next() {
+		var h, next string
+		if err := supRows.Scan(&h, &next); err != nil {
+			supRows.Close()
+			return nil, fmt.Errorf("hub: 扫版本链: %w", err)
+		}
+		superseded[h] = next
+	}
+	if err := supRows.Err(); err != nil {
+		supRows.Close()
+		return nil, fmt.Errorf("hub: 遍历版本链: %w", err)
+	}
+	supRows.Close()
+	chainTail := func(k string) string {
+		cur := k
+		seen := map[string]bool{cur: true}
+		for {
+			next, ok := superseded[cur]
+			if !ok || next == "" || seen[next] {
+				return cur
+			}
+			seen[next] = true
+			cur = next
+		}
+	}
+
+	presRows, err := s.db.QueryContext(ctx, `
+SELECT content_key, title, date_submitted, date_ranked
+FROM presence_set_meta WHERE fork_id=?`, forkID)
+	if err != nil {
+		return nil, fmt.Errorf("hub: 读 %s/%s presence: %w", forkID, KindBeatmapSet, err)
+	}
+	pres := map[string]beatmapSetCompareMeta{}
+	for presRows.Next() {
+		var k, title, submitted, ranked string
+		if err := presRows.Scan(&k, &title, &submitted, &ranked); err != nil {
+			presRows.Close()
+			return nil, fmt.Errorf("hub: 读 %s/%s presence 行: %w", forkID, KindBeatmapSet, err)
+		}
+		pres[k] = beatmapSetCompareMeta{title: title, dateSubmitted: submitted, dateRanked: ranked}
+	}
+	if err := presRows.Err(); err != nil {
+		presRows.Close()
+		return nil, fmt.Errorf("hub: 遍历 %s/%s presence: %w", forkID, KindBeatmapSet, err)
+	}
+	presRows.Close()
+
 	tombs, err := s.Tombstones(ctx, forkID)
 	if err != nil {
 		return nil, err
@@ -301,6 +367,14 @@ ORDER BY CASE WHEN iv.identity_key LIKE 'online:%' THEN 0 ELSE 1 END, iv.identit
 	}
 	idRows.Close()
 
+	// 按身份键倒排当前版本，消除弱键配对的 O(N²) 扫描。
+	currentByIdent := map[string][]string{}
+	for _, h := range currentKeys {
+		if hi, ok := hashIdent[h]; ok {
+			currentByIdent[hi.key] = append(currentByIdent[hi.key], h)
+		}
+	}
+
 	// 已否决的弱键配对：各版本互不相干，不再产出「疑似版本更新」
 	//（ui-spec §3.5「不是同一谱面」）。
 	rejected, err := s.RejectedIdentities(ctx)
@@ -320,10 +394,7 @@ ORDER BY CASE WHEN iv.identity_key LIKE 'online:%' THEN 0 ELSE 1 END, iv.identit
 
 	for _, k := range presKeys {
 		matched := false
-		tail, err := resolveChainTail(ctx, s.db, k)
-		if err != nil {
-			return nil, err
-		}
+		tail := chainTail(k)
 		if tail != k {
 			// 目标持有历史版本：hub 当前 = 链尾（强键语义的版本更新）。
 			it := ReconcileItem{
@@ -339,34 +410,28 @@ ORDER BY CASE WHEN iv.identity_key LIKE 'online:%' THEN 0 ELSE 1 END, iv.identit
 		} else if id, ok := hashIdent[k]; ok && id.evidence == EvidenceWeak && !rejected[id.key] {
 			// 弱键疑似配对：hub 有同身份键的另一链尾且目标没有它 → 归入
 			// 版本更新（需用户确认组，默认不勾选，§4.2/§6.2）。
-			for _, h := range currentKeys {
+			for _, h := range currentByIdent[id.key] {
 				if h == k || paired[h] {
 					continue
 				}
 				if _, inPres := pres[h]; inPres {
 					continue
 				}
-				if hi, ok2 := hashIdent[h]; ok2 && hi.key == id.key {
-					out = append(out, ReconcileItem{
-						Kind: KindBeatmapSet, ContentKey: k, Category: ReconcileVersionUpdate,
-						CurrentKey: h, IdentityKey: id.key, Evidence: EvidenceWeak,
-					})
-					paired[h] = true
-					matched = true
-					break
-				}
+				out = append(out, ReconcileItem{
+					Kind: KindBeatmapSet, ContentKey: k, Category: ReconcileVersionUpdate,
+					CurrentKey: h, IdentityKey: id.key, Evidence: EvidenceWeak,
+				})
+				paired[h] = true
+				matched = true
+				break
 			}
 		}
 		if matched {
 			continue
 		}
 		// 目标持有的是链尾：一致或冲突（内容键相等、非键字段不同）。
-		if payload, ok := current[k]; ok {
-			var hubSet, forkSet BeatmapSet
-			if err := decodeBoth(payload, pres[k], &hubSet, &forkSet); err != nil {
-				return nil, fmt.Errorf("hub: 谱面集 %q: %w", k, err)
-			}
-			if cf := beatmapSetConflicts(hubSet, forkSet); len(cf) > 0 {
+		if hubMeta, ok := current[k]; ok {
+			if cf := beatmapSetMetaConflicts(hubMeta, pres[k]); len(cf) > 0 {
 				out = append(out, ReconcileItem{
 					Kind: KindBeatmapSet, ContentKey: k,
 					Category: ReconcileConflict, ConflictFields: cf,
@@ -390,6 +455,35 @@ ORDER BY CASE WHEN iv.identity_key LIKE 'online:%' THEN 0 ELSE 1 END, iv.identit
 		out = append(out, it)
 	}
 	return out, nil
+}
+
+func beatmapSetMetaConflicts(hubMeta, forkMeta beatmapSetCompareMeta) []ConflictField {
+	var out []ConflictField
+	if hubMeta.title != forkMeta.title {
+		out = append(out, ConflictField{Field: "Title", HubValue: hubMeta.title, ForkValue: forkMeta.title})
+	}
+	cmpTime := func(field, a, b string) {
+		if a == b {
+			return
+		}
+		na, nb := normalizeMetaTime(a), normalizeMetaTime(b)
+		if na != nb {
+			out = append(out, ConflictField{Field: field, HubValue: na, ForkValue: nb})
+		}
+	}
+	cmpTime("DateSubmitted", hubMeta.dateSubmitted, forkMeta.dateSubmitted)
+	cmpTime("DateRanked", hubMeta.dateRanked, forkMeta.dateRanked)
+	return out
+}
+
+func normalizeMetaTime(raw string) string {
+	if raw == "" {
+		return "<null>"
+	}
+	if t, err := time.Parse(time.RFC3339Nano, raw); err == nil {
+		return t.UTC().Format(time.RFC3339Nano)
+	}
+	return raw
 }
 
 // decodeBoth 解码 canonical payload 与 presence local_values（同构 DTO JSON）。
@@ -687,6 +781,9 @@ func (s *Store) reconcileSimple(ctx context.Context, forkID string, kind EntityK
 				it.Restorable, it.DeletedAt = true, at
 			}
 			out = append(out, it)
+			continue
+		}
+		if c.payload == local {
 			continue
 		}
 		cf, err := spec.conflict(c.payload, local)

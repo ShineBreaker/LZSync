@@ -2,7 +2,7 @@ package hub
 
 // SchemaVersion 当前 hub.db schema 版本（版本化迁移自管，§3.4；hub 是
 // LZSync 自有格式，与游戏库 schema 完全无关，S3 不受影响）。
-const SchemaVersion = 5
+const SchemaVersion = 7
 
 // ddl 是 schema v1 全部建表语句（§4.4 表族）。时间戳一律 Unix 毫秒。
 // 契约要点：
@@ -221,4 +221,117 @@ const ddlV5 = `
 ALTER TABLE beatmap_identity ADD COLUMN rejected INTEGER NOT NULL DEFAULT 0;
 `
 
-var migrations = []string{ddlV2, ddlV3, ddlV4, ddlV5}
+// ddlV6 是 schema v6 增量（只读查询索引加速）：补齐按 kind/fork 扫描 presence、
+// 按 content_hash 查 identity_version、按 set_hash 查 beatmap 与非空版本链索引。
+// 全部 IF NOT EXISTS，幂等无副作用。
+const ddlV6 = `
+CREATE INDEX IF NOT EXISTS idx_presence_kind_fork ON presence(kind, fork_id);
+CREATE INDEX IF NOT EXISTS idx_identity_version_hash ON identity_version(content_hash);
+CREATE INDEX IF NOT EXISTS idx_beatmap_set_superseded ON beatmap_set(superseded_by) WHERE superseded_by IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_beatmap_set_hash ON beatmap(set_hash);
+`
+
+// ddlV7 是 schema v7 增量（只读视图 100x 加速）：
+//   - idx_presence_cover 覆盖索引让大实体类（beatmap_set/skin/score）的 presence
+//     键扫描完全不碰 180+ MB 表页；idx_baseline_kind_id 加速单键冲突详情查询；
+//   - beatmap_set_meta / presence_set_meta 由 SQLite 触发器自动同步维护，把
+//     摘要/对账/等价类查询从每次扫描解析 235 MB JSON 降为 <2 MB 纯标量读取。
+const ddlV7 = `
+CREATE INDEX IF NOT EXISTS idx_presence_cover ON presence(kind, fork_id, content_key);
+CREATE INDEX IF NOT EXISTS idx_baseline_kind_id ON baseline(kind, identity);
+
+CREATE TABLE IF NOT EXISTS beatmap_set_meta(
+  content_hash   TEXT PRIMARY KEY,
+  artist         TEXT NOT NULL DEFAULT '',
+  title          TEXT NOT NULL DEFAULT '',
+  author         TEXT NOT NULL DEFAULT '',
+  date_submitted TEXT NOT NULL DEFAULT '',
+  date_ranked    TEXT NOT NULL DEFAULT '',
+  md5_list       TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS presence_set_meta(
+  fork_id        TEXT NOT NULL,
+  content_key    TEXT NOT NULL,
+  title          TEXT NOT NULL DEFAULT '',
+  date_submitted TEXT NOT NULL DEFAULT '',
+  date_ranked    TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY(fork_id, content_key)
+);
+
+INSERT OR REPLACE INTO beatmap_set_meta(content_hash, artist, title, author, date_submitted, date_ranked, md5_list)
+SELECT s.content_hash,
+       COALESCE(json_extract(s.payload, '$.Artist'), ''),
+       COALESCE(json_extract(s.payload, '$.Title'), ''),
+       COALESCE(json_extract(s.payload, '$.AuthorUsername'), ''),
+       COALESCE(json_extract(s.payload, '$.DateSubmitted'), ''),
+       COALESCE(json_extract(s.payload, '$.DateRanked'), ''),
+       COALESCE((SELECT group_concat(json_extract(b.value, '$.MD5Hash'), ',')
+                   FROM json_each(json_extract(s.payload, '$.Beatmaps')) b), '')
+FROM beatmap_set s;
+
+INSERT OR REPLACE INTO presence_set_meta(fork_id, content_key, title, date_submitted, date_ranked)
+SELECT fork_id, content_key,
+       COALESCE(json_extract(local_values, '$.Title'), ''),
+       COALESCE(json_extract(local_values, '$.DateSubmitted'), ''),
+       COALESCE(json_extract(local_values, '$.DateRanked'), '')
+FROM presence WHERE kind = 'beatmap_set';
+
+CREATE TRIGGER IF NOT EXISTS trg_beatmap_set_meta_ai AFTER INSERT ON beatmap_set BEGIN
+  INSERT OR REPLACE INTO beatmap_set_meta(content_hash, artist, title, author, date_submitted, date_ranked, md5_list)
+  VALUES (
+    NEW.content_hash,
+    COALESCE(json_extract(NEW.payload, '$.Artist'), ''),
+    COALESCE(json_extract(NEW.payload, '$.Title'), ''),
+    COALESCE(json_extract(NEW.payload, '$.AuthorUsername'), ''),
+    COALESCE(json_extract(NEW.payload, '$.DateSubmitted'), ''),
+    COALESCE(json_extract(NEW.payload, '$.DateRanked'), ''),
+    COALESCE((SELECT group_concat(json_extract(b.value, '$.MD5Hash'), ',')
+                FROM json_each(json_extract(NEW.payload, '$.Beatmaps')) b), '')
+  );
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_beatmap_set_meta_au AFTER UPDATE OF payload ON beatmap_set BEGIN
+  INSERT OR REPLACE INTO beatmap_set_meta(content_hash, artist, title, author, date_submitted, date_ranked, md5_list)
+  VALUES (
+    NEW.content_hash,
+    COALESCE(json_extract(NEW.payload, '$.Artist'), ''),
+    COALESCE(json_extract(NEW.payload, '$.Title'), ''),
+    COALESCE(json_extract(NEW.payload, '$.AuthorUsername'), ''),
+    COALESCE(json_extract(NEW.payload, '$.DateSubmitted'), ''),
+    COALESCE(json_extract(NEW.payload, '$.DateRanked'), ''),
+    COALESCE((SELECT group_concat(json_extract(b.value, '$.MD5Hash'), ',')
+                FROM json_each(json_extract(NEW.payload, '$.Beatmaps')) b), '')
+  );
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_beatmap_set_meta_ad AFTER DELETE ON beatmap_set BEGIN
+  DELETE FROM beatmap_set_meta WHERE content_hash = OLD.content_hash;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_presence_set_meta_ai AFTER INSERT ON presence WHEN NEW.kind = 'beatmap_set' BEGIN
+  INSERT OR REPLACE INTO presence_set_meta(fork_id, content_key, title, date_submitted, date_ranked)
+  VALUES (
+    NEW.fork_id, NEW.content_key,
+    COALESCE(json_extract(NEW.local_values, '$.Title'), ''),
+    COALESCE(json_extract(NEW.local_values, '$.DateSubmitted'), ''),
+    COALESCE(json_extract(NEW.local_values, '$.DateRanked'), '')
+  );
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_presence_set_meta_au AFTER UPDATE OF local_values ON presence WHEN NEW.kind = 'beatmap_set' BEGIN
+  INSERT OR REPLACE INTO presence_set_meta(fork_id, content_key, title, date_submitted, date_ranked)
+  VALUES (
+    NEW.fork_id, NEW.content_key,
+    COALESCE(json_extract(NEW.local_values, '$.Title'), ''),
+    COALESCE(json_extract(NEW.local_values, '$.DateSubmitted'), ''),
+    COALESCE(json_extract(NEW.local_values, '$.DateRanked'), '')
+  );
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_presence_set_meta_ad AFTER DELETE ON presence WHEN OLD.kind = 'beatmap_set' BEGIN
+  DELETE FROM presence_set_meta WHERE fork_id = OLD.fork_id AND content_key = OLD.content_key;
+END;
+`
+
+var migrations = []string{ddlV2, ddlV3, ddlV4, ddlV5, ddlV6, ddlV7}

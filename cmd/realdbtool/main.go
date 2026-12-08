@@ -66,6 +66,8 @@ func main() {
 	case "conflicts":
 		// 冲突清单：快照态全类枚举 + 抽样展开两行明细验证 UnitConflict。
 		doConflicts(b, *detail)
+	case "bench":
+		doBench(b)
 	case "run":
 		// §0.4 一轮同步编排真链路：PrepareRun（读范围→收集→三方判定→
 		// 逐端计划）→ -confirm-write 才 CommitRun（逐目标端写入+基线推进）。
@@ -577,6 +579,53 @@ func must(err error) {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "realdbtool: %v\n", err)
 		os.Exit(1)
+	}
+}
+
+func doBench(b *appsvc.Backend) {
+	measure := func(name string, fn func() string) {
+		t0 := time.Now()
+		extra := fn()
+		fmt.Printf("[bench] %-32s %10s  %s\n", name, time.Since(t0).Round(time.Microsecond), extra)
+	}
+	for _, pass := range []string{"COLD", "WARM"} {
+		fmt.Printf("===== %s =====\n", pass)
+		measure("Library.List", func() string {
+			cs := b.Library.List()
+			return fmt.Sprintf("cards=%d", len(cs))
+		})
+		measure("Settings.Get", func() string {
+			st, err := b.Settings.Get()
+			must(err)
+			return fmt.Sprintf("backups=%d", st.BackupsCount)
+		})
+		measure("Settings.GetAdvanced", func() string {
+			_, err := b.Settings.GetAdvanced()
+			must(err)
+			return ""
+		})
+		measure("Compare.HubCounts", func() string {
+			m, err := b.Compare.HubCounts()
+			must(err)
+			return fmt.Sprintf("%v", m)
+		})
+		measure("Compare.ListConflicts", func() string {
+			rows, err := b.Compare.ListConflicts()
+			must(err)
+			return fmt.Sprintf("rows=%d", len(rows))
+		})
+		for _, k := range []hub.EntityKind{hub.KindBeatmapSet, hub.KindCollection, hub.KindSkin, hub.KindScore} {
+			measure("Compare.Library("+string(k)+")", func() string {
+				items, err := b.Compare.Library(k)
+				must(err)
+				return fmt.Sprintf("items=%d", len(items))
+			})
+		}
+		measure("Compare.UnitConflict(game_ini)", func() string {
+			d, err := b.Compare.UnitConflict(hub.EntityKind(hub.BaselineKindGameIni), "EditorDim")
+			must(err)
+			return fmt.Sprintf("variants=%d", len(d.Variants))
+		})
 	}
 }
 

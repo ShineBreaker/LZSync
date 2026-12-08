@@ -104,6 +104,16 @@ type configStore struct {
 	mu      sync.Mutex
 	dataDir string
 	cfg     syncConfig
+	gen     uint64
+}
+
+func (c *configStore) epoch() uint64 {
+	if c == nil {
+		return 0
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.gen
 }
 
 // defaultSyncConfig 缺文件时的默认盘面（全部板块开）。
@@ -237,6 +247,7 @@ func (c *configStore) path() string {
 
 // save 原子落盘（同目录临时文件 → rename）。纯内存态为 no-op。
 func (c *configStore) save() error {
+	c.gen++
 	if c.dataDir == "" {
 		return nil
 	}
