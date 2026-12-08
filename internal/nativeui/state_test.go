@@ -336,6 +336,27 @@ func TestLoadInbox(t *testing.T) {
 	}
 }
 
+func TestLoadInboxDeduplicatesConfirmByIdentity(t *testing.T) {
+	fake := newFakeBackend()
+	fake.baseline = "lazer"
+	fake.library[hub.KindBeatmapSet] = []appsvc.LibraryItem{
+		{Kind: hub.KindBeatmapSet, ContentKey: "h1", IdentityKey: "meta:a|b|c", Summary: "Dance", State: "confirm",
+			Forks: []appsvc.ForkCoverage{{ForkID: "delta", State: "confirm"}, {ForkID: "lazer", State: "confirm"}}},
+		{Kind: hub.KindBeatmapSet, ContentKey: "h2", IdentityKey: "meta:a|b|c", Summary: "Dance", State: "confirm",
+			Forks: []appsvc.ForkCoverage{{ForkID: "g0v0", State: "confirm"}, {ForkID: "ez2lazer", State: "confirm"}}},
+	}
+	items, err := LoadInbox(fake)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("同身份待确认应归并成一行：%d %+v", len(items), items)
+	}
+	if items[0].BaselineFork != "lazer" || len(items[0].Holders) != 4 {
+		t.Fatalf("归并后应保留全部持有端与基准端：%+v", items[0])
+	}
+}
+
 func TestRegisterPaths(t *testing.T) {
 	fake := newFakeBackend()
 	fake.registered["/p/delta"] = forks.LibraryRef{ForkID: "delta", RealmPath: "/p/delta"}

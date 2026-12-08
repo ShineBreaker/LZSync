@@ -35,6 +35,7 @@ func main() {
 		maxSkins = flag.Int("max-skins", 1, "计划中皮肤上限")
 		maxScore = flag.Int("max-scores", 3, "计划中成绩上限")
 		confirm  = flag.Bool("confirm-write", false, "允许执行投放（写目标库）")
+		detail   = flag.Bool("detail", false, "conflicts 阶段打印逐项明细与待确认谱面集")
 	)
 	flag.Parse()
 
@@ -61,7 +62,7 @@ func main() {
 		doVerify(b, *deployTo)
 	case "conflicts":
 		// 冲突清单：快照态全类枚举 + 抽样展开两行明细验证 UnitConflict。
-		doConflicts(b)
+		doConflicts(b, *detail)
 	case "run":
 		// §0.4 一轮同步编排真链路：PrepareRun（读范围→收集→三方判定→
 		// 逐端计划）→ -confirm-write 才 CommitRun（逐目标端写入+基线推进）。
@@ -291,14 +292,25 @@ func doPrepareRun(b *appsvc.Backend) appsvc.RunPreview {
 
 // doConflicts 冲突清单面：ListConflicts 全类枚举（按 kind 汇总 + 全量
 // 行明细计数），并对每个 kind 抽样一行展开 UnitConflict 验证取值面。
-func doConflicts(b *appsvc.Backend) {
+func doConflicts(b *appsvc.Backend, detail bool) {
 	rows, err := b.Compare.ListConflicts()
 	if err != nil {
 		must(fmt.Errorf("ListConflicts: %w", err))
 	}
 	byKind := map[string]int{}
+	noLazerByKind := map[string]int{}
 	for _, r := range rows {
 		byKind[r.Kind]++
+		hasLazer := false
+		for _, f := range r.Forks {
+			if f == "lazer" {
+				hasLazer = true
+				break
+			}
+		}
+		if !hasLazer {
+			noLazerByKind[r.Kind]++
+		}
 	}
 	fmt.Printf("[conflicts] 共 %d 行\n", len(rows))
 	kinds := make([]string, 0, len(byKind))
@@ -307,7 +319,32 @@ func doConflicts(b *appsvc.Backend) {
 	}
 	sort.Strings(kinds)
 	for _, k := range kinds {
-		fmt.Printf("    %-18s %d\n", k, byKind[k])
+		fmt.Printf("    %-18s %d (无 lazer=%d)\n", k, byKind[k], noLazerByKind[k])
+	}
+	if detail {
+		fmt.Println("--- 全部 beatmap_set / ruleset_setting 冲突 ---")
+		for _, r := range rows {
+			if r.Kind != string(hub.KindBeatmapSet) && r.Kind != string(hub.KindRulesetSetting) && !strings.Contains(strings.ToLower(r.Label), "dance") {
+				continue
+			}
+			fmt.Printf("  [%s] key=%s label=%q baseline=%s forks=%v\n", r.Kind, r.ContentKey, r.Label, r.BaselineFork, r.Forks)
+			if d, err := b.Compare.UnitConflict(hub.EntityKind(r.Kind), r.ContentKey); err == nil {
+				for _, v := range d.Variants {
+					if v.Has {
+						fmt.Printf("      %-10s %s\n", v.ForkID, v.Value)
+					}
+				}
+			}
+		}
+		fmt.Println("--- 待确认谱面集 (confirm) ---")
+		if items, err := b.Compare.Library(hub.KindBeatmapSet); err == nil {
+			for _, it := range items {
+				if it.State == "confirm" {
+					fmt.Printf("  [confirm] key=%s summary=%q forks=%+v\n", it.ContentKey, it.Summary, it.Forks)
+				}
+			}
+		}
+		return
 	}
 	// 抽样：每 kind 第一行展开明细。
 	sampled := map[string]bool{}

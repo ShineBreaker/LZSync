@@ -248,6 +248,32 @@ func (t *StagedTable) Remove(kind hub.EntityKind, contentKey string) {
 	}
 }
 
+// PutBatch 批量写入 / 覆盖（只触发一次 signal 更新，供收件箱一键全选用）。
+func (t *StagedTable) PutBatch(entries []StagedEntry) {
+	if len(entries) == 0 {
+		return
+	}
+	for _, e := range entries {
+		t.entries[stageKey{Kind: e.Kind, ContentKey: e.ContentKey}] = e
+	}
+	t.bump()
+}
+
+// RemoveBatch 批量摘除（只触发一次 signal 更新，供收件箱取消全选用）。
+func (t *StagedTable) RemoveBatch(entries []StagedEntry) {
+	changed := false
+	for _, e := range entries {
+		k := stageKey{Kind: e.Kind, ContentKey: e.ContentKey}
+		if _, ok := t.entries[k]; ok {
+			delete(t.entries, k)
+			changed = true
+		}
+	}
+	if changed {
+		t.bump()
+	}
+}
+
 // Clear 清空（暂存条 ✕）。
 func (t *StagedTable) Clear() {
 	if len(t.entries) > 0 {

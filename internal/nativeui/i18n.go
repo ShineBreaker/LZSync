@@ -85,7 +85,9 @@ var zh = map[string]string{
 	"cov.noWrite":     "不写入",
 	"cov.none":        "—",
 
-	"inbox.baseline": "基准",
+	"inbox.baseline":    "基准",
+	"inbox.selectAll":   "全选",
+	"inbox.deselectAll": "取消全选",
 
 	"lib.search":    "搜索",
 	"lib.all":       "全部",
@@ -228,7 +230,9 @@ var en = map[string]string{
 	"cov.noWrite":     "Not writing",
 	"cov.none":        "—",
 
-	"inbox.baseline": "Baseline",
+	"inbox.baseline":    "Baseline",
+	"inbox.selectAll":   "Select all",
+	"inbox.deselectAll": "Deselect all",
 
 	"lib.search":    "Search",
 	"lib.all":       "All",

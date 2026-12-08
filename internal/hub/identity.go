@@ -184,6 +184,42 @@ WHERE superseded_by IN (SELECT content_hash FROM identity_version WHERE identity
 	return nil
 }
 
+// ConfirmIdentity 用户确认弱键版本配对（勾选/选端拍板后调用）：置 user_confirmed=1、
+// rejected=0；若指定 winnerHash，将其设为唯一链尾（superseded_by=NULL），并将该身份下
+// 其余版本统一链向 winnerHash，避免两版双链尾永久反复触发待确认。
+func (s *Store) ConfirmIdentity(ctx context.Context, identityKey, winnerHash string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("hub: 开确认事务: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck
+	res, err := tx.ExecContext(ctx,
+		`UPDATE beatmap_identity SET user_confirmed=1, rejected=0 WHERE identity_key=?`, identityKey)
+	if err != nil {
+		return fmt.Errorf("hub: 写确认 %q: %w", identityKey, err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("hub: 身份键 %q 未注册，无法确认配对", identityKey)
+	}
+	if winnerHash != "" {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE beatmap_set SET superseded_by=NULL WHERE content_hash=?`, winnerHash); err != nil {
+			return fmt.Errorf("hub: 置链尾 %q: %w", winnerHash, err)
+		}
+		if _, err := tx.ExecContext(ctx, `
+UPDATE beatmap_set SET superseded_by=?
+WHERE content_hash!=?
+  AND content_hash IN (SELECT content_hash FROM identity_version WHERE identity_key=?)`,
+			winnerHash, winnerHash, identityKey); err != nil {
+			return fmt.Errorf("hub: 收敛版本链 %q→%q: %w", identityKey, winnerHash, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("hub: 提交确认: %w", err)
+	}
+	return nil
+}
+
 // RejectedIdentities 全部已否决的身份键（判定层据此把各版本拆成独立单位；
 // 对账层据此不再产出弱键「疑似版本更新」）。
 func (s *Store) RejectedIdentities(ctx context.Context) (map[string]bool, error) {

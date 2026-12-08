@@ -738,8 +738,27 @@ func TestSyncInbox(t *testing.T) {
 	if e, ok := staged(hub.KindBeatmapSet, "k2"); !ok || e.Action != StageReject {
 		t.Fatalf("否决配对：%+v %v", e, ok)
 	}
-	if fake.called("UnitConflict") != 1 {
-		t.Errorf("待确认行不取冲突详情：UnitConflict=%d", fake.called("UnitConflict"))
+	if fake.called("UnitConflict") != 2 {
+		t.Errorf("待确认行展开时应查一次取值卡详情：UnitConflict=%d", fake.called("UnitConflict"))
+	}
+
+	// 一键全选 / 取消全选：全选保留已手动覆盖的项（k2=reject），将其余项按默认基准入暂存；再点取消全选。
+	st.Staged.Remove(hub.KindBeatmapSet, "k1")
+	tt.Frame()
+	if err := tt.Click("全选"); err != nil {
+		t.Fatalf("点全选: %v", err)
+	}
+	if e1, ok := staged(hub.KindBeatmapSet, "k1"); !ok || e1.Action != StageWinner || e1.Winner != "delta" {
+		t.Fatalf("全选后 k1 应按基准 delta 入暂存：%+v %v", e1, ok)
+	}
+	if e2, ok := staged(hub.KindBeatmapSet, "k2"); !ok || e2.Action != StageReject {
+		t.Fatalf("全选应保留 k2 已手动选定的处置：%+v %v", e2, ok)
+	}
+	if err := tt.Click("取消全选"); err != nil {
+		t.Fatalf("点取消全选: %v", err)
+	}
+	if st.Staged.Len() != 0 {
+		t.Fatalf("取消全选后应清空收件箱暂存：%d", st.Staged.Len())
 	}
 	assertClean(t, tt)
 }

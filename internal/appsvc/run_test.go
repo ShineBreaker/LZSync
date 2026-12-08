@@ -843,8 +843,8 @@ func TestCommitRunGameIniOnlyWrites(t *testing.T) {
 		t.Fatalf("PrepareRun: %v", err)
 	}
 	for _, tg := range preview.Targets {
-		if tg.ForkID == "delta" && tg.Items != 0 {
-			t.Fatalf("delta 计划项 = %d，期望 0（仅 ini 差异）", tg.Items)
+		if tg.ForkID == "delta" && (tg.Items == 0 || tg.Breakdown[hub.BaselineKindGameIni+"|update"] != tg.Items) {
+			t.Fatalf("delta 计划项 = %d breakdown=%v，期望计入待写入 game.ini 键数", tg.Items, tg.Breakdown)
 		}
 	}
 	report, err := b.Sync.CommitRun(preview.RunID)

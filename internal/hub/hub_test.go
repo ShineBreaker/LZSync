@@ -1501,4 +1501,18 @@ func TestRejectIdentitySplitsWeakPairing(t *testing.T) {
 	if err := s.db.QueryRow(`SELECT superseded_by FROM beatmap_set WHERE content_hash='w1'`).Scan(&sup); err != nil || sup.Valid {
 		t.Fatalf("否决应解链: %v err=%v", sup, err)
 	}
+	// ConfirmIdentity：置 user_confirmed=1 且把其余版本链向指定胜者（无需重收集）。
+	if err := s.ConfirmIdentity(ctx, ik, "w2"); err != nil {
+		t.Fatalf("ConfirmIdentity: %v", err)
+	}
+	if err := s.db.QueryRow(`SELECT superseded_by FROM beatmap_set WHERE content_hash='w1'`).Scan(&sup); err != nil || !sup.Valid || sup.String != "w2" {
+		t.Fatalf("ConfirmIdentity 应将 w1 链向 w2: %v err=%v", sup, err)
+	}
+	if err := s.db.QueryRow(`SELECT superseded_by FROM beatmap_set WHERE content_hash='w2'`).Scan(&sup); err != nil || sup.Valid {
+		t.Fatalf("ConfirmIdentity 胜者 w2 应为链尾: %v err=%v", sup, err)
+	}
+	var confirmed, rejected int
+	if err := s.db.QueryRow(`SELECT user_confirmed, rejected FROM beatmap_identity WHERE identity_key=?`, ik).Scan(&confirmed, &rejected); err != nil || confirmed != 1 || rejected != 0 {
+		t.Fatalf("ConfirmIdentity 状态 = (%d,%d) err=%v", confirmed, rejected, err)
+	}
 }

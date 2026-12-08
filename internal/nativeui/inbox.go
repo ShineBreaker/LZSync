@@ -72,6 +72,8 @@ func LoadInbox(b Backend) ([]InboxItem, error) {
 			Label: label, Holders: holders, BaselineFork: c.BaselineFork,
 		})
 	}
+	baseFork := b.Baseline()
+	confirmByID := map[string]int{} // IdentityKey → items 下标（弱键双版本归并成一行）
 	for _, it := range beatmaps {
 		if it.State != "confirm" {
 			continue
@@ -82,14 +84,35 @@ func LoadInbox(b Backend) ([]InboxItem, error) {
 		}
 		holders := make([]string, 0, len(it.Forks))
 		for _, f := range it.Forks {
-			if f.State == "confirm" {
+			if f.State == "confirm" || f.State == "has" {
 				holders = append(holders, f.ForkID)
 			}
 		}
+		if it.IdentityKey != "" {
+			if idx, dup := confirmByID[it.IdentityKey]; dup {
+				for _, h := range holders {
+					if !slices.Contains(items[idx].Holders, h) {
+						items[idx].Holders = append(items[idx].Holders, h)
+					}
+				}
+				slices.Sort(items[idx].Holders)
+				if items[idx].BaselineFork == "" && baseFork != "" && slices.Contains(items[idx].Holders, baseFork) {
+					items[idx].BaselineFork = baseFork
+				}
+				continue
+			}
+		}
 		slices.Sort(holders)
+		bf := ""
+		if baseFork != "" && slices.Contains(holders, baseFork) {
+			bf = baseFork
+		}
+		if it.IdentityKey != "" {
+			confirmByID[it.IdentityKey] = len(items)
+		}
 		items = append(items, InboxItem{
 			Mode: InboxConfirm, Kind: it.Kind, ContentKey: it.ContentKey, Label: label,
-			Holders: holders,
+			Holders: holders, BaselineFork: bf,
 		})
 	}
 	return items, nil

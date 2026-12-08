@@ -730,6 +730,12 @@ func assemblePlans(in *decideInput, units map[unitKey]*unitRow,
 					continue
 				}
 				if len(cur) > 1 {
+					if dec.forced && slices.Contains(cur, want) {
+						// 拍板胜者版本已在该端持有（同端还留有历史副本）：不覆写该端，
+						// 也不把该端标成冲突，基线按实际多版本值推进避免下轮复发。
+						dec.writable[t] = false
+						continue
+					}
 					// 目标端自身持多版本 → 判不准，保护计冲突。
 					out.pending.Conflicts++
 					out.pending.ByKind[uk.kind]++
@@ -1041,6 +1047,12 @@ func assemblePlans(in *decideInput, units map[unitKey]*unitRow,
 			for _, t := range in.targets {
 				if !dec.writable[t] || !in.live[t] {
 					continue
+				}
+				// 拍板：胜者自身或已等于决定值的端不出冗余写入项。
+				if dec.forced {
+					if v, ok := row.cur[t]; ok && v.fp == dec.fp {
+						continue
+					}
 				}
 				m, ok := out.ini[t]
 				if !ok {

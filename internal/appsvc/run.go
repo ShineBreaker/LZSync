@@ -317,6 +317,13 @@ func (s *realSync) prepareRun(ctx context.Context, sel []Selection) (RunPreview,
 		for k, reason := range rejects {
 			logbuf.Warnf("sync: 勾选处置被拒 key=%s reason=%s", k, reason)
 		}
+		resolvedKeys := make(map[string]bool, len(resolved))
+		for _, sl := range resolved {
+			key := string(sl.Kind) + "\x00" + sl.ContentKey
+			if rejects[key] == "" {
+				resolvedKeys[key] = true
+			}
+		}
 		for t, m := range resolvedIni {
 			if run.ini[t] == nil {
 				run.ini[t] = map[string]deploy.IniValue{}
@@ -359,7 +366,7 @@ func (s *realSync) prepareRun(ctx context.Context, sel []Selection) (RunPreview,
 			for _, sl := range sel {
 				key := string(sl.Kind) + "\x00" + sl.ContentKey
 				reason := rejects[key]
-				if reason == "" && inPlan[key] {
+				if reason == "" && (inPlan[key] || resolvedKeys[key]) {
 					continue
 				}
 				if reason == "" {
@@ -382,20 +389,27 @@ func (s *realSync) prepareRun(ctx context.Context, sel []Selection) (RunPreview,
 		}
 	}
 
-	// 预览：将写入的动作项数（不含 skip）。
+	// 预览：将写入的动作项数（不含 skip，包含待写入的 game.ini 键数）。
 	targets := []RunTargetPreview{}
 	for _, fid := range run.order {
 		plan, ok := run.plans[fid]
-		if !ok {
+		iniCount := len(run.ini[fid])
+		if !ok && iniCount == 0 {
 			continue
 		}
 		n := 0
 		bd := map[string]int{}
-		for _, it := range plan.Items {
-			bd[string(it.Kind)+"|"+string(it.Action)]++
-			if it.Action != deploy.ActionSkip {
-				n++
+		if ok {
+			for _, it := range plan.Items {
+				bd[string(it.Kind)+"|"+string(it.Action)]++
+				if it.Action != deploy.ActionSkip {
+					n++
+				}
 			}
+		}
+		if iniCount > 0 {
+			bd[hub.BaselineKindGameIni+"|update"] += iniCount
+			n += iniCount
 		}
 		targets = append(targets, RunTargetPreview{ForkID: fid, Items: n, Breakdown: bd})
 	}
@@ -564,6 +578,19 @@ func (s *realSync) CommitRun(runID string) (RunReport, error) {
 				} else {
 					freshIni[fid] = true
 				}
+				// 目标端缺 game.ini 或该键被交集/策略跳过而未实际落盘时，不强写
+				// 决定值进基线，保留该端实际当前态（避免无 game.ini 的端下轮被误判删除）。
+				for uk, fd := range run.forced {
+					if uk.kind != hub.BaselineKindGameIni || fd == nil || !fd.decided || !fd.writable[fid] {
+						continue
+					}
+					if _, wrote := gi.Applied[uk.identity]; wrote {
+						continue
+					}
+					if row := run.units[uk]; row == nil || row.cur[fid].fp != fd.fp {
+						fd.writable[fid] = false
+					}
+				}
 			} else {
 				logbuf.Errorf("sync: %s 写入 game.ini 失败：%v", fid, gerr)
 				addError(gerr.Error())
@@ -604,6 +631,47 @@ func (s *realSync) CommitRun(runID string) (RunReport, error) {
 			}
 		}
 		report.Forks = append(report.Forks, fr)
+	}
+
+	// 弱键版本配对确认：勾选拍板且无目标端报错时，将弱键身份标为已确认并把旧版
+	// 链向胜者版本，避免双链尾在后续轮次反复弹出「待确认」。
+	anyForkErr := false
+	for _, fr := range report.Forks {
+		if fr.Error != "" {
+			anyForkErr = true
+			break
+		}
+	}
+	if !anyForkErr {
+		confirmed := map[string]string{} // identityKey → winnerHash
+		for uk, fd := range run.forced {
+			if uk.kind == string(hub.KindBeatmapSet) && strings.HasPrefix(uk.identity, "meta:") && fd != nil && fd.decided {
+				if hs := decodeSetFP(fd.fp); len(hs) == 1 {
+					confirmed[uk.identity] = hs[0]
+				}
+			}
+		}
+		for _, fr := range report.Forks {
+			if fr.Deploy == nil {
+				continue
+			}
+			for _, ap := range fr.Deploy.Applied {
+				if ap.Kind == hub.KindBeatmapSet && ap.Action == deploy.ActionVersionReplace {
+					if ik, ierr := s.deps.Hub.IdentityOf(ctx, ap.ContentKey); ierr == nil && strings.HasPrefix(ik, "meta:") {
+						if _, exists := confirmed[ik]; !exists {
+							confirmed[ik] = ap.ContentKey
+						}
+					}
+				}
+			}
+		}
+		for ik, wh := range confirmed {
+			if cerr := s.deps.Hub.ConfirmIdentity(ctx, ik, wh); cerr != nil {
+				logbuf.Warnf("sync: 确认弱键版本配对失败 ik=%s winner=%s: %v", ik, hashPrefixFor(wh), cerr)
+			} else {
+				logbuf.Infof("sync: 已确认弱键版本配对 ik=%s winner=%s", ik, hashPrefixFor(wh))
+			}
+		}
 	}
 
 	// §0.3 基线推进：全量轮 = 全部评估单位（冲突/保护冻结）；勾选轮 =
@@ -839,8 +907,13 @@ func (s *realSync) resolveSel(ctx context.Context, sel []Selection,
 			}
 			if uk.kind == string(hub.KindBeatmapSet) {
 				if hs := decodeSetFP(wv.fp); len(hs) != 1 {
-					reason = fmt.Sprintf("%s 端持有该谱面集 %d 个版本，无法以其为准", sl.Winner, len(hs))
-					break
+					latest := s.latestHeldHashes(ctx, hs)
+					if len(latest) == 1 {
+						wv.fp = encodeSetFP(latest)
+					} else {
+						reason = fmt.Sprintf("%s 端持有该谱面集 %d 个版本，无法以其为准", sl.Winner, len(hs))
+						break
+					}
 				}
 			}
 			if done[uk] {
@@ -880,4 +953,42 @@ func (s *realSync) resolveSel(ctx context.Context, sel []Selection,
 		}
 	}
 	return plans, ini, forced, rejects, nil
+}
+
+// latestHeldHashes 从某端持有的多版本哈希中剔除已被集合内其他版本取代（superseded_by）
+// 的历史副本；若收敛为唯一最新版，可直接作为拍板决定值。
+func (s *realSync) latestHeldHashes(ctx context.Context, hashes []string) []string {
+	if len(hashes) <= 1 {
+		return hashes
+	}
+	inSet := make(map[string]bool, len(hashes))
+	for _, h := range hashes {
+		inSet[h] = true
+	}
+	superseded := map[string]bool{}
+	for _, h := range hashes {
+		cur := h
+		seen := map[string]bool{cur: true}
+		for {
+			var next *string
+			err := s.deps.Hub.DB().QueryRowContext(ctx,
+				`SELECT superseded_by FROM beatmap_set WHERE content_hash=?`, cur).Scan(&next)
+			if err != nil || next == nil || *next == "" || seen[*next] {
+				break
+			}
+			if inSet[*next] {
+				superseded[h] = true
+				break
+			}
+			seen[*next] = true
+			cur = *next
+		}
+	}
+	var out []string
+	for _, h := range hashes {
+		if !superseded[h] {
+			out = append(out, h)
+		}
+	}
+	return out
 }

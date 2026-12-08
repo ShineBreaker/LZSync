@@ -1019,11 +1019,57 @@ func hubMainDisabled(a *AppState, data *ui.Signal[*syncData]) bool {
 
 // ---------- 待处理收件箱 ----------
 
-// inboxList 待处理收件箱：标题「待处理 N」+ 逐行。
+// defaultStageEntry 收件箱一行的默认暂存处置：有基准端时按基准端胜出，否则走默认勾选。
+func defaultStageEntry(it InboxItem) StagedEntry {
+	if it.BaselineFork != "" {
+		return StagedEntry{Kind: it.Kind, ContentKey: it.ContentKey, Label: it.Label, Action: StageWinner, Winner: it.BaselineFork}
+	}
+	return StagedEntry{Kind: it.Kind, ContentKey: it.ContentKey, Label: it.Label, Action: StageSelect}
+}
+
+// inboxList 待处理收件箱：标题「待处理 N」+ 一键「全选 / 取消全选」+ 逐行。
 func inboxList(a *AppState) {
+	allStaged := ui.NewMemo(func() bool {
+		items := a.Inbox.Get()
+		if len(items) == 0 {
+			return false
+		}
+		for _, it := range items {
+			if _, ok := a.Staged.Get(it.Kind, it.ContentKey); !ok {
+				return false
+			}
+		}
+		return true
+	})
 	ui.Column().Style(s.MarginTop(22)).Children(func() {
-		SectionTitle(func() string { return T(a.Lang.Get(), "lib.pending") + " " + strconv.Itoa(len(a.Inbox.Get())) }).
-			Style(s.MarginBottom(8))
+		ui.Row().Style(s.Align(s.Center), s.MarginBottom(8)).Children(func() {
+			SectionTitle(func() string { return T(a.Lang.Get(), "lib.pending") + " " + strconv.Itoa(len(a.Inbox.Get())) })
+			ui.Spacer()
+			ui.Button(func() string {
+				if allStaged.Get() {
+					return T(a.Lang.Get(), "inbox.deselectAll")
+				}
+				return T(a.Lang.Get(), "inbox.selectAll")
+			}).Style(BtnStyle, BtnSmall).OnClick(func() {
+				items := a.Inbox.Peek()
+				if allStaged.Peek() {
+					batch := make([]StagedEntry, 0, len(items))
+					for _, it := range items {
+						batch = append(batch, StagedEntry{Kind: it.Kind, ContentKey: it.ContentKey})
+					}
+					a.Staged.RemoveBatch(batch)
+					return
+				}
+				batch := make([]StagedEntry, 0, len(items))
+				for _, it := range items {
+					if _, ok := a.Staged.Get(it.Kind, it.ContentKey); ok {
+						continue // 保留用户已单独拍板的项（如单独切了胜者端或保留差异）
+					}
+					batch = append(batch, defaultStageEntry(it))
+				}
+				a.Staged.PutBatch(batch)
+			})
+		})
 		ui.For(a.Inbox, func(it InboxItem) string {
 			return strconv.Itoa(int(it.Mode)) + "|" + string(it.Kind) + "|" + it.ContentKey
 		}, func(it InboxItem) {
@@ -1068,7 +1114,7 @@ func inboxRow(a *AppState, it InboxItem) {
 		Label(func() string { return KindLabel(a.Lang.Get(), string(it.Kind)) + " " + it.Label }).
 		OnClick(func() {
 			open.Set(!open.Peek())
-			if !open.Peek() || it.Mode != InboxConflict || requested {
+			if !open.Peek() || requested {
 				return
 			}
 			requested = true
@@ -1078,7 +1124,12 @@ func inboxRow(a *AppState, it InboxItem) {
 			}, func(d *appsvc.ConflictDetail, err error) {
 				if err != nil {
 					requested = false
-					a.Toast(c, ToastErr, err.Error())
+					if it.Mode == InboxConflict {
+						a.Toast(c, ToastErr, err.Error())
+					} else {
+						// 待确认行取详情失败时回退到单卡「更新为新版本」+「不是同一谱面」
+						detail.Set(&appsvc.ConflictDetail{})
+					}
 					return
 				}
 				detail.Set(d)
@@ -1095,11 +1146,7 @@ func inboxRow(a *AppState, it InboxItem) {
 					a.Staged.Put(e) // 已拍板（winner/keep/reject）：保持
 					return
 				}
-				if it.Mode == InboxConflict && it.BaselineFork != "" {
-					a.Staged.Put(StagedEntry{Kind: it.Kind, ContentKey: it.ContentKey, Label: it.Label, Action: StageWinner, Winner: it.BaselineFork})
-					return
-				}
-				a.Staged.Put(StagedEntry{Kind: it.Kind, ContentKey: it.ContentKey, Label: it.Label, Action: StageSelect})
+				a.Staged.Put(defaultStageEntry(it))
 			})
 			ui.Text(func() string { return KindLabel(a.Lang.Get(), string(it.Kind)) }).
 				Style(s.FontSize(11), s.TextColor(ColorTextLow), s.NoShrink(true))
@@ -1123,13 +1170,6 @@ func inboxRow(a *AppState, it InboxItem) {
 			ui.Box().Style(s.BorderWidth(1, 0, 0, 0), s.BorderColor(ColorBorder), s.MarginTop(2), s.Padding(10, 4, 4, 4)).Children(func() {
 				ui.Dynamic(func() {
 					e, staged := a.Staged.Get(it.Kind, it.ContentKey)
-					if it.Mode == InboxConfirm {
-						SingleCard(func() string { return T(a.Lang.Get(), "decide.update") }, staged && e.Action == StageSelect,
-							func() { pick(DecideAction{Kind: DecideSelect}) })
-						DashedCard(func() string { return T(a.Lang.Get(), "decide.reject") }, true, staged && e.Action == StageReject,
-							func() { pick(DecideAction{Kind: DecideReject}) })
-						return
-					}
 					d := detail.Get()
 					if d == nil {
 						ui.Text("…").Style(syncNoteStyle)
@@ -1138,6 +1178,20 @@ func inboxRow(a *AppState, it InboxItem) {
 					selected := ""
 					if staged && e.Action == StageWinner {
 						selected = e.Winner
+					}
+					if it.Mode == InboxConfirm {
+						hasVariants := slices.ContainsFunc(d.Variants, func(v appsvc.ConflictVariant) bool { return v.Has })
+						ui.Column().Style(s.Gap(8)).Children(func() {
+							if hasVariants {
+								ConflictCards(a, *d, selected, it.BaselineFork, pick)
+							} else {
+								SingleCard(func() string { return T(a.Lang.Get(), "decide.update") }, staged && e.Action == StageSelect,
+									func() { pick(DecideAction{Kind: DecideSelect}) })
+							}
+							DashedCard(func() string { return T(a.Lang.Get(), "decide.reject") }, true, staged && e.Action == StageReject,
+								func() { pick(DecideAction{Kind: DecideReject}) })
+						})
+						return
 					}
 					ConflictCards(a, *d, selected, it.BaselineFork, pick)
 				})
