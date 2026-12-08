@@ -251,6 +251,19 @@ func TestDecideUnitGapMarksNewDivergentValue(t *testing.T) {
 	}
 }
 
+func TestDecideUnitSettingAppearingFromBaselineAbsentConflictsNotOverwrites(t *testing.T) {
+	// 新接入配置文件的端（如 ez2lazer / stable）此前基线为 BaselineAbsent，
+	// 首次带自有设置值出现且与既有端不同 → 必须判冲突、绝不静默覆盖既有端。
+	_, row := unit(hub.BaselineKindGameIni, "ShowFpsDisplay", "",
+		map[string]unitVal{"lazer": {fp: "True"}, "ez2lazer": {fp: "False"}},
+		map[string]string{"lazer": "True", "ez2lazer": hub.BaselineAbsent})
+	d := decideUnitWithFallback(unitKey{hub.BaselineKindGameIni, "ShowFpsDisplay", ""}, row,
+		[]string{"ez2lazer", "lazer"}, []string{"ez2lazer", "lazer"}, nil)
+	if !d.conflict || d.decided || d.writable["lazer"] {
+		t.Fatalf("首次出现的设置异值应判冲突而不覆盖 lazer: %+v", d)
+	}
+}
+
 func TestAssembleCollectionPerMember(t *testing.T) {
 	// 基线：A/B 都持成员 {m1}；A 加了 m2 → B 应得含 m2 的 update，
 	// PayloadJSON 携带应有成员集 {m1,m2}。

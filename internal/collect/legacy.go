@@ -18,14 +18,18 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"lzsync/internal/filestore"
 	"lzsync/internal/forks"
 	"lzsync/internal/hub"
+	"lzsync/internal/inisettings"
 	"lzsync/internal/legacydb"
 )
 
@@ -71,13 +75,20 @@ func (r *Runner) collectLegacyWith(ctx context.Context, target forks.LibraryRef,
 	report.Entities = applyRes.EntitiesWritten
 	report.Skips = snap.Skips
 
-	// game.ini 面：stable 数据目录无此文件，-1 = 从未有的正常态。
+	// game.ini 面：从 stable 的 osu!.<user>.cfg 收集可映射白名单键；
+	// 缺文件时为从未启动过客户端的正常态。
 	if r.deps.GameIni != nil && opts.GameIni {
-		if n, _ := collectGameIni(target, r.deps.GameIni); n < 0 {
+		n, gerr := collectGameIni(target, r.deps.GameIni)
+		if gerr != nil {
+			return report, fmt.Errorf("collect: 收 stable 设置: %w", gerr)
+		}
+		if n < 0 {
 			report.IniKeysCollected = -1
 			report.Skips = append(report.Skips, hub.SkipStat{
-				Reason: "stable 端无 game.ini（板块不适用）", Count: 1,
+				Reason: "stable 端无 osu!.<user>.cfg（从未启动过客户端，设置未收集）", Count: 1,
 			})
+		} else {
+			report.IniKeysCollected = n
 		}
 	}
 
@@ -227,12 +238,52 @@ func legacyProject(root string, store *filestore.Store, prog ProgressFunc) (hub.
 			setDirs = append(setDirs, e)
 		}
 	}
-	for i, e := range setDirs {
-		if prog != nil {
-			prog(StageProject, i, len(setDirs))
+	if len(setDirs) > 0 {
+		workers := runtime.NumCPU()
+		if workers > 8 {
+			workers = 8
 		}
-		if bs := projectLegacySet(filepath.Join(songsDir, e.Name()), dbIndex[e.Name()], store, count); bs != nil {
-			snap.BeatmapSets = append(snap.BeatmapSets, *bs)
+		if workers < 1 {
+			workers = 1
+		}
+		if workers > len(setDirs) {
+			workers = len(setDirs)
+		}
+		results := make([]*hub.BeatmapSet, len(setDirs))
+		var skipMu sync.Mutex
+		countSafe := func(reason string) {
+			skipMu.Lock()
+			skips[reason]++
+			skipMu.Unlock()
+		}
+		var nextIdx atomic.Int64
+		var done atomic.Int64
+		var wg sync.WaitGroup
+		for w := 0; w < workers; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for {
+					i := int(nextIdx.Add(1) - 1)
+					if i >= len(setDirs) {
+						return
+					}
+					e := setDirs[i]
+					results[i] = projectLegacySet(filepath.Join(songsDir, e.Name()), dbIndex[e.Name()], store, countSafe)
+					if prog != nil {
+						c := int(done.Add(1))
+						if c%100 == 0 || c == len(setDirs) {
+							prog(StageProject, c, len(setDirs))
+						}
+					}
+				}
+			}()
+		}
+		wg.Wait()
+		for _, bs := range results {
+			if bs != nil {
+				snap.BeatmapSets = append(snap.BeatmapSets, *bs)
+			}
 		}
 	}
 
@@ -264,6 +315,19 @@ func legacyProject(root string, store *filestore.Store, prog ProgressFunc) (hub.
 		}
 		if skin := projectLegacySkin(filepath.Join(skinsDir, e.Name()), e.Name(), store, count); skin != nil {
 			snap.Skins = append(snap.Skins, *skin)
+		}
+	}
+
+	// RulesetSettings 面：从 osu!.<user>.cfg 提取与 lazer 规则集设置
+	// 对应的可无损映射项（ManiaSpeed → mania ScrollSpeed、CursorRipple、SnakingSliders）。
+	if rsItems, ok, rerr := inisettings.CollectLegacyRulesetSettings(root); rerr == nil && ok {
+		for _, it := range rsItems {
+			snap.RulesetSettings = append(snap.RulesetSettings, hub.RulesetSetting{
+				RulesetName: it.RulesetName,
+				Variant:     it.Variant,
+				Key:         it.Key,
+				Value:       it.Value,
+			})
 		}
 	}
 

@@ -92,7 +92,8 @@ type decideOutcome struct {
 
 // decideInput 引擎输入（run.go 装载）。
 type decideInput struct {
-	presence  map[string]map[hub.EntityKind]map[string]string // fork → kind → 内容键 → local_values
+	hub       *hub.Store
+	presence  map[string]map[hub.EntityKind]map[string]string // fork → kind → 内容键 → local_values（大实体类按需懒读）
 	baseline  map[unitKey]map[string]string                   // 单位 → fork → 基线值
 	ini       map[string]map[string]string                    // fork → 键 → 值（仅有快照端）
 	sources   []string                                        // 全部 Source 端（含本轮跳过——最后已知值）
@@ -123,6 +124,25 @@ type canonicalIndex struct {
 	presets         map[string]bool
 	units           map[unitKey][]unitVal // canonical 判定单位候选
 	beatmapVersions map[string][]string   // identity → hub 已知全部版本哈希
+}
+
+// presenceLocal 取指定端与键的 presence.local_values：已装入内存直接返回，
+// 大实体类（beatmap_set/skin/score）冷路径跳过 180+ MB 全量读取，极罕见的
+// 兜底/拍板场景走单行主键查询按需懒读。
+func (in *decideInput) presenceLocal(fork string, kind hub.EntityKind, key string) string {
+	if m, ok := in.presence[fork]; ok {
+		if lv := m[kind][key]; lv != "" {
+			return lv
+		}
+	}
+	if in.hub == nil {
+		return ""
+	}
+	var lv string
+	_ = in.hub.DB().QueryRow(
+		`SELECT local_values FROM presence WHERE fork_id=? AND kind=? AND content_key=?`,
+		fork, string(kind), key).Scan(&lv)
+	return lv
 }
 
 // absentEq 各类「缺席等价值」判定：实体类 = BaselineAbsent；收藏成员
@@ -167,14 +187,33 @@ func decideUnitWithTombs(key unitKey, row *unitRow, sources, targets []string, f
 	eq := func(a, b string) bool {
 		return a == b || (absentEq(key.kind, a) && absentEq(key.kind, b))
 	}
+	// 设置类（game_ini / ruleset_setting）若某端此前基线仅为 BaselineAbsent
+	//（例如首次接入 Ez2game.ini / game.dev.ini / stable cfg），其首次带值
+	// 出现且与既有端的非缺席基线不同，属 §0.3 规则 5「新端带着自有设置出现」：
+	// 绝不把新端旧配置当成「最新改动」静默覆盖既有端，而是交冲突收件箱拍板。
+	isSettingKind := key.kind == hub.BaselineKindGameIni || key.kind == string(hub.KindRulesetSetting)
+	hasOtherNonAbsentBase := func(self, val string) bool {
+		for other, ob := range row.base {
+			if other != self && !absentEq(key.kind, ob) && ob != val {
+				return true
+			}
+		}
+		return false
+	}
+
 	// 候选集：fp → 首个持有来源端。来源端当前值即使没有变化，也只在
 	// 存在目标缺席时作为 gap 候选，不能改变已有目标的接受差异。
 	cands := map[string]string{}
+	newlyDivergentSetting := false
 	if len(row.base) > 0 {
 		for _, f := range sources { // 变更来源 Δ
 			b, hasB := row.base[f]
 			v := cur(f)
 			if hasB && !eq(v, b) && !absentEq(key.kind, v) {
+				if isSettingKind && absentEq(key.kind, b) && hasOtherNonAbsentBase(f, v) {
+					newlyDivergentSetting = true
+					continue
+				}
 				if _, ok := cands[v]; !ok {
 					cands[v] = f
 				}
@@ -190,12 +229,19 @@ func decideUnitWithTombs(key unitKey, row *unitRow, sources, targets []string, f
 			}
 		}
 	}
+	if newlyDivergentSetting && len(cands) == 0 {
+		d.conflict = true
+		return d
+	}
 	changedCandidates := false
 	if len(row.base) > 0 {
 		for _, f := range sources {
 			b, hasB := row.base[f]
 			v := cur(f)
 			if hasB && !eq(v, b) && !absentEq(key.kind, v) {
+				if isSettingKind && absentEq(key.kind, b) && hasOtherNonAbsentBase(f, v) {
+					continue
+				}
 				changedCandidates = true
 			}
 		}
@@ -378,18 +424,20 @@ func buildUnits(in *decideInput) (map[unitKey]*unitRow, map[string][]unitKey) {
 					}
 				}
 			case hub.KindBeatmapSet:
-				for ck, lv := range rows {
-					var bs hub.BeatmapSet
-					if json.Unmarshal([]byte(lv), &bs) != nil {
-						continue
-					}
+				for ck := range rows {
 					// 身份锚 = hub 注册表（identity_version），载荷现算只做
-					// 兜底：S8 异域写入把 OnlineID 置 -1 → 同一物理集在不同
-					// 服务器域会算出不同身份键（online:<id> vs meta:<…>），
-					// 用载荷现算单位身份会让三端永不收敛、互相重灌全量。
+					// 兜底：已注册键直接零反序列化命中，避免每轮解码 175+ MB JSON。
 					ik := in.hashIdent[ck]
 					if ik == "" {
-						ik, _ = hub.BeatmapSetIdentityKey(&bs)
+						if lv := in.presenceLocal(fork, kind, ck); lv != "" {
+							var bs hub.BeatmapSet
+							if json.Unmarshal([]byte(lv), &bs) != nil {
+								continue
+							}
+							ik, _ = hub.BeatmapSetIdentityKey(&bs)
+						} else {
+							continue
+						}
 					}
 					ik = in.unitIdentityOf(ck, ik)
 					uk := unitKey{string(kind), ik, ""}
@@ -814,6 +862,11 @@ func assemblePlans(in *decideInput, units map[unitKey]*unitRow,
 				if !dec.writable[t] || !in.live[t] {
 					continue
 				}
+				if tp, ok := forks.Profile(t); ok && tp.Storage == forks.StorageLegacy {
+					if !inisettings.LegacyRulesetSettingSupported(rs.RulesetName, rs.Variant, rs.Key) {
+						continue
+					}
+				}
 				// 拍板：值已等于决定值的端（胜者自身/已收敛）不出空转项。
 				if dec.forced {
 					if v, ok := row.cur[t]; ok && v.fp == dec.fp {
@@ -1006,7 +1059,7 @@ func assemblePlans(in *decideInput, units map[unitKey]*unitRow,
 					// 字段级覆盖——目标端字段可能与胜者端不同（Date/
 					// TotalScore 等），以胜者端投影载荷就地更新。
 					if dec.forced && t != dec.winner && in.live[t] {
-						payload := in.presence[dec.winner][hub.EntityKind(uk.kind)][uk.identity]
+						payload := in.presenceLocal(dec.winner, hub.EntityKind(uk.kind), uk.identity)
 						if payload == "" {
 							continue
 						}
@@ -1047,6 +1100,14 @@ func assemblePlans(in *decideInput, units map[unitKey]*unitRow,
 			for _, t := range in.targets {
 				if !dec.writable[t] || !in.live[t] {
 					continue
+				}
+				// stable（StorageLegacy）仅支持可无损映射到 osu!.<user>.cfg 的
+				// 键值子集，避免在预览/执行中出现必然跳过的幽灵计划项，且不影响
+				// 四个 lazer 系端之间的全部 116 键同步。
+				if tp, ok := forks.Profile(t); ok && tp.Storage == forks.StorageLegacy {
+					if !inisettings.LegacyIniSupportsValue(uk.identity, dec.fp) {
+						continue
+					}
 				}
 				// 拍板：胜者自身或已等于决定值的端不出冗余写入项。
 				if dec.forced {
@@ -1184,6 +1245,7 @@ func loadDecideInput(ctx context.Context, deps *Deps, sources, targets []string,
 	live map[string]bool, kinds map[hub.EntityKind]bool, wantGameIni bool,
 	freshIni map[string]bool) (*decideInput, error) {
 	in := &decideInput{
+		hub:       deps.Hub,
 		presence:  map[string]map[hub.EntityKind]map[string]string{},
 		baseline:  map[unitKey]map[string]string{},
 		ini:       map[string]map[string]string{},
@@ -1215,8 +1277,40 @@ func loadDecideInput(ctx context.Context, deps *Deps, sources, targets []string,
 	sort.Strings(in.targets)
 
 	// presence 全量（只读；参与端过滤在 buildUnits）。
-	rows, err := deps.Hub.DB().QueryContext(ctx,
-		`SELECT fork_id, kind, content_key, local_values FROM presence`)
+	// 拆成两次查询走覆盖索引：大实体类（beatmap_set/skin/score，表页 180+ MB）
+	// 走 idx_presence_cover 纯索引扫描零表页读取；小实体类仅 0.4 MB，读 local_values。
+	keyRows, err := deps.Hub.DB().QueryContext(ctx, `
+SELECT fork_id, kind, content_key
+FROM presence WHERE kind IN ('beatmap_set','skin','score')`)
+	if err != nil {
+		return nil, fmt.Errorf("读大实体 presence 键: %w", err)
+	}
+	for keyRows.Next() {
+		var fid, kind, ck string
+		if err := keyRows.Scan(&fid, &kind, &ck); err != nil {
+			keyRows.Close()
+			return nil, fmt.Errorf("扫大实体 presence 键: %w", err)
+		}
+		k := hub.EntityKind(kind)
+		m, ok := in.presence[fid]
+		if !ok {
+			m = map[hub.EntityKind]map[string]string{}
+			in.presence[fid] = m
+		}
+		if m[k] == nil {
+			m[k] = map[string]string{}
+		}
+		m[k][ck] = ""
+	}
+	if err := keyRows.Err(); err != nil {
+		keyRows.Close()
+		return nil, fmt.Errorf("遍历大实体 presence 键: %w", err)
+	}
+	keyRows.Close()
+
+	rows, err := deps.Hub.DB().QueryContext(ctx, `
+SELECT fork_id, kind, content_key, local_values
+FROM presence WHERE kind NOT IN ('beatmap_set','skin','score')`)
 	if err != nil {
 		return nil, fmt.Errorf("读 presence: %w", err)
 	}
@@ -1394,26 +1488,42 @@ ORDER BY CASE WHEN identity_key LIKE 'online:%' THEN 0 ELSE 1 END, identity_key`
 	for k := range in.canon.setOrigin {
 		in.canon.sets[k] = true
 	}
-	if err := load(`SELECT content_hash, payload, origin_fork FROM beatmap_set WHERE superseded_by IS NULL`, func(k, p, origin string) {
-		var bs hub.BeatmapSet
-		if json.Unmarshal([]byte(p), &bs) == nil {
-			ik := in.hashIdent[k]
-			if ik == "" {
-				ik, _ = hub.BeatmapSetIdentityKey(&bs)
-			}
-			ik = in.unitIdentityOf(k, ik)
-			if ik != "" {
-				uk := unitKey{string(hub.KindBeatmapSet), ik, ""}
-				// 等价类只登记代表哈希的候选（非代表哈希与之同版本，不重复入列）。
-				if in.canon.setRep[k] == k {
-					in.canon.units[uk] = append(in.canon.units[uk], unitVal{fp: encodeSetFP([]string{k}), payload: p, source: origin})
-				}
-				in.canon.beatmapVersions[ik] = append(in.canon.beatmapVersions[ik], k)
-			}
-		}
-	}); err != nil {
+	bsRows, err := deps.Hub.DB().QueryContext(ctx,
+		`SELECT content_hash, origin_fork FROM beatmap_set WHERE superseded_by IS NULL`)
+	if err != nil {
 		return nil, fmt.Errorf("读 canonical 谱面集: %w", err)
 	}
+	for bsRows.Next() {
+		var k, origin string
+		if err := bsRows.Scan(&k, &origin); err != nil {
+			bsRows.Close()
+			return nil, fmt.Errorf("扫 canonical 谱面集: %w", err)
+		}
+		ik := in.hashIdent[k]
+		if ik == "" {
+			var p string
+			if deps.Hub.DB().QueryRowContext(ctx, `SELECT payload FROM beatmap_set WHERE content_hash=?`, k).Scan(&p) == nil {
+				var bs hub.BeatmapSet
+				if json.Unmarshal([]byte(p), &bs) == nil {
+					ik, _ = hub.BeatmapSetIdentityKey(&bs)
+				}
+			}
+		}
+		ik = in.unitIdentityOf(k, ik)
+		if ik != "" {
+			uk := unitKey{string(hub.KindBeatmapSet), ik, ""}
+			// 等价类只登记代表哈希的候选（非代表哈希与之同版本，不重复入列）。
+			if in.canon.setRep[k] == k {
+				in.canon.units[uk] = append(in.canon.units[uk], unitVal{fp: encodeSetFP([]string{k}), source: origin})
+			}
+			in.canon.beatmapVersions[ik] = append(in.canon.beatmapVersions[ik], k)
+		}
+	}
+	if err := bsRows.Err(); err != nil {
+		bsRows.Close()
+		return nil, fmt.Errorf("遍历 canonical 谱面集: %w", err)
+	}
+	bsRows.Close()
 	if err := load(`SELECT content_hash, payload, origin_fork FROM skin`, func(k, p, _ string) {
 		in.canon.skins[k] = p
 		uk := unitKey{string(hub.KindSkin), k, ""}
@@ -1549,10 +1659,9 @@ func loadSetEquivalence(ctx context.Context, db *sql.DB) (map[string]string, map
 	firstSeen := map[string]int64{}
 	md5s := map[string][]string{}
 	rows, err := db.QueryContext(ctx, `
-SELECT s.content_hash, s.origin_fork, s.first_seen,
-       (SELECT group_concat(json_extract(b.value, '$.MD5Hash'), ',')
-          FROM json_each(json_extract(s.payload, '$.Beatmaps')) b)
-  FROM beatmap_set s`)
+SELECT s.content_hash, s.origin_fork, s.first_seen, COALESCE(m.md5_list, '')
+  FROM beatmap_set s
+  LEFT JOIN beatmap_set_meta m ON m.content_hash = s.content_hash`)
 	if err != nil {
 		return nil, nil, fmt.Errorf("读谱面集难度签名: %w", err)
 	}

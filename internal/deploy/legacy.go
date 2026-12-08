@@ -21,6 +21,7 @@ import (
 	"strings"
 
 	"lzsync/internal/hub"
+	"lzsync/internal/inisettings"
 	"lzsync/internal/legacydb"
 )
 
@@ -46,7 +47,7 @@ func (r *Runner) deployLegacy(ctx context.Context, plan Plan, prog ProgressFunc)
 		}
 	}
 
-	var setItems, collectionItems, skinItems []PlanItem
+	var setItems, collectionItems, skinItems, rulesetItems []PlanItem
 	skips := map[string]int{}
 	for _, it := range plan.Items {
 		if it.Action == ActionSkip {
@@ -60,8 +61,53 @@ func (r *Runner) deployLegacy(ctx context.Context, plan Plan, prog ProgressFunc)
 			collectionItems = append(collectionItems, it)
 		case hub.KindSkin:
 			skinItems = append(skinItems, it)
+		case hub.KindRulesetSetting:
+			rulesetItems = append(rulesetItems, it)
 		default:
-			skips["stable 端不支持该板块（成绩/键位/设置不适用）"]++
+			skips["stable 端不支持该板块（成绩/键位/模组预设不适用）"]++
+		}
+	}
+
+	// 规则集设置面（osu!.<user>.cfg 中可无损映射项：ManiaSpeed / CursorRipple / SnakingSliders）。
+	if len(rulesetItems) > 0 {
+		var toWrite []inisettings.LegacyRulesetSetting
+		byKey := map[string]PlanItem{}
+		for _, it := range rulesetItems {
+			var rs hub.RulesetSetting
+			if it.PayloadJSON != "" && json.Unmarshal([]byte(it.PayloadJSON), &rs) == nil {
+				if inisettings.LegacyRulesetSettingSupported(rs.RulesetName, rs.Variant, rs.Key) {
+					k := hub.RulesetSettingContentKey(rs.RulesetName, rs.Variant, rs.Key)
+					byKey[k] = it
+					toWrite = append(toWrite, inisettings.LegacyRulesetSetting{
+						RulesetName: rs.RulesetName, Variant: rs.Variant, Key: rs.Key, Value: rs.Value,
+					})
+					continue
+				}
+			}
+			skips["stable 端不支持该规则集设置键"]++
+		}
+		if len(toWrite) > 0 {
+			applied, skippedN, bp, rerr := inisettings.SyncLegacyRulesetSettings(target.DataDir, toWrite, r.deps.Backups)
+			if rerr != nil {
+				report.FailedBatches = append(report.FailedBatches, BatchFailure{
+					Reason: rerr.Error(), Items: rulesetItems,
+				})
+			} else {
+				if bp != "" && report.BackupPath == "" {
+					report.BackupPath = bp
+				}
+				if skippedN > 0 {
+					skips["stable 端规则集设置值一致或无配置文件（跳过）"] += skippedN
+				}
+				for _, a := range applied {
+					k := hub.RulesetSettingContentKey(a.RulesetName, a.Variant, a.Key)
+					if it, ok := byKey[k]; ok {
+						report.Applied = append(report.Applied, ItemResult{
+							Kind: it.Kind, ContentKey: it.ContentKey, Action: it.Action,
+						})
+					}
+				}
+			}
 		}
 	}
 

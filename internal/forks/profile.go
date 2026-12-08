@@ -114,6 +114,9 @@ type ForkProfile struct {
 	//（snake_case 键形；四端同值，fork-comparison C11）。投放时目标端
 	// 名录外的键过滤后写（D7）。
 	StatisticsKeys []string
+	// IniFileNames 本 fork 的 game.ini 候选文件名（按优先级序，首个存在者生效；
+	// 空时 StorageRealm 退回 "game.ini"，StorageLegacy 走 osu!.<user>.cfg 发现）。
+	IniFileNames []string
 	// IniKeys game.ini 键策略。
 	IniKeys IniKeyPolicy
 }
@@ -240,6 +243,7 @@ var profiles = []ForkProfile{
 		// GlobalAction 121 成员（0..120）；规则集 Action 含 Editor*=10000
 		// 显式段（最大 OsuAction 10005）。
 		KeyBindingAction: KeyBindingActionDomain{GlobalMax: 121, RulesetMax: 10006},
+		IniFileNames:     []string{"game.ini"},
 		IniKeys:          IniKeyPolicy{Locked: lockedIniKeys},
 	},
 	{
@@ -262,6 +266,7 @@ var profiles = []ForkProfile{
 		// 尾部 22 个新增全缺，§5.5）；规则集 Action 无 Editor* 段（最大
 		// ManiaAction 19）。
 		KeyBindingAction: KeyBindingActionDomain{GlobalMax: 99, RulesetMax: 20},
+		IniFileNames:     []string{"game.ini", "game.dev.ini"},
 		IniKeys: IniKeyPolicy{
 			Own: []string{ // fork 新增 6 键（fork-delta §3.1，官方不识别）
 				"MenuCursorFromSkin", "MenuCursorFromSkinConfirmed", "MenuCursorFromSkinSize",
@@ -341,6 +346,7 @@ var profiles = []ForkProfile{
 		// tag 2026.1023.0 与官方代完全一致——GlobalAction 121 成员
 		//（0..120）；规则集 Action 含 Editor* 段（最大 10005）。
 		KeyBindingAction: KeyBindingActionDomain{GlobalMax: 121, RulesetMax: 10006},
+		IniFileNames:     []string{"Ez2game.ini", "game.ini"},
 		IniKeys:          IniKeyPolicy{Locked: lockedIniKeys}, // OsuSetting 枚举与官方一致（fork-ez2lazer §3.1）
 	},
 	{
@@ -388,6 +394,7 @@ var profiles = []ForkProfile{
 		// v2@691c28e 与官方代完全一致——GlobalAction 121 成员（0..120）；
 		// 规则集 Action 含 Editor* 段（最大 10005）。
 		KeyBindingAction: KeyBindingActionDomain{GlobalMax: 121, RulesetMax: 10006},
+		IniFileNames:     []string{"game.ini"},
 		IniKeys: IniKeyPolicy{
 			Own: []string{ // fork 新增 11 键（fork-g0v0 §3）
 				"UseRulesetSkins", "RulesetSkins", "UseV2ResultsScreen",

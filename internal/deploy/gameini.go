@@ -9,7 +9,6 @@ package deploy
 
 import (
 	"fmt"
-	"path/filepath"
 
 	"lzsync/internal/forks"
 	"lzsync/internal/guard"
@@ -92,9 +91,9 @@ func SyncGameIniValues(target forks.LibraryRef, values map[string]IniValue, peer
 		return res, nil
 	}
 	// 源侧策略已逐键裁决（filtered 只含全端交集通过的键）：执行期以目标
-	// 策略单端复核（source=target 等价于只做目标侧 own/红灯检查）。
-	sync, err := inisettings.SyncFile(tgtProf, tgtProf,
-		filepath.Join(target.DataDir, inisettings.GameIniName), filtered, backups)
+	// 策略单端复核（source=target 等价于只做目标侧 own/红灯检查），按 Profile
+	// 自动定位目标配置文件（game.ini / game.dev.ini / Ez2game.ini / osu!.<user>.cfg）。
+	sync, err := inisettings.SyncFork(tgtProf, tgtProf, target.DataDir, filtered, backups)
 	if err != nil {
 		return res, fmt.Errorf("deploy: 写 %s 端 game.ini: %w", target.ForkID, err)
 	}

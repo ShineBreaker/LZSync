@@ -59,8 +59,8 @@ func Parse(data []byte) *Document {
 		switch {
 		case trimmed == "":
 			// 空行。
-		case strings.HasPrefix(trimmed, "//"), strings.HasPrefix(trimmed, ";;"):
-			// 注释行。
+		case strings.HasPrefix(trimmed, "//"), strings.HasPrefix(trimmed, ";;"), strings.HasPrefix(trimmed, "#"):
+			// 注释行（含 stable osu!.<user>.cfg 的 # 注释）。
 		case strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]"):
 			section = strings.TrimSpace(trimmed[1 : len(trimmed)-1])
 			line.Section = section
