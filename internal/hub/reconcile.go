@@ -270,7 +270,7 @@ SELECT content_hash, payload FROM beatmap_set WHERE superseded_by IS NULL ORDER 
 	// 挂强键（online:）与弱键（meta:）——与判定层同序「强键优先 + 序
 	// 最小」取首个命中，保证 pairing/锚定跨端一致（§0.3 身份锚）。
 	idRows, err := s.db.QueryContext(ctx, `
-SELECT iv.content_hash, iv.identity_key, bi.evidence
+SELECT iv.content_hash, iv.identity_key, bi.evidence, bi.user_confirmed
 FROM identity_version iv JOIN beatmap_identity bi ON bi.identity_key = iv.identity_key
 ORDER BY CASE WHEN iv.identity_key LIKE 'online:%' THEN 0 ELSE 1 END, iv.identity_key`)
 	if err != nil {
@@ -283,9 +283,13 @@ ORDER BY CASE WHEN iv.identity_key LIKE 'online:%' THEN 0 ELSE 1 END, iv.identit
 	hashIdent := map[string]ident{}
 	for idRows.Next() {
 		var h, k, ev string
-		if err := idRows.Scan(&h, &k, &ev); err != nil {
+		var confirmed int
+		if err := idRows.Scan(&h, &k, &ev, &confirmed); err != nil {
 			idRows.Close()
 			return nil, fmt.Errorf("hub: 读身份索引行: %w", err)
+		}
+		if confirmed == 1 {
+			ev = EvidenceStrong // 用户已确认的弱键配对与强键等价（与 appsvc/decide.go 同口径）
 		}
 		if _, ok := hashIdent[h]; !ok {
 			hashIdent[h] = ident{k, ev}

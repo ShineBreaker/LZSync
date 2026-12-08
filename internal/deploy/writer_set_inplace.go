@@ -75,6 +75,11 @@ func (w *beatmapSetWriter) replaceContentInPlace(setRow realmObjectPtr, bs hub.B
 		hash string
 	}
 	var oldDiffs []heldDifficulty
+	defer func() {
+		for _, d := range oldDiffs {
+			w.r.ReleaseObject(d.obj)
+		}
+	}()
 	lst, err := w.r.GetList(setRow, w.setCols["Beatmaps"])
 	if err != nil {
 		return "", fmt.Errorf("deploy: 取谱面集 %s 难度列表: %w", bs.Hash, err)

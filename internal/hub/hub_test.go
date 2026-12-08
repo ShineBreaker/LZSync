@@ -1515,4 +1515,23 @@ func TestRejectIdentitySplitsWeakPairing(t *testing.T) {
 	if err := s.db.QueryRow(`SELECT user_confirmed, rejected FROM beatmap_identity WHERE identity_key=?`, ik).Scan(&confirmed, &rejected); err != nil || confirmed != 1 || rejected != 0 {
 		t.Fatalf("ConfirmIdentity 状态 = (%d,%d) err=%v", confirmed, rejected, err)
 	}
+	// 已确认的弱键配对对账应按强键语义收敛，不再反复落「疑似待确认」。
+	if _, err := s.ApplySnapshot(ctx, Snapshot{ForkID: "c", CollectedAt: at.Add(2 * time.Second), BeatmapSets: []BeatmapSet{w1}}); err != nil {
+		t.Fatalf("收集 c: %v", err)
+	}
+	confirmedItems, err := s.ReconcileAgainst(ctx, "c", []EntityKind{KindBeatmapSet})
+	if err != nil {
+		t.Fatalf("ConfirmIdentity 后对账: %v", err)
+	}
+	var gotW1 *ReconcileItem
+	for i := range confirmedItems {
+		if confirmedItems[i].ContentKey == "w1" {
+			gotW1 = &confirmedItems[i]
+			break
+		}
+	}
+	if gotW1 == nil || gotW1.Category != ReconcileVersionUpdate ||
+		gotW1.CurrentKey != "w2" || gotW1.Evidence != EvidenceStrong {
+		t.Fatalf("ConfirmIdentity 后对账 = %+v，期望 w1→w2 EvidenceStrong", confirmedItems)
+	}
 }
