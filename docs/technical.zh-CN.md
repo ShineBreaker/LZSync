@@ -75,13 +75,12 @@ lazer、DeltaLazer、Ez2Lazer 与 osu!stable 的谱面 id 都属于 Bancho，彼
 
 ## 从源码构建
 
-LZSync 后端使用 Go 编写并通过 `purego` 调用 `realm-core` C API，无需 cgo；桌面前端基于 [MyGo](https://github.com/egoist/mygo) 采用原生 TypeScript 与 Vite 构建。
+LZSync 后端使用 Go 编写并通过 `purego` 调用 `realm-core` C API，无需 cgo；桌面界面基于 [MyGo](https://github.com/egoist/mygo) 1.0 原生 UI 构建（无 Web 前端，MyGo CLI 是 `go.mod` 声明的 `go tool mygo`）。
 
 ### 环境要求
 
 - Go 1.24 及以上
-- Bun
-- Linux 下需安装 GTK 3 与 WebKitGTK 4.1 或 4.0，使用 GNU Guix 与 `direnv` 时可通过仓库根目录的 `manifest.scm` 自动加载完整环境
+- Linux 下需安装 GTK 4.14 及以上（无需 WebKitGTK），使用 GNU Guix 与 `direnv` 时可通过仓库根目录的 `manifest.scm` 自动加载完整环境
 - 构建 `librealm-ffi` 所需的 CMake、Ninja，以及 Linux 下的 GCC 13、Windows 下的 MSVC 或 macOS 下的 Xcode Command Line Tools
 
 ### 构建与运行
@@ -90,7 +89,7 @@ LZSync 后端使用 Go 编写并通过 `purego` 调用 `realm-core` C API，无�
 # 1. 拉取源码并构建 realm-core 20.1.1 动态库
 ./scripts/fetch-librealm.sh
 
-# 2. 运行四道门禁：Go 编译与静态检查、全量集成测试、TypeScript 类型检查、应用打包
+# 2. 运行三道门禁：Go 编译与静态检查（含 mygo vet）、全量集成测试、应用打包
 just gates
 
 # 3. 启动桌面应用

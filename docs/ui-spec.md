@@ -194,7 +194,7 @@ N = 全部目标端将写入项之和。没有客户端、或没有任何写入�
 
 - 页标题 18px/700；行标题 17px/700（谱面集）、14px/600（其他）；正文 12px；次要 11px；徽标 10px。
 - 圆角 6/8/12；按钮高 32px（主按钮 40px）；胶囊全圆角。
-- 图标为内联 SVG（1.5px 描边，16px），集中在 `src/ui.ts` 的 `icon()`。
+- 图标为内联 SVG（1.5px 描边，16px），集中在 `internal/nativeui/widgets.go` 的 `Icon*`。
 
 ### 6.3 动效
 
@@ -238,10 +238,10 @@ N = 全部目标端将写入项之和。没有客户端、或没有任何写入�
 | 资料库页 | `CompareService.Library(kind)`（全部条目 + 逐端覆盖状态）、`CoverImage` |
 | 暂存条同步 | `SyncService.PrepareSelected → CommitRun` |
 | 还原… / 选择文件夹… | `DialogService.PickFile / PickFolder`（系统对话框）+ `SyncService.RestoreBackup` / `LibraryService.Register` |
-| 拖入文件夹 | mygo-runtime `onFileDrop` → `LibraryService.Register` |
+| 拖入文件夹 | 窗口 `OnFileDrop`（`mygo.FileDropEvent`）→ `LibraryService.Register` |
 | 库卡健康检查 | `LibraryService.List` 的 `Readable/CopyMode/LockFiles/ManagementDir/DiskFree/HealthNote`（告警点 + 悬浮原文） |
 | 重续（失败批） | 报告悬浮 `ForkRunReport.Deploy.FailedBatches` 非空时给按钮 → 重跑一轮（`PrepareRun → CommitRun`，计划项幂等） |
 | 设置页高级项 | `SettingsService.GetAdvanced / SetAdvanced`（`config.json.advanced`，改动即存、运行期即时生效） |
 | 设置页日志 | `SettingsService.GetLogs`（`internal/logbuf` 环形缓冲，尾部 200 行） |
 
-前端文件：`src/main.ts`（壳与路由）、`src/ui.ts`（DOM 助手、图标、悬浮层、提示）、`src/state.ts`（暂存区 + 一轮同步状态机，全页面共享）、`src/pages/{home,library,settings}.ts`、`src/pages/decide.ts`（取值卡组件，待处理区与资料库共用）、`src/i18n.ts`、`src/style.css`。
+原生 UI 文件（`internal/nativeui/`）：`app.go`（壳与路由）、`widgets.go`（共享小组件、图标、提示）、`state.go`（暂存区 + 一轮同步状态机，全页面共享）、`{sync,library,settings}_view.go`、`decide_view.go`（取值卡组件，待处理区与资料库共用）、`i18n.go`、`theme.go`。

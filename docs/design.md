@@ -1,6 +1,6 @@
 # LZSync 同步与适配体系设计
 
-> 定位：LZSync = 管理同一台机器上多个 osu!lazer fork（官方 lazer、DeltaLazer、Ez2Lazer、g0v0）数据目录的同步工具（Go 后端 + mygo Web UI），尽量同步所有可同步内容（曲库、收藏、皮肤、成绩、设置）。
+> 定位：LZSync = 管理同一台机器上多个 osu!lazer fork（官方 lazer、DeltaLazer、Ez2Lazer、g0v0）数据目录的同步工具（Go 后端 + mygo 1.0 原生 UI），尽量同步所有可同步内容（曲库、收藏、皮肤、成绩、设置）。
 > **架构基线（用户拍板，PoC 通过后确立）**：hub-and-spoke——LZSync 以自有数据目录内的 **SQLite 中枢（hub）为单一真相源**存储全部相关数据，自有**内容寻址仓**存放实体文件；各 fork 的 realm 库与 files/ 降级为**投影/挂载点**（投放 = 写 realm 行 + 向游戏侧 files/ 建链接）。动机：realm 生态已停更（realm-dotnet 维护停摆，go-realm-options §1.3-5），把真相收敛在 LZSync 自有格式中，未来上游从 realm 切换走时只需重写投放器、hub 与仓不动。
 > 本文是施工蓝图：约束先于方案，每个决定标注依据。事实引用简写 `lazer-baseline` / `fork-delta` / `fork-ez2lazer` / `fork-g0v0` / `ezrealmsync-design` / `fork-comparison` / `go-realm-options`，均指 `docs/research/` 下同名调研文档（2026-10-24 完成，自包含，不依赖 `reference/` 存活）；PoC 实测结论标注「PoC 实证」。
 > 四端事实速览（fork-comparison §0/§1）：官方 lazer（schema 52，`client.realm`，目录 `osu`）、DeltaLazer（51，`client.realm`，`deltalazer`，Realm 与官方完全同构）、Ez2Lazer（**52012** = 52×1000+12，**`client_52012.realm`**，`osu-Ez2Lazer`，官方列全保留 + 7 规范列 + 4 张专有表 + EzRatingData embedded；ez 11 为 52011 / 10 列 / 7 表，fork-ez2lazer §2.9）、g0v0（52，`client.realm`，`g0v0`，schema 零结构改动，连独立服务器 g0v0.top）。
@@ -135,9 +135,9 @@ LZSync 本体是一座**收全的仓库**（hub），每个 fork 都是它的导
 
 ### 1.4 mygo 架构
 
-- **M-1 Go 后端承载全部系统能力**（hub 存储、Realm 读写、仓与链接、进程守卫、备份），Web 前端只经 typed bindings 调用、不直接触碰文件系统或 native 库。理由：现有骨架即此形态（main.go:39 `mygo.Bind(Greeter{})`；mygo.config.ts:13 `bindings: "src/mygo.ts"`；`mygo generate` 把 Go 方法生成为 src/mygo.ts 中的类型化函数——main.go:11-12 注释、src/mygo.ts:1）。
+- **M-1 Go 后端承载全部系统能力**（hub 存储、Realm 读写、仓与链接、进程守卫、备份），原生 UI 只经 `nativeui.Backend` 接口调用（生产实现 `ServicesBackend` 包 appsvc 服务，`internal/nativeui/backend.go`）、不直接触碰文件系统或 native 库。理由：UI 层与系统能力之间只有这一个接口面，Mock 后端才可替换（M-4）。
 - **M-2 长任务进度经 mygo 事件推送**（`mygo.NewEvent` 模式，main.go:36 的 `Tick` 即先例），同步执行不阻塞 UI 线程。
-- **M-3 前端为 vanilla TypeScript + Vite**（src/main.ts 直接 DOM 操作，无框架依赖；tsconfig.json strict + noUncheckedIndexedAccess），不引入重框架。
+- **M-3 UI 为 MyGo 1.0 原生 UI**（`mygo.json` 声明 `linux.webview: false`：无 Web 前端，不依赖 WebKitGTK / WebView2 / bun；`go tool mygo vet` 校验声明式视图），不引入重框架。
 - **M-4 UI 服务接口做成「真实后端 / Mock 后端」可切换**。理由：EZRealmSync 的 `--ui-test` Mock 后端结构让 UI 可在没有 native 库的环境开发与冒烟（ezrealmsync-design §1.1、§6.1-9）。
 
 ### 1.5 范围
@@ -204,7 +204,7 @@ LZSync 本体是一座**收全的仓库**（hub），每个 fork 都是它的导
 
 ## 3. 总体架构
 
-### 3.1 模块划分（Go 包 + 前端）
+### 3.1 模块划分（Go 包 + 原生 UI）
 
 | 模块 | 职责 |
 |------|------|
@@ -219,8 +219,8 @@ LZSync 本体是一座**收全的仓库**（hub），每个 fork 都是它的导
 | `internal/adapter` | 目标端兼容适配：按 (hub 真相, 目标 fork) 生成过滤/转换规则（丢弃集、mod 白名单、StatisticsJson 键过滤、OnlineID 规则、gimmick 检测），产出「计划项 = 动作 + 跳过原因」 |
 | `internal/guard` | 进程守卫（进程名 + 占用探测，§1.1-S5 语义）、时间戳备份与目录管理、写入后 mtime 戳（mmap 写入不更新 mtime 的坑，ezrealmsync-design §5.6） |
 | `internal/inisettings` | game.ini 白名单键同步（共有键拷贝、剔除红灯键、S12 原子写）；投放方向的一部分 |
-| `internal/appsvc` | mygo Bind 的 UI 服务层（LibraryService / CollectService / CompareService / PublishService / SettingsService）+ 进度事件；可切换 Mock 实现（M-4） |
-| `src/`（Web UI） | 四页前端（§6），经 src/mygo.ts typed bindings 调用 |
+| `internal/appsvc` | 原生 UI 的服务层（LibraryService / CollectService / CompareService / PublishService / SettingsService）+ 进度事件；可切换 Mock 实现（M-4） |
+| `internal/nativeui` | 原生 UI（§6：同步台 / 资料库 / 设置），经 `nativeui.Backend` 接口调用 |
 | `tools/build-librealm`（CI） | realm-core 三平台构建流水线，产物钉 20.1.x，作为受管资产随版本发布（go-realm-options §7-1） |
 
 依赖方向：`appsvc → {collect, publish, diff} → {hub, store, adapter, neutral, guard} → {realmc, forks}`；`collect`/`publish`/`diff` 三个编排层互不依赖（收集与投放可独立执行，对账只读 hub）；`realmc` 不 import 任何领域包（纯绑定层）。原「库对库直接同步」语义等价拆为「收集（源 fork）+ 投放（目标 fork）」两段，两段之间 hub 是唯一交接面。
@@ -564,7 +564,7 @@ type ForkProfile struct {
 
 ## 7. 里程碑
 
-每个里程碑给出**可验证完成标准**（命令或行为级）。所有里程碑共用门禁：`go build ./...`、`go test ./...`、`bun run typecheck`、`bun run build` 全绿（package.json scripts 确认：`build:web = tsc --noEmit && vite build`、`typecheck = tsc --noEmit`、`build = mygo build`）。**排期注**：§2 工作量修正（动态 list/embedded/链接/查询面 + 1.5–2 倍余量）适用于 M1–M2 的绑定与写入器施工，里程碑时间估算按此留余，勿以「30–60 函数」核心面直估。
+每个里程碑给出**可验证完成标准**（命令或行为级）。所有里程碑共用门禁：`just gates`（`go-check` = go build + go vet + `go tool mygo vet`、`test`、`build`，见 justfile）全绿。**排期注**：§2 工作量修正（动态 list/embedded/链接/查询面 + 1.5–2 倍余量）适用于 M1–M2 的绑定与写入器施工，里程碑时间估算按此留余，勿以「30–60 函数」核心面直估。
 
 ### M1 最小可用：hub 骨架 + 库管理 + 收集 + hub 对比 + 收藏夹投放
 
@@ -606,8 +606,8 @@ type ForkProfile struct {
 |----|------|------|
 | Go 构建 | `go build ./...` | 全部包编译 |
 | Go 测试 | `go test ./...` | 单测 + 构造库集成测试（§8.2） |
-| 前端类型 | `bun run typecheck` | `tsc --noEmit`（strict + noUncheckedIndexedAccess） |
-| 前端构建 + 打包 | `bun run build` | `mygo build`（含 `build:web = tsc --noEmit && vite build` 与前端 embed） |
+| 原生 UI 静态检查 | `go tool mygo vet` | `internal/nativeui` 的 1.0 模型检查（view 体外建元素、无跟踪 signal 读等），并入 `go-check` |
+| 构建 + 打包 | `go tool mygo build` | `build/linux-amd64/`（deb / rpm / PKGBUILD / tar.gz + install.sh），并入 `build` |
 
 补充门（native 相关，M1 起）：purego 绑定层契约测试（`go test ./internal/realmc`）要求在持有 librealm 的环境执行，CI 缺库时跳过并显式标记 SKIP（不得静默绿）。
 

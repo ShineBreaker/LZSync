@@ -1,22 +1,22 @@
 # release.yml — 推送 v* 标签即三平台构建并自动发布 GitHub Release。
 #
 # 流水线：
-#   version-check  校验标签与 mygo.config.ts version 一致（tag 触发时）
+#   version-check  校验标签与 mygo.json version 一致（tag 触发时）
 #   linux          ubuntu-latest：realm-core(gcc-13) → 门禁（vet + 全量
-#                  测试）→ mygo build linux/amd64
-#                  → .deb + .tar.gz + install.sh，再装 .rpm / .AppImage
+#                  测试）→ go tool mygo build linux/amd64
+#                  → .deb + .rpm + .tar.gz + install.sh，再装配 .AppImage
 #   windows        windows-latest：realm-core(MSVC) → 门禁（vet + 全量
-#                  测试）→ mygo build windows/amd64
+#                  测试）→ go tool mygo build windows/amd64
 #                  → NSIS Setup.exe（mygo 自带下载）+ 便携 zip
 #   macos          macos-latest：realm-core(universal) → 门禁（vet + 全量
-#                  测试）→ mygo build darwin/universal → ad-hoc 签名 .app + .dmg
+#                  测试）→ go tool mygo build darwin/universal → ad-hoc 签名 .app + .dmg
 #   release        汇总三端产物，CHANGELOG.md 摘该版本节为 notes，gh release
 #
 # realm-core 版本钉死 20.1.1（design.md §1.1 S5a），构建产物经
 # actions/cache 跨 run 复用——仅首次/版本升档时真编译（约 15-30 min）。
 #
 # 未签名说明：Windows 无代码签名证书、macOS ad-hoc 签名无公证——用户首启
-# 需过 SmartScreen / Gatekeeper（右键打开）。配证书后可在 mygo.config.ts
+# 需过 SmartScreen / Gatekeeper（右键打开）。配证书后可在 mygo.json
 # 的 windows.certificate / macos.signingIdentity + notarize 接通。
 
 name: Release
@@ -43,10 +43,10 @@ jobs:
           lfs: true
       - id: v
         run: |
-          version=$(sed -n 's/.*version: *"\([^"]*\)".*/\1/p' mygo.config.ts | head -1)
+          version=$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' mygo.json | head -1)
           echo "version=$version" >> "$GITHUB_OUTPUT"
           if [ "${{ github.ref_type }}" = "tag" ] && [ "${GITHUB_REF_NAME#v}" != "$version" ]; then
-            echo "::error::标签 $GITHUB_REF_NAME 与 mygo.config.ts version=$version 不一致——发版前两处同步修改"
+            echo "::error::标签 $GITHUB_REF_NAME 与 mygo.json version=$version 不一致——发版前两处同步修改"
             exit 1
           fi
 
@@ -61,10 +61,8 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      - uses: oven-sh/setup-bun@v2
-      - run: bun install --frozen-lockfile
-      - name: 打包工具链（rpmbuild、realm-core 编译链）
-        run: sudo apt-get update && sudo apt-get install -y rpm cmake ninja-build gcc-13 g++-13 imagemagick
+      - name: realm-core 编译链
+        run: sudo apt-get update && sudo apt-get install -y cmake ninja-build gcc-13 g++-13
       - name: 缓存 realm-core 产物
         uses: actions/cache@v4
         with:
@@ -74,10 +72,8 @@ jobs:
         run: bash scripts/build-librealm.sh linux-amd64
       - name: 门禁（vet + 全量测试；realmc 测试需要上面的 .so）
         run: go vet ./... && go test ./... -count=1
-      - name: mygo build（linux/amd64：deb + tar.gz + install.sh）
-        run: bunx mygo build -platform linux/amd64
-      - name: 装配 RPM
-        run: bash scripts/package-rpm.sh
+      - name: go tool mygo build（linux/amd64：deb + rpm + PKGBUILD + tar.gz + install.sh）
+        run: go tool mygo build -platform linux/amd64
       - name: 装配 AppImage
         run: bash scripts/package-appimage.sh
       - uses: actions/upload-artifact@v4
@@ -105,8 +101,6 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      - uses: oven-sh/setup-bun@v2
-      - run: bun install --frozen-lockfile
       - name: 缓存 realm-core 产物
         uses: actions/cache@v4
         with:
@@ -124,8 +118,8 @@ jobs:
           fi
       - name: 门禁（vet + 全量测试；realmc 测试需要上面的 .dll）
         run: go vet ./... && go test ./... -count=1
-      - name: mygo build（windows/amd64：exe + NSIS 安装程序）
-        run: bunx mygo build -platform windows/amd64
+      - name: go tool mygo build（windows/amd64：exe + NSIS 安装程序）
+        run: go tool mygo build -platform windows/amd64
       - name: 便携 zip（免安装包）
         shell: pwsh
         run: |
@@ -152,8 +146,6 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      - uses: oven-sh/setup-bun@v2
-      - run: bun install --frozen-lockfile
       - name: 缓存 realm-core 产物
         uses: actions/cache@v4
         with:
@@ -165,8 +157,8 @@ jobs:
           bash scripts/build-librealm.sh macos-universal
       - name: 门禁（vet + 全量测试；realmc 测试需要上面的 .dylib）
         run: go vet ./... && go test ./... -count=1
-      - name: mygo build（darwin/universal：ad-hoc 签名 .app + .dmg）
-        run: bunx mygo build -platform darwin/universal
+      - name: go tool mygo build（darwin/universal：ad-hoc 签名 .app + .dmg）
+        run: go tool mygo build -platform darwin/universal
       - uses: actions/upload-artifact@v4
         with:
           name: release-macos

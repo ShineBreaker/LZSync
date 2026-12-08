@@ -75,13 +75,12 @@ Official osu!lazer deletes and recreates `client.realm` if it encounters an unre
 
 ## Building from source
 
-LZSync uses a Go backend with `purego` bindings to the `realm-core` C API and a TypeScript + Vite desktop frontend built on [MyGo](https://github.com/egoist/mygo). The build does not require cgo.
+LZSync uses a Go backend with `purego` bindings to the `realm-core` C API and a native desktop UI built on [MyGo](https://github.com/egoist/mygo) 1.0 (no web frontend). The build does not require cgo; the MyGo CLI is the `go tool mygo` declared in `go.mod`.
 
 ### Prerequisites
 
 - Go 1.24 or newer
-- Bun
-- GTK 3 and WebKitGTK 4.1 or 4.0 on Linux. The `manifest.scm` file declares the full toolchain for GNU Guix and `direnv`.
+- GTK 4.14 or later on Linux (no WebKitGTK). The `manifest.scm` file declares the full toolchain for GNU Guix and `direnv`.
 - CMake, Ninja, and GCC 13 on Linux, MSVC on Windows, or Xcode Command Line Tools on macOS to build `librealm-ffi`.
 
 ### Build and verify
@@ -90,7 +89,7 @@ LZSync uses a Go backend with `purego` bindings to the `realm-core` C API and a 
 # 1. Fetch and build the pinned realm-core 20.1.1 C API shared library
 ./scripts/fetch-librealm.sh
 
-# 2. Run all verification gates: Go build/vet, integration tests, TypeScript check, and bundle
+# 2. Run all verification gates: Go build/vet, `mygo vet`, integration tests, and bundle
 just gates
 
 # 3. Launch the desktop app

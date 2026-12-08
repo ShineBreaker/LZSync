@@ -1,10 +1,12 @@
 ;; LZSync 开发环境（direnv use guix 自动加载；工具链与运行库全部在此声明）。
-;; - go / bun / just：日常工具链（bun 由 guix 供给，勿再依赖 ~/.npm-global）。
-;; - webkitgtk-for-gtk3（libwebkit2gtk-4.1）+ glib + gtk+ + libsecret：mygo
-;;   webview 运行库——guix 无全局库路径，启动时由 justfile 以
-;;   GUIX_ENVIRONMENT/lib 补 LD_LIBRARY_PATH。
+;; - go / just：日常工具链；mygo CLI 是 go.mod 里的 tool（go tool mygo …），
+;;   原生 UI 项目没有 npm 包，不需要 bun。
+;; - gtk（GTK 4）+ glib：mygo 原生 UI 后端经 purego Dlopen 的运行库——guix 无
+;;   全局库路径，启动时由 justfile 以 GUIX_ENVIRONMENT/lib 补 LD_LIBRARY_PATH。
+;; - vulkan-loader + mesa：GTK 4 的 Vulkan 渲染器及其 ICD 驱动（可选，无 GPU 时
+;;   mygo 选 Cairo 软件渲染）。
 ;; - librealm（build/native/）日常直接取钉死产物；仅重建 realm-core 时才需
 ;;   scripts/fetch-librealm.sh 头注里的 gcc-toolchain@13 等重型工具，不进日常环境。
 (specifications->manifest
- (list "go" "bun-bin" "just"
-       "webkitgtk-for-gtk3" "glib" "gtk+" "libsecret"))
+ (list "go" "just"
+       "glib" "gtk" "vulkan-loader" "mesa"))

@@ -70,7 +70,7 @@ Get the latest prebuilt release for your platform on the [GitHub Releases](https
 |---|---|---|
 | **Windows x64** | `LZSync Setup *.exe`, portable `.zip` | Includes required runtime libraries |
 | **macOS Universal** | `.dmg` for Apple Silicon and Intel | Ad-hoc signed; right-click and choose Open on first launch |
-| **Linux x86_64** | `.deb`, `.rpm`, `.AppImage`, `.tar.gz` + `install.sh` | Requires GTK 3 and WebKitGTK 4.1 or 4.0 |
+| **Linux x86_64** | `.deb`, `.rpm`, `.AppImage`, `.tar.gz` + `install.sh` | Requires GTK 4.14 or later (no WebKitGTK) |
 
 LZSync includes full English and Simplified Chinese interfaces. It matches your system language on first launch, and you can switch languages at any time in **Settings**.
 

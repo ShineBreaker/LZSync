@@ -28,4 +28,4 @@ direnv exec . go test ./internal/appsvc -run '^$' -bench '^BenchmarkPopulatedLib
 
 优化后各轮累计处理计时为 0 至 3 ms，接近 WebKit 计时精度。帧间隔包含浏览器实际渲染与等待下一帧的时间。回放结束时再返回同步台，验证轨道能显示最新进度并进入写入确认。
 
-运行 `direnv exec . bun run dev:web`，打开 `/scripts/bench-progress.html` 即可复跑。基线检出使用同一份回放文件。
+回放页（`scripts/bench-progress.html`）与 `bun run dev:web` 已随原生 UI 迁移（Web 前端删除）移除，本节数据仅作历史基线。基线检出使用同一份回放文件。

@@ -6,9 +6,9 @@
 # lzsync.png。产物：build/linux-amd64/LZSync-<版本>-x86_64.AppImage
 #
 # AppDir 布局：AppRun → usr/bin/lzsync，realm-core 库与可执行文件同目录
-# （realmc 打包路径解析命中）。注意：AppImage 不内嵌 WebKitGTK——运行依赖
-# 发行版安装的 webkit2gtk-4.1/4.0（与 .deb/.rpm 的 Depends 同级语义），
-# 缺库时 mygo 会给出明确安装提示。
+# （realmc 打包路径解析命中）。注意：AppImage 不内嵌 GTK 4——运行依赖
+# 发行版安装的 GTK 4.14+（与 .deb/.rpm 的 Depends 同级语义），缺库时
+# mygo 会给出明确安装提示。
 #
 # appimagetool 官方发布物是滚动 continuous 标签的二进制，此处按文件名缓存
 # 于 build/appimage/（APPIMAGETOOL 环境变量可指向本地副本跳过下载）。
@@ -17,7 +17,7 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 STAGE="$REPO_ROOT/build/linux-amd64"
-VERSION="${1:-$(sed -n 's/.*version: *"\([^"]*\)".*/\1/p' "$REPO_ROOT/mygo.config.ts" | head -1)}"
+VERSION="${1:-$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$REPO_ROOT/mygo.json" | head -1)}"
 TOOLS_DIR="$REPO_ROOT/build/appimage"
 APP_DIR="$TOOLS_DIR/LZSync.AppDir"
 OUT="$STAGE/LZSync-$VERSION-x86_64.AppImage"

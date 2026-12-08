@@ -70,7 +70,7 @@ LZSync 将本机所有 osu! 客户端连接到同一个本地资料库。在任�
 |---|---|---|
 | **Windows x64** | `LZSync Setup *.exe` 安装包、便携版 `.zip` | 已内置所需运行库 |
 | **macOS Universal** | Apple Silicon 与 Intel 通用 `.dmg` | 采用 ad-hoc 签名，首次启动请右键点击应用并选择「打开」 |
-| **Linux x86_64** | `.deb`、`.rpm`、`.AppImage`、`.tar.gz` + `install.sh` | 依赖 GTK 3 与 WebKitGTK 4.1 或 4.0 |
+| **Linux x86_64** | `.deb`、`.rpm`、`.AppImage`、`.tar.gz` + `install.sh` | 依赖 GTK 4.14 及以上（无需 WebKitGTK） |
 
 软件内置简体中文与英文界面，首次启动自动匹配系统语言，也可随时在「设置」中切换。
 
