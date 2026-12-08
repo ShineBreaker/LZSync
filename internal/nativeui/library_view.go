@@ -307,11 +307,16 @@ func libraryRow(c *ui.Context, a *AppState, kind hub.EntityKind, it appsvc.Libra
 				bar.Style(s.Background(ColorWarn))
 			}
 
-			// 勾选框：勾选 = 暂存存在；勾选加入 select，取消移出。
+			// 勾选框：勾选 = 暂存存在；勾选加入 select，取消移出。无障碍名称 = 「暂存 <条目摘要>」。
+			name := it.Summary
+			if name == "" {
+				name = it.ContentKey
+			}
+			title, sub := SplitSummary(name)
 			checked := ui.NewSignal(false)
 			ui.Watch(func() bool { _, ok := stagedOf(); return ok },
 				func(v, _ bool) { checked.Set(v) })
-			ui.Checkbox(checked, "").OnClick(func() {
+			ui.Checkbox(checked, "").Label(func() string { return T(a.Lang.Get(), "lib.stageItem", name) }).OnClick(func() {
 				if _, ok := stagedOf(); ok {
 					a.Staged.Remove(kind, key)
 				} else {
@@ -321,10 +326,6 @@ func libraryRow(c *ui.Context, a *AppState, kind hub.EntityKind, it appsvc.Libra
 
 			// 主列：标题 / 副标题 / meta。
 			ui.Column().Style(libMainStyle).Children(func() {
-				title, sub := SplitSummary(it.Summary)
-				if it.Summary == "" {
-					title = it.ContentKey
-				}
 				titleColor := func() s.Color {
 					if kind == hub.KindBeatmapSet && a.Cover.Get(key) != nil {
 						return s.Hex("#FFFFFF")

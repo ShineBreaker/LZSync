@@ -9,6 +9,7 @@ import (
 	"image/color"
 	"image/png"
 	"math"
+	"math/rand/v2"
 	"slices"
 	"testing"
 	"time"
@@ -61,6 +62,22 @@ func testPNG(w, h int, c color.RGBA) []byte {
 		for x := 0; x < w; x++ {
 			img.Set(x, y, c)
 		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		panic(err)
+	}
+	return buf.Bytes()
+}
+
+// noisePNG w×h 噪声 PNG：各像素独立随机，编码后字节数与像素数同量级，而缩边后的
+// 解码记账远小于它。
+func noisePNG(w, h int) []byte {
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	rng := rand.New(rand.NewPCG(1, 2))
+	for i := 0; i < len(img.Pix); i += 4 {
+		v := rng.Uint32()
+		img.Pix[i], img.Pix[i+1], img.Pix[i+2], img.Pix[i+3] = byte(v), byte(v>>8), byte(v>>16), 255
 	}
 	var buf bytes.Buffer
 	if err := png.Encode(&buf, img); err != nil {
@@ -178,9 +195,10 @@ func TestCoverCache(t *testing.T) {
 	fake := newFakeBackend()
 	fake.covers["good"] = dataURL
 	fake.covers["bad"] = "data:image/png;base64,@@@@"
-	cache := NewCoverCache(len(dataURL)) // 刚好放一张
+	cost := coverCost(4, 4)
+	cache := NewCoverCache(2 * cost) // 按解码像素记账：够两张 4×4，远小于 data URL 长度
 
-	// 同键并发请求只打一次后端；成功后 Get 命中
+	// 同键并发请求只打一次后端；成功后 Get 命中，记账是解码字节而非 data URL 长度
 	cache.Request(c, fake, "good")
 	cache.Request(c, fake, "good")
 	settle(t, tt, func() bool { return cache.Get("good") != nil })
@@ -189,6 +207,9 @@ func TestCoverCache(t *testing.T) {
 	}
 	if w, h := cache.Get("good").Size(); w != 4 || h != 4 {
 		t.Fatalf("封面尺寸 = %dx%d", w, h)
+	}
+	if cache.used != cost {
+		t.Fatalf("记账应按解码像素字节：used=%d want=%d", cache.used, cost)
 	}
 
 	// 坏数据：标记失败、不重试
@@ -204,20 +225,76 @@ func TestCoverCache(t *testing.T) {
 		t.Fatalf("失败键不应重试，调用 %d 次", n)
 	}
 
-	// 预算只够一张：第二张到来时淘汰最早的
+	// 预算只够两张：第三张到来时淘汰最早的，用量始终不超预算
 	fake.covers["good2"] = dataURL
+	fake.covers["good3"] = dataURL
 	cache.Request(c, fake, "good2")
 	settle(t, tt, func() bool { return cache.Get("good2") != nil })
-	if cache.Get("good") != nil {
+	cache.Request(c, fake, "good3")
+	settle(t, tt, func() bool { return cache.Get("good3") != nil })
+	if cache.Get("good") != nil || cache.Get("good2") == nil {
 		t.Fatal("超出预算时最早的一张应被淘汰")
 	}
-	if cache.used > cache.budget {
-		t.Fatalf("used %d > budget %d", cache.used, cache.budget)
+	if cache.used != 2*cost || len(cache.order) != 2 || len(cache.sizes) != 2 {
+		t.Fatalf("used=%d order=%d sizes=%d", cache.used, len(cache.order), len(cache.sizes))
 	}
 
 	cache.Clear()
-	if cache.Get("good2") != nil || cache.used != 0 || len(cache.order) != 0 || len(cache.failed) != 0 {
+	if cache.Get("good3") != nil || cache.used != 0 || len(cache.order) != 0 || len(cache.failed) != 0 {
 		t.Fatal("Clear 后应为空")
+	}
+	assertClean(t, tt)
+}
+
+// TestCoverCacheDecodedBudget 大封面缩边后按解码像素记账：data URL 比预算还长也不
+// 拒绝；单张解码成本就超预算的才跳过（不超预算、不重试）。
+func TestCoverCacheDecodedBudget(t *testing.T) {
+	tt, c := ctxView(t)
+	// 1024×600 噪声图的字节数远超缩边后（512×300）的记账，按 data URL 长度会被误拒。
+	fake := newFakeBackend()
+	fake.covers["big"] = "data:image/png;base64," + base64.StdEncoding.EncodeToString(noisePNG(1024, 600))
+	cost := coverCost(512, 300)
+	if len(fake.covers["big"]) <= cost {
+		t.Fatalf("测试图只有 %d 字节，压不过解码记账 %d", len(fake.covers["big"]), cost)
+	}
+	cache := NewCoverCache(cost)
+	// 2.4 MB 的 base64 解码在 goroutine 上要几毫秒，比 settle 的 200 帧长：按时间等。
+	waitLoaded := func(cache *CoverCache, key string) {
+		t.Helper()
+		for i := 0; i < 2000 && cache.loading[key]; i++ {
+			tt.Frame()
+			time.Sleep(time.Millisecond)
+		}
+		if cache.loading[key] {
+			t.Fatalf("%q 2000 毫秒内未加载完", key)
+		}
+	}
+	cache.Request(c, fake, "big")
+	waitLoaded(cache, "big")
+	bmp := cache.Get("big")
+	if bmp == nil {
+		t.Fatal("大封面不应按 data URL 长度拒绝")
+	}
+	if w, h := bmp.Size(); w != 512 || h != 300 {
+		t.Fatalf("应缩到最长边 %d：%dx%d", coverMaxSide, w, h)
+	}
+	if cache.used != cost || cache.used > cache.budget {
+		t.Fatalf("used=%d budget=%d", cache.used, cache.budget)
+	}
+
+	// 单张就超预算：不入缓存、用量不超预算，且按失败记不重试
+	tiny := NewCoverCache(cost - 1)
+	tiny.Request(c, fake, "big")
+	waitLoaded(tiny, "big")
+	if tiny.Get("big") != nil || tiny.used != 0 || len(tiny.order) != 0 || !tiny.failed["big"] {
+		t.Fatalf("超预算的单张应跳过：used=%d order=%d failed=%v", tiny.used, len(tiny.order), tiny.failed)
+	}
+	before := fake.called("CoverImage")
+	tiny.Request(c, fake, "big")
+	tt.Frame()
+	tt.Frame()
+	if fake.called("CoverImage") != before {
+		t.Fatal("超预算的封面不应重试")
 	}
 	assertClean(t, tt)
 }
@@ -478,6 +555,111 @@ func TestRunStateStagedRejectErrorStops(t *testing.T) {
 	tt.Frame()
 	if r.Phase.Peek() != RunIdle || st.Staged.Len() != 2 || fake.called("PrepareSelected") != 0 {
 		t.Fatalf("否决失败应停在 idle 且不动暂存表：phase=%v staged=%d", r.Phase.Peek(), st.Staged.Len())
+	}
+	assertClean(t, tt)
+}
+
+// TestRunStateStagedReentrant 处置链在途期间：起步即 busy，再点「同步」不重跑链。
+func TestRunStateStagedReentrant(t *testing.T) {
+	fake := newFakeBackend()
+	fake.preview = appsvc.RunPreview{RunID: "r3", Targets: []appsvc.RunTargetPreview{{ForkID: "delta", Items: 1}}}
+	fake.disposeGate = make(chan struct{})
+	tt, c := ctxView(t)
+	st := NewAppState(fake, 0)
+	r := st.Run
+	st.Staged.Put(StagedEntry{Kind: hub.KindBeatmapSet, ContentKey: "rej", Action: StageReject})
+	st.Staged.Put(StagedEntry{Kind: hub.KindBeatmapSet, ContentKey: "pick", Action: StageSelect})
+	r.StartStaged(c, st)
+	if r.Phase.Peek() != RunPreparing || r.Source.Peek() != RunSelection || r.CanStart() {
+		t.Fatalf("起步即应 busy：phase=%v source=%v canStart=%v", r.Phase.Peek(), r.Source.Peek(), r.CanStart())
+	}
+	settle(t, tt, func() bool { return fake.called("RejectPairing") == 1 }) // 否决卡在门上
+	r.StartStaged(c, st)                                                    // 处置链在途再点一次：无效
+	tt.Frame()
+	tt.Frame()
+	close(fake.disposeGate)
+	settle(t, tt, func() bool { return r.Phase.Peek() == RunReady })
+	if fake.called("RejectPairing") != 1 || fake.called("PrepareSelected") != 1 || len(fake.preparedSel) != 1 ||
+		!slices.Equal(fake.preparedSel[0], []appsvc.Selection{{Kind: hub.KindBeatmapSet, ContentKey: "pick"}}) {
+		t.Fatalf("重复起步不应重跑处置链：reject=%d prepare=%d sel=%+v", fake.called("RejectPairing"), fake.called("PrepareSelected"), fake.preparedSel)
+	}
+	assertClean(t, tt)
+}
+
+// TestRunStateStagedCancelDuringDispose 处置链在途时取消：不等后端直接回 idle；在途
+// 调用回来后不再推进（不 PrepareSelected、不闪示），暂存表保留未处置的项。
+func TestRunStateStagedCancelDuringDispose(t *testing.T) {
+	fake := newFakeBackend()
+	fake.disposeGate = make(chan struct{})
+	tt, c := ctxView(t)
+	st := NewAppState(fake, 0)
+	r := st.Run
+	st.Staged.Put(StagedEntry{Kind: hub.KindBeatmapSet, ContentKey: "rej", Action: StageReject})
+	st.Staged.Put(StagedEntry{Kind: hub.KindBeatmapSet, ContentKey: "pick", Action: StageSelect})
+	r.StartStaged(c, st)
+	settle(t, tt, func() bool { return fake.called("RejectPairing") == 1 })
+	r.Cancel(c, st)
+	if r.Phase.Peek() != RunIdle || !r.CanStart() || fake.called("CancelRun") != 0 {
+		t.Fatalf("处置链在途取消应直接回 idle：phase=%v cancelRun=%d", r.Phase.Peek(), fake.called("CancelRun"))
+	}
+	close(fake.disposeGate)
+	tt.Frame()
+	tt.Frame()
+	if r.Phase.Peek() != RunIdle || fake.called("PrepareSelected") != 0 || r.DoneFlash.Peek() != 0 || st.Staged.Len() != 2 {
+		t.Fatalf("取消后在途回调不应推进：phase=%v prepare=%d flash=%d staged=%d", r.Phase.Peek(), fake.called("PrepareSelected"), r.DoneFlash.Peek(), st.Staged.Len())
+	}
+	assertClean(t, tt)
+}
+
+// TestRunStateZeroItemsReenterReady 0 项 ready 取消后 2 秒内再进 ready(0)：旧定时器已取消
+// 且按代数作废，不会把新一轮提前打回 idle。
+func TestRunStateZeroItemsReenterReady(t *testing.T) {
+	fake := newFakeBackend()
+	fake.preview = appsvc.RunPreview{RunID: "r0"}
+	tt, c := ctxView(t)
+	st := NewAppState(fake, 0)
+	r := st.Run
+	r.StartAll(c, st)
+	settle(t, tt, func() bool { return r.Phase.Peek() == RunReady })
+	tt.Advance(500 * time.Millisecond)
+	r.Cancel(c, st)
+	r.StartAll(c, st)
+	settle(t, tt, func() bool { return r.Phase.Peek() == RunReady })
+	tt.Advance(1600 * time.Millisecond) // 旧定时器在首轮 ready 后 2 秒处触发
+	if r.Phase.Peek() != RunReady || r.Preview.Peek() == nil {
+		t.Fatalf("旧定时器不应打断新一轮的 ready：%v", r.Phase.Peek())
+	}
+	tt.Advance(1000 * time.Millisecond) // 新一轮 ready 后满 2 秒
+	if r.Phase.Peek() != RunIdle || r.Preview.Peek() != nil {
+		t.Fatalf("新一轮 2 秒后应回 idle：%v", r.Phase.Peek())
+	}
+	assertClean(t, tt)
+}
+
+// TestRunStateAfterDonePreservesRestaged 闪示 1.8 秒内同一行被改选：是新的决定，闪示结束
+// 后保留；没动过的执行项照常摘除。
+func TestRunStateAfterDonePreservesRestaged(t *testing.T) {
+	fake := newFakeBackend()
+	fake.preview = appsvc.RunPreview{RunID: "r4", Targets: []appsvc.RunTargetPreview{{ForkID: "delta", Items: 2}}}
+	tt, c := ctxView(t)
+	st := NewAppState(fake, 0)
+	r := st.Run
+	st.Staged.Put(StagedEntry{Kind: hub.KindBeatmapSet, ContentKey: "pick", Action: StageSelect})
+	st.Staged.Put(StagedEntry{Kind: hub.KindBeatmapSet, ContentKey: "same", Action: StageSelect})
+	r.StartStaged(c, st)
+	settle(t, tt, func() bool { return r.Phase.Peek() == RunReady })
+	r.Confirm(c, st)
+	settle(t, tt, func() bool { return r.Phase.Peek() == RunDone })
+	st.Staged.Put(StagedEntry{Kind: hub.KindBeatmapSet, ContentKey: "pick", Action: StageWinner, Winner: "delta"})
+	tt.Advance(1900 * time.Millisecond)
+	if st.Staged.Len() != 1 {
+		t.Fatalf("闪示后应只剩改选的那条：staged=%d", st.Staged.Len())
+	}
+	if e, ok := st.Staged.Get(hub.KindBeatmapSet, "pick"); !ok || e.Action != StageWinner || e.Winner != "delta" {
+		t.Fatalf("改选的项应原样保留：%+v %v", e, ok)
+	}
+	if _, ok := st.Staged.Get(hub.KindBeatmapSet, "same"); ok || r.Phase.Peek() != RunIdle || r.DoneFlash.Peek() != 0 {
+		t.Fatal("没动过的执行项应摘除并回 idle")
 	}
 	assertClean(t, tt)
 }

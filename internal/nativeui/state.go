@@ -82,7 +82,7 @@ type AppState struct {
 	countsGen uint64 // 计数请求代数
 }
 
-// NewAppState 建共享态；coverBudget <= 0 → 封面缓存 8 MiB。
+// NewAppState 建共享态；coverBudget <= 0 → 封面缓存 64 MiB（按解码像素记账）。
 func NewAppState(b Backend, coverBudget int) *AppState {
 	return &AppState{
 		Backend: b,
@@ -270,8 +270,8 @@ type LaneProgress struct {
 	Write float32
 }
 
-// RunState 一轮同步状态机。相位 / 预览 / 报告 / 轨道进度都是 signal；execStaged 与
-// doneCancel 只在主线程（事件处理器、After、Post 回调）读写。
+// RunState 一轮同步状态机。相位 / 预览 / 报告 / 轨道进度都是 signal；gen、execStaged、
+// disposing 与两个定时器的取消函数只在主线程（事件处理器、After、Post 回调）读写。
 type RunState struct {
 	Phase     *ui.Signal[RunPhase]
 	Source    *ui.Signal[RunSource]
@@ -281,8 +281,11 @@ type RunState struct {
 	Lanes     *ui.Signal[map[string]LaneProgress]
 	DoneFlash *ui.Signal[int] // 完成闪示计数（暂存条「✓ N」）
 
-	execStaged []StagedEntry // 勾选轮已执行的暂存项（done 后从表摘除）
-	doneCancel func()        // 1.8 秒闪示定时器的取消函数
+	execStaged  []StagedEntry // 勾选轮已执行的暂存项（done 后从表摘除）
+	disposing   bool          // 勾选轮的否决 / 保留处置链在途（取消时丢弃后续步骤）
+	doneCancel  func()        // 1.8 秒闪示定时器的取消函数
+	readyCancel func()        // 0 项「已是最新」2 秒定时器的取消函数
+	gen         uint64        // 一轮的代数：reset 递增，上一轮迟到的回调 / 定时器按它丢弃
 }
 
 // NewRunState 建 idle 状态机。
@@ -304,9 +307,13 @@ func (r *RunState) CanStart() bool {
 	return p == RunIdle || p == RunDone
 }
 
-// reset 进入 preparing：清空上轮预览 / 报告 / 轨道 / 闪示（相位最后置，让读到的已是重置后的值）。
+// reset 进入 preparing：清空上轮预览 / 报告 / 轨道 / 闪示（相位最后置，让读到的已是重置后的值），
+// 并递增代数让上一轮迟到的回调 / 定时器作废。
 func (r *RunState) reset(src RunSource) {
 	r.cancelDone()
+	r.cancelReady()
+	r.disposing = false
+	r.gen++
 	r.Source.Set(src)
 	r.Total.Set(0)
 	r.Preview.Set(nil)
@@ -330,10 +337,20 @@ func (r *RunState) StartAll(c *ui.Context, a *AppState) {
 		return
 	}
 	r.reset(RunAll)
+	r.prepare(c, a, a.Backend.PrepareRun)
+}
+
+// prepare 上 goroutine 预演；结果回来按代数校验（被取消 / 取代的一轮迟到结果丢弃）后
+// 进 ready / fail。
+func (r *RunState) prepare(c *ui.Context, a *AppState, run func() (appsvc.RunPreview, error)) {
+	gen := r.gen
 	Go(c, func() (*appsvc.RunPreview, error) {
-		p, err := a.Backend.PrepareRun()
+		p, err := run()
 		return &p, err
 	}, func(p *appsvc.RunPreview, err error) {
+		if gen != r.gen {
+			return
+		}
 		if err != nil {
 			r.fail(c, a, err)
 			return
@@ -344,7 +361,8 @@ func (r *RunState) StartAll(c *ui.Context, a *AppState) {
 
 // StartStaged 暂存条「同步」：先逐个否决配对（RejectPairing）、再保留差异
 // （KeepDifference），最后勾选轮。前两类是「以后怎么判」的处置，不进本轮写入；
-// 每步失败即 toast 停止（此前已处置的项已从表摘除）。
+// 每步失败即 toast 停止（此前已处置的项已从表摘除）。起步即进 busy：处置链在途
+// 期间不可再起步，取消则丢弃后续步骤。
 func (r *RunState) StartStaged(c *ui.Context, a *AppState) {
 	if !r.CanStart() {
 		return
@@ -361,6 +379,8 @@ func (r *RunState) StartStaged(c *ui.Context, a *AppState) {
 			rest = append(rest, e)
 		}
 	}
+	r.reset(RunSelection)
+	r.disposing = true
 	r.execStaged = entries
 	sel := make([]appsvc.Selection, 0, len(rest))
 	for _, e := range rest {
@@ -370,12 +390,19 @@ func (r *RunState) StartStaged(c *ui.Context, a *AppState) {
 }
 
 // rejectStaged 逐个否决配对：每个后端调用上 goroutine，串行推进（settled = 已否决数）。
+// 回调时处置链已被取消（disposing=false）就停。
 func (r *RunState) rejectStaged(c *ui.Context, a *AppState, rejects, keeps []StagedEntry, sel []appsvc.Selection, settled int) {
+	if !r.disposing {
+		return
+	}
 	if len(rejects) > 0 {
 		e := rejects[0]
 		GoErr(c, func() error { return a.Backend.RejectPairing(e.Kind, e.ContentKey) }, func(err error) {
+			if !r.disposing {
+				return
+			}
 			if err != nil {
-				a.Toast(c, ToastErr, err.Error())
+				r.fail(c, a, err)
 				return
 			}
 			a.Staged.Remove(e.Kind, e.ContentKey)
@@ -393,8 +420,11 @@ func (r *RunState) rejectStaged(c *ui.Context, a *AppState, rejects, keeps []Sta
 			ks = append(ks, appsvc.Selection{Kind: k.Kind, ContentKey: k.ContentKey})
 		}
 		GoErr(c, func() error { return a.Backend.KeepDifference(ks) }, func(err error) {
+			if !r.disposing {
+				return
+			}
 			if err != nil {
-				a.Toast(c, ToastErr, err.Error())
+				r.fail(c, a, err)
 				return
 			}
 			for _, k := range keeps {
@@ -410,32 +440,26 @@ func (r *RunState) rejectStaged(c *ui.Context, a *AppState, rejects, keeps []Sta
 
 // prepareStaged 勾选轮：无剩余勾选直接闪示，否则 PrepareSelected。
 func (r *RunState) prepareStaged(c *ui.Context, a *AppState, sel []appsvc.Selection, settled int) {
+	r.disposing = false
 	if len(sel) == 0 {
 		r.flashDone(c, settled)
 		return
 	}
-	r.reset(RunSelection)
-	Go(c, func() (*appsvc.RunPreview, error) {
-		p, err := a.Backend.PrepareSelected(sel)
-		return &p, err
-	}, func(p *appsvc.RunPreview, err error) {
-		if err != nil {
-			r.fail(c, a, err)
-			return
-		}
-		r.ready(c, p)
-	})
+	r.prepare(c, a, func() (appsvc.RunPreview, error) { return a.Backend.PrepareSelected(sel) })
 }
 
-// ready 预览就绪：合计写入项；0 项时「已是最新」约 2 秒回 idle。
+// ready 预览就绪：合计写入项；0 项时「已是最新」约 2 秒回 idle。定时器按代数守卫、
+// 离开 ready 或新一轮 reset 时取消：取消后 2 秒内再进 ready(0) 不会被旧定时器打断。
 func (r *RunState) ready(c *ui.Context, p *appsvc.RunPreview) {
 	total := previewTotal(p)
 	r.Preview.Set(p)
 	r.Total.Set(total)
 	r.Phase.Set(RunReady)
 	if total == 0 {
-		c.After(2*time.Second, func() {
-			if r.Phase.Peek() == RunReady && r.Total.Peek() == 0 {
+		gen := r.gen
+		r.readyCancel = c.After(2*time.Second, func() {
+			r.readyCancel = nil
+			if r.gen == gen && r.Phase.Peek() == RunReady && r.Total.Peek() == 0 {
 				r.Phase.Set(RunIdle)
 				r.Preview.Set(nil)
 			}
@@ -449,12 +473,16 @@ func (r *RunState) Confirm(c *ui.Context, a *AppState) {
 	if r.Phase.Peek() != RunReady || p == nil {
 		return
 	}
-	runID, source := p.RunID, r.Source.Peek()
+	runID, source, gen := p.RunID, r.Source.Peek(), r.gen
+	r.cancelReady()
 	r.Phase.Set(RunCommitting)
 	Go(c, func() (*appsvc.RunReport, error) {
 		rep, err := a.Backend.CommitRun(runID)
 		return &rep, err
 	}, func(rep *appsvc.RunReport, err error) {
+		if gen != r.gen {
+			return
+		}
 		if err != nil {
 			r.fail(c, a, err)
 			return
@@ -470,14 +498,24 @@ func (r *RunState) Confirm(c *ui.Context, a *AppState) {
 }
 
 // Cancel 取消：ready → 本地丢弃预览；preparing/committing → CancelRun（后端让在途
-// 调用以错误返回，经 fail 回 idle；CancelRun 只是置取消标志，可直接调）。
+// 调用以错误返回，经 fail 回 idle；CancelRun 只是置取消标志，可直接调）；处置链
+// 在途时没有可取消的在途调用，直接作废后续步骤回 idle。
 func (r *RunState) Cancel(c *ui.Context, a *AppState) {
 	switch r.Phase.Peek() {
 	case RunReady:
+		r.cancelReady()
 		r.Phase.Set(RunIdle)
 		r.Preview.Set(nil)
 		r.Total.Set(0)
-	case RunPreparing, RunCommitting:
+	case RunPreparing:
+		if r.disposing {
+			r.disposing = false
+			r.execStaged = nil
+			r.Phase.Set(RunIdle)
+			return
+		}
+		a.Backend.CancelRun()
+	case RunCommitting:
 		a.Backend.CancelRun()
 	}
 }
@@ -485,6 +523,7 @@ func (r *RunState) Cancel(c *ui.Context, a *AppState) {
 // fail 失败回 idle：toast + 清预览 / 报告 / 轨道。
 func (r *RunState) fail(c *ui.Context, a *AppState, err error) {
 	a.Toast(c, ToastErr, err.Error())
+	r.disposing = false
 	r.Preview.Set(nil)
 	r.Report.Set(nil)
 	r.Total.Set(0)
@@ -496,6 +535,14 @@ func (r *RunState) cancelDone() {
 	if r.doneCancel != nil {
 		r.doneCancel()
 		r.doneCancel = nil
+	}
+}
+
+// cancelReady 取消 0 项「已是最新」的 2 秒定时器（若有）。
+func (r *RunState) cancelReady() {
+	if r.readyCancel != nil {
+		r.readyCancel()
+		r.readyCancel = nil
 	}
 }
 
@@ -523,7 +570,10 @@ func (r *RunState) afterDone(c *ui.Context, a *AppState, source RunSource) {
 	r.doneCancel = c.After(1800*time.Millisecond, func() {
 		r.doneCancel = nil
 		for _, k := range keys {
-			a.Staged.Remove(k.Kind, k.ContentKey)
+			// 只摘仍与本轮执行时一致的项：闪示期间同一行被重新勾选 / 改选是新决定，保留。
+			if cur, ok := a.Staged.Get(k.Kind, k.ContentKey); ok && cur == k {
+				a.Staged.Remove(k.Kind, k.ContentKey)
+			}
 		}
 		r.Phase.Set(RunIdle)
 		r.DoneFlash.Set(0)

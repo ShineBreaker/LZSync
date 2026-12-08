@@ -71,7 +71,7 @@ jobs:
       - name: 构建 librealm-ffi.so 并装入 resources/linux-amd64/
         run: bash scripts/build-librealm.sh linux-amd64
       - name: 门禁（vet + 全量测试；realmc 测试需要上面的 .so）
-        run: go vet ./... && go test ./... -count=1
+        run: go vet ./... && go tool mygo vet . && go tool mygo vet ./internal/nativeui && go test ./... -count=1
       - name: go tool mygo build（linux/amd64：deb + rpm + PKGBUILD + tar.gz + install.sh）
         run: go tool mygo build -platform linux/amd64
       - name: 装配 AppImage
@@ -117,7 +117,7 @@ jobs:
             echo "::warning::未找到 VC143 CRT redist 目录，跳过随附运行库"
           fi
       - name: 门禁（vet + 全量测试；realmc 测试需要上面的 .dll）
-        run: go vet ./... && go test ./... -count=1
+        run: go vet ./... && go tool mygo vet . && go tool mygo vet ./internal/nativeui && go test ./... -count=1
       - name: go tool mygo build（windows/amd64：exe + NSIS 安装程序）
         run: go tool mygo build -platform windows/amd64
       - name: 便携 zip（免安装包）
@@ -156,7 +156,7 @@ jobs:
           command -v cmake >/dev/null || brew install cmake
           bash scripts/build-librealm.sh macos-universal
       - name: 门禁（vet + 全量测试；realmc 测试需要上面的 .dylib）
-        run: go vet ./... && go test ./... -count=1
+        run: go vet ./... && go tool mygo vet . && go tool mygo vet ./internal/nativeui && go test ./... -count=1
       - name: go tool mygo build（darwin/universal：ad-hoc 签名 .app + .dmg）
         run: go tool mygo build -platform darwin/universal
       - uses: actions/upload-artifact@v4

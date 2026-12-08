@@ -89,6 +89,7 @@ var zh = map[string]string{
 	"lib.pending":   "待处理",
 	"lib.deleted":   "已删除",
 	"lib.deletedAt": "删除于 {0}",
+	"lib.stageItem": "暂存 {0}",
 
 	"set.title":           "设置",
 	"set.lang":            "语言",
@@ -214,6 +215,7 @@ var en = map[string]string{
 	"lib.pending":   "Pending",
 	"lib.deleted":   "Deleted",
 	"lib.deletedAt": "Deleted {0}",
+	"lib.stageItem": "Stage {0}",
 
 	"set.title":           "Settings",
 	"set.lang":            "Language",

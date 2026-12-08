@@ -79,7 +79,7 @@ LZSync uses a Go backend with `purego` bindings to the `realm-core` C API and a 
 
 ### Prerequisites
 
-- Go 1.24 or newer
+- Go 1.27.3 or newer
 - GTK 4.14 or later on Linux (no WebKitGTK). The `manifest.scm` file declares the full toolchain for GNU Guix and `direnv`.
 - CMake, Ninja, and GCC 13 on Linux, MSVC on Windows, or Xcode Command Line Tools on macOS to build `librealm-ffi`.
 

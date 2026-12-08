@@ -79,7 +79,7 @@ LZSync 后端使用 Go 编写并通过 `purego` 调用 `realm-core` C API，无�
 
 ### 环境要求
 
-- Go 1.24 及以上
+- Go 1.27.3 及以上
 - Linux 下需安装 GTK 4.14 及以上（无需 WebKitGTK），使用 GNU Guix 与 `direnv` 时可通过仓库根目录的 `manifest.scm` 自动加载完整环境
 - 构建 `librealm-ffi` 所需的 CMake、Ninja，以及 Linux 下的 GCC 13、Windows 下的 MSVC 或 macOS 下的 Xcode Command Line Tools
 

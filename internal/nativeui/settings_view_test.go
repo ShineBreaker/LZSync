@@ -266,6 +266,42 @@ func TestSettingsAdvancedEdits(t *testing.T) {
 	assertClean(t, tt)
 }
 
+// TestSettingsAdvancedSavesSerialized 两个改动挨得很快：SetAdvanced 串行落盘，在途期间只留
+// 最新一份（第二次写带上两次改动，不与第一次并发）；备份保留的单位标签跟随输入。
+func TestSettingsAdvancedSavesSerialized(t *testing.T) {
+	fake := newFakeBackend()
+	fake.settings = fakeSettings()
+	fake.scope = fakeScope()
+	fake.advanced = appsvc.AdvancedSettings{BackupKeep: 5, LinkMode: "auto"}
+	fake.saveGate = make(chan struct{})
+	tt, _ := newSettingsTester(t, fake)
+
+	editText(t, tt, "备份保留", "3")
+	settle(t, tt, func() bool { return fake.called("SetAdvanced") == 1 }) // 第一次写卡在门上
+	editText(t, tt, "每批上限 · beatmap_set", "25")
+	for i := 0; i < 50; i++ {
+		tt.Frame() // 给并发写（若有）时间起步
+	}
+	if fake.called("SetAdvanced") != 1 || fake.overlapped {
+		t.Fatalf("第一次写在途时不应并发第二次写：SetAdvanced 调用 %d 次", fake.called("SetAdvanced"))
+	}
+	if !tt.HasExactText("3 份") || tt.HasExactText("5 份") {
+		t.Errorf("备份保留标签未跟随输入：%v", tt.Texts())
+	}
+
+	close(fake.saveGate)
+	settle(t, tt, func() bool {
+		return fake.called("SetAdvanced") == 2 && advancedNow(fake).BatchSizes["beatmap_set"] == 25
+	})
+	if fake.overlapped {
+		t.Fatal("两次 SetAdvanced 并发落盘")
+	}
+	if got := advancedNow(fake); got.BackupKeep != 3 || got.BatchSizes["beatmap_set"] != 25 {
+		t.Errorf("第二次写应带上在途期间的改动：%+v", got)
+	}
+	assertClean(t, tt)
+}
+
 func TestSettingsLogs(t *testing.T) {
 	fake := newFakeBackend()
 	fake.settings = fakeSettings()

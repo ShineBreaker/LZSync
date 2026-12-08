@@ -245,6 +245,7 @@ func basicRows(c *ui.Context, a *AppState, snap *settingsSnapshot) {
 
 // advancedSection 高级项：就地编辑、改动即保存（design §6.4）。
 func advancedSection(c *ui.Context, a *AppState, snap *ui.Signal[*settingsSnapshot], adv *ui.Signal[*appsvc.AdvancedSettings]) {
+	saver := &advSaver{} // 页面存活期唯一，不随 Dynamic 重建
 	ui.Column().Style(s.Gap(8)).Children(func() {
 		SectionTitle(langText(a, "set.advanced"))
 		ui.Dynamic(func() {
@@ -256,26 +257,20 @@ func advancedSection(c *ui.Context, a *AppState, snap *ui.Signal[*settingsSnapsh
 			if settings == nil || snapshot == nil {
 				return
 			}
-			advancedRows(c, a, settings, snapshot.forks)
+			advancedRows(c, a, settings, snapshot.forks, saver)
 		})
 	})
 }
 
-// advancedRows 高级行本体；save 改工作副本后即存（改动即时生效，成功 toast「已保存」）。
-func advancedRows(c *ui.Context, a *AppState, adv *appsvc.AdvancedSettings, forks []string) {
+// advancedRows 高级行本体；save 改工作副本后即存（改动即时生效，成功 toast「已保存」），
+// 落盘经 saver 串行。
+func advancedRows(c *ui.Context, a *AppState, adv *appsvc.AdvancedSettings, forks []string, saver *advSaver) {
 	// work 是页面里的工作副本（settings.ts 就地改同一对象）：每次保存从它深拷一份
 	// 交出去，既有改动累积下来，也不让后端持有页面里还在改的 map/slice。
 	work := advancedSettingsCopy(*adv)
 	save := func(mutate func(*appsvc.AdvancedSettings)) {
 		mutate(&work)
-		next := advancedSettingsCopy(work)
-		GoErr(c, func() error { return a.Backend.SetAdvanced(next) }, func(err error) {
-			if err != nil {
-				a.Toast(c, ToastErr, err.Error())
-				return
-			}
-			a.Toast(c, ToastOK, T(a.Lang.Get(), "set.saved"))
-		})
+		saver.save(c, a, advancedSettingsCopy(work))
 	}
 
 	ui.Column().Style(setCard).Children(func() {
@@ -302,13 +297,45 @@ func advancedSettingsCopy(v appsvc.AdvancedSettings) appsvc.AdvancedSettings {
 	return out
 }
 
+// advSaver 串行落盘 SetAdvanced：同一时刻只有一个写在途；在途期间的新改动只留最新一份
+// （每次都是整份快照，中间值不必落盘），前一个回来再发。否则两个写并发竞争，后端
+// 可能以旧值覆盖新值。
+type advSaver struct {
+	saving  bool
+	pending *appsvc.AdvancedSettings
+}
+
+func (q *advSaver) save(c *ui.Context, a *AppState, next appsvc.AdvancedSettings) {
+	q.pending = &next
+	q.flush(c, a)
+}
+
+func (q *advSaver) flush(c *ui.Context, a *AppState) {
+	if q.saving || q.pending == nil {
+		return
+	}
+	q.saving = true
+	next := *q.pending
+	q.pending = nil
+	GoErr(c, func() error { return a.Backend.SetAdvanced(next) }, func(err error) {
+		q.saving = false
+		if err != nil {
+			a.Toast(c, ToastErr, err.Error())
+		} else {
+			a.Toast(c, ToastOK, T(a.Lang.Get(), "set.saved"))
+		}
+		// 失败也继续发最新一份：它是整份快照，不依赖前一次成功。
+		q.flush(c, a)
+	})
+}
+
 // backupKeepRow 备份保留份数（0 = 全部保留）。
 func backupKeepRow(a *AppState, adv *appsvc.AdvancedSettings, save func(func(*appsvc.AdvancedSettings))) {
 	keep := ui.NewSignal(strconv.Itoa(adv.BackupKeep))
 	setRow(langText(a, "set.backupKeep"), false, func() {
 		ui.Text(func() string {
-			if adv.BackupKeep > 0 {
-				return T(a.Lang.Get(), "set.backupKeep.unit", adv.BackupKeep)
+			if n := parseCount(keep.Get(), 0); n > 0 {
+				return T(a.Lang.Get(), "set.backupKeep.unit", n)
 			}
 			return T(a.Lang.Get(), "set.backupKeep.none")
 		}).Style(setValue)

@@ -19,7 +19,7 @@ import (
 // Options App 装配选项。
 type Options struct {
 	Icon   []byte // resources/icon.png；nil = 不设窗口图标、不显示品牌图标
-	Covers int    // CoverCache 预算（字节）；0 → 8 MiB
+	Covers int    // CoverCache 预算（字节，按解码像素记账）；0 → 64 MiB
 	Lang   Lang   // 空 → LangZH
 }
 

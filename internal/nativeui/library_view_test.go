@@ -203,8 +203,8 @@ func TestLibraryViewStagingAndDecisions(t *testing.T) {
 	}
 	tt, st := newLibraryTester(t, fake, kind)
 
-	// 勾选框：勾选入暂存（select），再点移出。
-	box, ok := tt.AccessByRole(ui.RoleCheckBox, "")
+	// 勾选框（无障碍名称「暂存 <摘要>」）：勾选入暂存（select），再点移出。
+	box, ok := tt.AccessByRole(ui.RoleCheckBox, "暂存 Artist A - Conflicted")
 	if !ok {
 		t.Fatalf("找不到勾选框：%v", tt.AccessAll())
 	}
@@ -212,7 +212,7 @@ func TestLibraryViewStagingAndDecisions(t *testing.T) {
 	if e, ok := st.Staged.Get(kind, "conf"); !ok || e.Action != StageSelect {
 		t.Fatalf("勾选后暂存 = %+v, %v", e, ok)
 	}
-	box, _ = tt.AccessByRole(ui.RoleCheckBox, "")
+	box, _ = tt.AccessByRole(ui.RoleCheckBox, "暂存 Artist A - Conflicted")
 	if !box.Checked {
 		t.Errorf("暂存后勾选框应显示已勾选")
 	}

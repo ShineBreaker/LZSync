@@ -41,11 +41,13 @@ var (
 // ---------- 页面数据 ----------
 
 // syncData 一次装载的结果：客户端卡（基准端前置，其余按 ForkID 字母序）、同步范围、
-// 备份目录（「还原…」的文件对话框默认目录）。
+// 备份目录（「还原…」的文件对话框默认目录）。scope 是上次落盘成功的值；开关的翻转
+// 基准与串行落盘由 saver 管（页面存活期唯一，随拷贝借用）。
 type syncData struct {
 	cards   []appsvc.LibraryCard
 	scope   appsvc.SyncScope
 	backups string
+	saver   *scopeSaver
 }
 
 // loadSyncData 在 goroutine 上取页面数据：设置 → 同步范围 → 客户端列表。
@@ -125,16 +127,53 @@ func toggleSection(scope appsvc.SyncScope, section appsvc.Section) (appsvc.SyncS
 
 // saveScope 保存同步范围：成功后写回页面数据（开关即时生效），失败只 toast、界面不动。
 func saveScope(c *ui.Context, a *AppState, data *ui.Signal[*syncData], next appsvc.SyncScope) {
+	data.Peek().saver.save(c, a, data, next)
+}
+
+// scopeSaver 串行落盘同步范围：同一时刻只有一个 SetSyncScope 在途，在途期间的新改动只留
+// 最新一份（每次都是整份范围，中间值不必落盘），前一个回来再发。开关的下次翻转基于 intent
+// 而不是尚未写回的页面值，否则快速连点时第二次基于旧值、把第一次覆盖掉。失败只 toast：
+// 在途之后的新意图照样接着发（它是整份快照，不依赖前一次成功）。
+type scopeSaver struct {
+	saving bool
+	intent *appsvc.SyncScope // 在途 / 积压的最新意图；nil = 无
+}
+
+// scope 开关下一次翻转的基准。
+func (s *scopeSaver) scope(page appsvc.SyncScope) appsvc.SyncScope {
+	if s.intent != nil {
+		return *s.intent
+	}
+	return page
+}
+
+func (s *scopeSaver) save(c *ui.Context, a *AppState, data *ui.Signal[*syncData], next appsvc.SyncScope) {
+	s.intent = &next
+	s.flush(c, a, data)
+}
+
+func (s *scopeSaver) flush(c *ui.Context, a *AppState, data *ui.Signal[*syncData]) {
+	if s.saving || s.intent == nil {
+		return
+	}
+	s.saving = true
+	sent := s.intent
+	next := *sent
 	GoErr(c, func() error { return a.Backend.SetSyncScope(next) }, func(err error) {
+		s.saving = false
+		if s.intent == sent {
+			s.intent = nil // 没有更新的意图：基准回到页面值
+		}
 		if err != nil {
 			a.Toast(c, ToastErr, err.Error())
-			return
+		} else {
+			data.Update(func(d *syncData) *syncData {
+				cp := *d
+				cp.scope = next
+				return &cp
+			})
 		}
-		data.Update(func(d *syncData) *syncData {
-			cp := *d
-			cp.scope = next
-			return &cp
-		})
+		s.flush(c, a, data)
 	})
 }
 
@@ -165,6 +204,7 @@ func scanClients(c *ui.Context, a *AppState, feedback bool) {
 func SyncView(a *AppState) {
 	c := ui.Current()
 	data := ui.NewSignal[*syncData](nil) // nil = 未装载
+	saver := &scopeSaver{}               // 开关的翻转基准 + 串行落盘，页面存活期唯一
 	gen := uint64(0)                     // 装载代数：迟到结果丢弃；离页时作废在途请求
 	ui.Effect(func() {
 		a.Data.Get()
@@ -178,6 +218,7 @@ func SyncView(a *AppState) {
 				a.Toast(c, ToastErr, err.Error())
 				return
 			}
+			d.saver = saver
 			data.Set(d)
 			// 首次打开且没有任何客户端：自动扫描一次（每会话一次）
 			if len(d.cards) > 0 || a.ScanTried {
@@ -375,8 +416,7 @@ func pendingRow(a *AppState, p forks.LibraryRef) {
 		ui.Row().Style(syncClientStyle).Children(func() {
 			UnknownDot()
 			ui.Box().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
-				name := p.RealmPath[strings.LastIndexByte(p.RealmPath, '/')+1:]
-				ui.Text(name).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(ColorTextMid), s.MaxLines(1), s.SingleLine(true))
+				ui.Text(syncBaseName(p.RealmPath)).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(ColorTextMid), s.MaxLines(1), s.SingleLine(true))
 				ui.Row().Style(s.Gap(4), s.Align(s.Center), s.MarginTop(2)).Children(func() {
 					for _, id := range IdentifyForkOrder {
 						ForkDot(id, 9, false, false).Style(s.Cursor(s.CursorPointer)).Tooltip(id).Label(id).
@@ -519,7 +559,7 @@ func laneTrack(a *AppState, data *ui.Signal[*syncData], forkID string, pull bool
 			if d == nil {
 				return
 			}
-			next, ok := toggleRole(d.scope, forkID, pull)
+			next, ok := toggleRole(d.saver.scope(d.scope), forkID, pull)
 			if !ok {
 				return
 			}
@@ -707,9 +747,9 @@ func reportPopover(a *AppState, panel ui.Element, forkID string) {
 	})
 }
 
-// syncBaseName 路径的最后一段（备份文件名 / 文件夹名）。
+// syncBaseName 路径的最后一段（备份文件名 / 文件夹名）；Windows 路径的反斜杠也切段。
 func syncBaseName(path string) string {
-	return path[strings.LastIndexByte(path, '/')+1:]
+	return path[strings.LastIndexAny(path, "/\\")+1:]
 }
 
 // ---------- 库卡 ----------
@@ -752,7 +792,7 @@ func sectionChip(a *AppState, data *ui.Signal[*syncData], t appsvc.SectionToggle
 			if d == nil {
 				return
 			}
-			next, ok := toggleSection(d.scope, t.Section)
+			next, ok := toggleSection(d.saver.scope(d.scope), t.Section)
 			if !ok {
 				return
 			}
@@ -882,11 +922,8 @@ func hubMainDisabled(a *AppState, data *ui.Signal[*syncData]) bool {
 		return a.Run.Total.Get() == 0
 	}
 	d := data.Get()
-	if len(a.PendingClients.Get()) == 0 && (d == nil || len(d.cards) == 0) {
+	if d == nil || len(d.cards) == 0 { // 只算已识别的客户端：待指认的不算
 		return true
-	}
-	if d == nil {
-		return false
 	}
 	for _, f := range d.scope.Forks {
 		if f.Target {

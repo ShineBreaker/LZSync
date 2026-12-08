@@ -16,7 +16,8 @@ var errCancelled = errors.New("run cancelled")
 
 // fakeBackend Backend 的内存假实现。所有方法同步返回，字段在 mu 下读写（Go 会把它们
 // 放到 goroutine 上调）。errs 按方法名注入错误；calls 记录方法名（waitCalls 等 goroutine
-// 侧的调用落地）；prepareGate 非 nil 时 Prepare* / Commit* 阻塞到它关闭（测取消）。
+// 侧的调用落地）；三个 gate 非 nil 时对应方法阻塞到它关闭（测取消 / 在途重入 / 串行落盘），
+// 由测试在触发调用前设好。
 type fakeBackend struct {
 	mu    sync.Mutex
 	calls []string
@@ -43,8 +44,12 @@ type fakeBackend struct {
 	preview     appsvc.RunPreview
 	report      appsvc.RunReport
 	progress    []appsvc.ProgressEvent // CommitRun 时经 hub 发出
-	prepareGate chan struct{}
+	prepareGate chan struct{}          // Prepare* / Commit*
+	disposeGate chan struct{}          // Reject* / Keep*
+	saveGate    chan struct{}          // SetAdvanced / SetSyncScope
 	cancelled   bool
+	gateWaiting int  // 正在 gate 上等的调用数
+	overlapped  bool // 同一 gate 上并发重入过
 
 	preparedSel [][]appsvc.Selection // 每次 Prepare* 的勾选集（PrepareRun 为 nil）
 	committed   []string             // CommitRun 的 runID
@@ -89,13 +94,20 @@ func (f *fakeBackend) called(name string) int {
 	return n
 }
 
-// waitGate prepareGate 非 nil 时阻塞到它关闭；之后若已取消则返回 errCancelled。
-func (f *fakeBackend) waitGate() error {
-	f.mu.Lock()
-	gate := f.prepareGate
-	f.mu.Unlock()
+// waitGate gate 非 nil 时阻塞到它关闭；之后若已取消则返回 errCancelled。同一个 gate 上
+// 同时有两个调用在等 = 并发重入，记进 overlapped 供测试断言。
+func (f *fakeBackend) waitGate(gate chan struct{}) error {
 	if gate != nil {
+		f.mu.Lock()
+		f.gateWaiting++
+		if f.gateWaiting > 1 {
+			f.overlapped = true
+		}
+		f.mu.Unlock()
 		<-gate
+		f.mu.Lock()
+		f.gateWaiting--
+		f.mu.Unlock()
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -136,6 +148,9 @@ func (f *fakeBackend) SetSyncScope(s appsvc.SyncScope) error {
 	if err := f.record("SetSyncScope"); err != nil {
 		return err
 	}
+	if err := f.waitGate(f.saveGate); err != nil {
+		return err
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.scope = s
@@ -170,6 +185,9 @@ func (f *fakeBackend) Advanced() (appsvc.AdvancedSettings, error) {
 
 func (f *fakeBackend) SetAdvanced(s appsvc.AdvancedSettings) error {
 	if err := f.record("SetAdvanced"); err != nil {
+		return err
+	}
+	if err := f.waitGate(f.saveGate); err != nil {
 		return err
 	}
 	f.mu.Lock()
@@ -308,7 +326,7 @@ func (f *fakeBackend) PrepareRun() (appsvc.RunPreview, error) {
 	if err := f.record("PrepareRun"); err != nil {
 		return appsvc.RunPreview{}, err
 	}
-	if err := f.waitGate(); err != nil {
+	if err := f.waitGate(f.prepareGate); err != nil {
 		return appsvc.RunPreview{}, err
 	}
 	f.mu.Lock()
@@ -321,7 +339,7 @@ func (f *fakeBackend) PrepareSelected(sel []appsvc.Selection) (appsvc.RunPreview
 	if err := f.record("PrepareSelected"); err != nil {
 		return appsvc.RunPreview{}, err
 	}
-	if err := f.waitGate(); err != nil {
+	if err := f.waitGate(f.prepareGate); err != nil {
 		return appsvc.RunPreview{}, err
 	}
 	f.mu.Lock()
@@ -334,7 +352,7 @@ func (f *fakeBackend) CommitRun(runID string) (appsvc.RunReport, error) {
 	if err := f.record("CommitRun"); err != nil {
 		return appsvc.RunReport{}, err
 	}
-	if err := f.waitGate(); err != nil {
+	if err := f.waitGate(f.prepareGate); err != nil {
 		return appsvc.RunReport{}, err
 	}
 	f.mu.Lock()
@@ -358,6 +376,9 @@ func (f *fakeBackend) RejectPairing(kind hub.EntityKind, contentKey string) erro
 	if err := f.record("RejectPairing"); err != nil {
 		return err
 	}
+	if err := f.waitGate(f.disposeGate); err != nil {
+		return err
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.rejected = append(f.rejected, string(kind)+"|"+contentKey)
@@ -366,6 +387,9 @@ func (f *fakeBackend) RejectPairing(kind hub.EntityKind, contentKey string) erro
 
 func (f *fakeBackend) KeepDifference(sel []appsvc.Selection) error {
 	if err := f.record("KeepDifference"); err != nil {
+		return err
+	}
+	if err := f.waitGate(f.disposeGate); err != nil {
 		return err
 	}
 	f.mu.Lock()

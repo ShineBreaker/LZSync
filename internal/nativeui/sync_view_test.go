@@ -307,6 +307,77 @@ func TestSyncLaneAndSectionToggles(t *testing.T) {
 	assertClean(t, tt)
 }
 
+// TestSyncScopeTogglesSerialized 开关快速连点：第二次翻转基于第一次的意图而不是尚未写回的
+// 页面值，两次 SetSyncScope 串行（第一次在途时第二次不并发），后端最终两处都翻开。
+func TestSyncScopeTogglesSerialized(t *testing.T) {
+	fake := newFakeBackend()
+	fake.clients = []appsvc.LibraryCard{{ForkID: "lazer"}, {ForkID: "delta"}}
+	fake.scope = syncScope()
+	fake.scope.Forks[1] = appsvc.ForkRole{ForkID: "delta"}
+	fake.saveGate = make(chan struct{})
+	tt, _ := newAppTester(t, fake)
+	syncLoaded(t, tt, "lazer")
+
+	clickRole(t, tt, ui.RoleSwitch, "delta 拉取")
+	settle(t, tt, func() bool { return fake.called("SetSyncScope") == 1 }) // 第一次写卡在门上
+	clickRole(t, tt, ui.RoleSwitch, "delta 写入")
+	for i := 0; i < 50; i++ {
+		tt.Frame() // 给并发写（若有）时间起步
+	}
+	if fake.called("SetSyncScope") != 1 || fake.overlapped {
+		t.Fatalf("第一次写在途时不应并发第二次写：SetSyncScope=%d", fake.called("SetSyncScope"))
+	}
+	if checked(t, tt, "delta 拉取") || checked(t, tt, "delta 写入") {
+		t.Fatalf("落盘前开关不应先动：%v", tt.Texts())
+	}
+
+	close(fake.saveGate)
+	waitSwitch(t, tt, "delta 拉取", true)
+	waitSwitch(t, tt, "delta 写入", true)
+	settle(t, tt, func() bool { return fake.called("SetSyncScope") == 2 })
+	fake.mu.Lock()
+	delta := fake.scope.Forks[1]
+	fake.mu.Unlock()
+	if fake.overlapped {
+		t.Fatal("两次 SetSyncScope 并发落盘")
+	}
+	if !delta.Source || !delta.Target {
+		t.Fatalf("第二次写应带上第一次的改动：%+v", delta)
+	}
+	assertClean(t, tt)
+}
+
+// TestSyncMainDisabledPendingOnly 只有待指认（未识别）客户端：「同步」禁用（以已识别客户端数为
+// 判据）；待指认行的文件夹名按 Windows 路径切段。
+func TestSyncMainDisabledPendingOnly(t *testing.T) {
+	fake := newFakeBackend()
+	fake.scope = syncScope()
+	tt, a := newAppTester(t, fake)
+	syncLoaded(t, tt, "+")
+	a.State.PendingClients.Set([]forks.LibraryRef{{RealmPath: `C:\osu\mylib`}})
+	settle(t, tt, func() bool { return tt.HasExactText("mylib") })
+	if tt.HasText(`C:\osu`) {
+		t.Errorf("待指认行应只显示文件夹名：%v", tt.Texts())
+	}
+	if main := hubMain(t, tt, "同步"); !main.Disabled {
+		t.Fatalf("只有待指认客户端时「同步」应禁用：%+v", main)
+	}
+	assertClean(t, tt)
+}
+
+func TestSyncBaseName(t *testing.T) {
+	for in, want := range map[string]string{
+		"/data/backups/delta.20261207T233000.000Z": "delta.20261207T233000.000Z",
+		`C:\osu\lazer`:     "lazer",
+		`\\srv\share\g0v0`: "g0v0",
+		"plain":            "plain",
+	} {
+		if got := syncBaseName(in); got != want {
+			t.Errorf("syncBaseName(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestSyncRunFlow(t *testing.T) {
 	fake := newFakeBackend()
 	fake.clients = []appsvc.LibraryCard{{ForkID: "lazer"}, {ForkID: "delta"}}
