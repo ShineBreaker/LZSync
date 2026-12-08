@@ -450,9 +450,12 @@ func TestSyncRunFlow(t *testing.T) {
 	if len(fake.committed) != 1 || fake.committed[0] != "r1" {
 		t.Fatalf("committed=%v", fake.committed)
 	}
-	hasExact(t, tt, "✓ 3")
-	if tt.HasExactText("+3") || tt.HasText("新增 2") || tt.HasExactText("取消") {
+	hasExact(t, tt, "✓ 3", "新增 2 · 更新 1 · 跳过 4")
+	if tt.HasExactText("+3") || tt.HasExactText("新增 2") || tt.HasExactText("取消") {
 		t.Errorf("完成态：%v", tt.Texts())
+	}
+	if !tt.HasText("同步完成：写入 3 项") {
+		t.Errorf("完成态应弹出写入完成提示：%v", tt.Texts())
 	}
 	if main := hubMain(t, tt, "同步"); main.Disabled {
 		t.Errorf("完成后「同步」应可点")
@@ -662,6 +665,9 @@ func TestSyncInbox(t *testing.T) {
 	st := a.State
 	settle(t, tt, func() bool { return len(st.Inbox.Peek()) == 2 && tt.HasExactText("待处理 2") })
 	hasExact(t, tt, "谱面集", "Suna no Wakusei", "Demo")
+	if cb, ok := tt.AccessByRole(ui.RoleCheckBox, "Suna no Wakusei"); !ok || cb.Bounds.W > 40 {
+		t.Fatalf("复选框不应渲染可见标题文本：ok=%v bounds=%+v", ok, cb.Bounds)
+	}
 	if fake.called("UnitConflict") != 0 {
 		t.Fatalf("未展开不该取详情")
 	}
@@ -691,10 +697,10 @@ func TestSyncInbox(t *testing.T) {
 	if _, ok := staged(hub.KindBeatmapSet, "k1"); ok || tt.Checked("Suna no Wakusei") || tt.HasExactText("2025.1") {
 		t.Fatalf("取消勾选：%v ok=%v", tt.Texts(), ok)
 	}
-	// 勾选 → 以中枢为准（select）
+	// 勾选冲突行 → 默认以基准端（delta）为准入暂存
 	clickRole(t, tt, ui.RoleCheckBox, "Suna no Wakusei")
-	if e, ok := staged(hub.KindBeatmapSet, "k1"); !ok || e.Action != StageSelect || !tt.Checked("Suna no Wakusei") {
-		t.Fatalf("勾选：%+v %v", e, ok)
+	if e, ok := staged(hub.KindBeatmapSet, "k1"); !ok || e.Action != StageWinner || e.Winner != "delta" || !tt.Checked("Suna no Wakusei") {
+		t.Fatalf("勾选冲突行应默认取基准端：%+v %v", e, ok)
 	}
 	// 再展开：详情已缓存（不重取）→ 「保留差异」
 	if err := tt.Click("谱面集 Suna no Wakusei"); err != nil {

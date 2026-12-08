@@ -67,8 +67,10 @@ type settingsPage struct {
 func SettingsView(a *AppState) {
 	c := ui.Current()
 	page := &settingsPage{}
+	saver := &advSaver{} // 页面存活期唯一，高级项与日志区调试开关共用工作副本与串行落盘
 	snap := ui.NewSignal[*settingsSnapshot](nil)
 	adv := ui.NewSignal[*appsvc.AdvancedSettings](nil)
+	debugLog := ui.NewSignal(false)
 	logs := ui.NewSignalFunc([]string{}, slices.Equal[[]string])
 	lang := ui.NewSignal(langLabel(a.Lang.Peek()))
 
@@ -82,7 +84,7 @@ func SettingsView(a *AppState) {
 		a.Data.Get()
 		page.gen++
 		loadSettings(c, a, snap, page, page.gen)
-		loadAdvanced(c, a, adv, page, page.gen)
+		loadAdvanced(c, a, adv, debugLog, saver, page, page.gen)
 		loadLogs(c, a, logs, page)
 	})
 
@@ -90,8 +92,8 @@ func SettingsView(a *AppState) {
 		ui.Column().Style(setPane).Children(func() {
 			ui.Text(func() string { return T(a.Lang.Get(), "set.title") }).Style(TitleText)
 			basicsSection(c, a, lang, snap)
-			advancedSection(c, a, snap, adv)
-			logsSection(c, a, logs, page)
+			advancedSection(c, a, snap, adv, saver)
+			logsSection(c, a, snap, adv, debugLog, logs, page, saver)
 		})
 	})
 }
@@ -130,7 +132,7 @@ func loadSettings(c *ui.Context, a *AppState, sig *ui.Signal[*settingsSnapshot],
 }
 
 // loadAdvanced 取高级项；失败只 toast（基础行照常可用）。
-func loadAdvanced(c *ui.Context, a *AppState, sig *ui.Signal[*appsvc.AdvancedSettings], page *settingsPage, gen uint64) {
+func loadAdvanced(c *ui.Context, a *AppState, sig *ui.Signal[*appsvc.AdvancedSettings], debugLog *ui.Signal[bool], saver *advSaver, page *settingsPage, gen uint64) {
 	Go(c, func() (*appsvc.AdvancedSettings, error) {
 		v, err := a.Backend.Advanced()
 		return &v, err
@@ -142,15 +144,17 @@ func loadAdvanced(c *ui.Context, a *AppState, sig *ui.Signal[*appsvc.AdvancedSet
 			a.Toast(c, ToastErr, err.Error())
 			return
 		}
+		saver.seed(*v)
+		debugLog.Set(v.DebugLog)
 		sig.Set(v)
 	})
 }
 
-// loadLogs 取日志尾部（200 行）：首屏与刷新按钮共用，各自占一代（旧结果丢弃）。
+// loadLogs 取日志尾部（500 行）：首屏与刷新按钮共用，各自占一代（旧结果丢弃）。
 func loadLogs(c *ui.Context, a *AppState, sig *ui.Signal[[]string], page *settingsPage) {
 	page.logsGen++
 	gen := page.logsGen
-	Go(c, func() ([]string, error) { return a.Backend.Logs(200) }, func(lines []string, err error) {
+	Go(c, func() ([]string, error) { return a.Backend.Logs(500) }, func(lines []string, err error) {
 		if gen != page.logsGen {
 			return
 		}
@@ -244,8 +248,7 @@ func basicRows(c *ui.Context, a *AppState, snap *settingsSnapshot) {
 // ---------- 高级行 ----------
 
 // advancedSection 高级项：就地编辑、改动即保存（design §6.4）。
-func advancedSection(c *ui.Context, a *AppState, snap *ui.Signal[*settingsSnapshot], adv *ui.Signal[*appsvc.AdvancedSettings]) {
-	saver := &advSaver{} // 页面存活期唯一，不随 Dynamic 重建
+func advancedSection(c *ui.Context, a *AppState, snap *ui.Signal[*settingsSnapshot], adv *ui.Signal[*appsvc.AdvancedSettings], saver *advSaver) {
 	ui.Column().Style(s.Gap(8)).Children(func() {
 		SectionTitle(langText(a, "set.advanced"))
 		ui.Dynamic(func() {
@@ -262,15 +265,11 @@ func advancedSection(c *ui.Context, a *AppState, snap *ui.Signal[*settingsSnapsh
 	})
 }
 
-// advancedRows 高级行本体；save 改工作副本后即存（改动即时生效，成功 toast「已保存」），
+// advancedRows 高级行本体；save 改共享工作副本后即存（改动即时生效，成功 toast「已保存」），
 // 落盘经 saver 串行。
 func advancedRows(c *ui.Context, a *AppState, adv *appsvc.AdvancedSettings, forks []string, saver *advSaver) {
-	// work 是页面里的工作副本（settings.ts 就地改同一对象）：每次保存从它深拷一份
-	// 交出去，既有改动累积下来，也不让后端持有页面里还在改的 map/slice。
-	work := advancedSettingsCopy(*adv)
 	save := func(mutate func(*appsvc.AdvancedSettings)) {
-		mutate(&work)
-		saver.save(c, a, advancedSettingsCopy(work))
+		saver.mutate(c, a, mutate)
 	}
 
 	ui.Column().Style(setCard).Children(func() {
@@ -298,11 +297,25 @@ func advancedSettingsCopy(v appsvc.AdvancedSettings) appsvc.AdvancedSettings {
 }
 
 // advSaver 串行落盘 SetAdvanced：同一时刻只有一个写在途；在途期间的新改动只留最新一份
-// （每次都是整份快照，中间值不必落盘），前一个回来再发。否则两个写并发竞争，后端
-// 可能以旧值覆盖新值。
+// （每次都是整份快照，中间值不必落盘），前一个回来再发。共享 work 副本保证高级区与日志区
+// 调试开关并发修改时互不覆盖。
 type advSaver struct {
 	saving  bool
+	work    *appsvc.AdvancedSettings
 	pending *appsvc.AdvancedSettings
+}
+
+func (q *advSaver) seed(v appsvc.AdvancedSettings) {
+	cp := advancedSettingsCopy(v)
+	q.work = &cp
+}
+
+func (q *advSaver) mutate(c *ui.Context, a *AppState, fn func(*appsvc.AdvancedSettings)) {
+	if q.work == nil {
+		return
+	}
+	fn(q.work)
+	q.save(c, a, advancedSettingsCopy(*q.work))
 }
 
 func (q *advSaver) save(c *ui.Context, a *AppState, next appsvc.AdvancedSettings) {
@@ -474,15 +487,55 @@ func iniKeysRow(a *AppState, adv *appsvc.AdvancedSettings, save func(func(*appsv
 
 // ---------- 日志 ----------
 
-// logsSection 日志尾部 200 行：手动刷新，空则「暂无日志」。
-func logsSection(c *ui.Context, a *AppState, logs *ui.Signal[[]string], page *settingsPage) {
+// logsSection 日志尾部 500 行：调试级别开关 + 复制 + 手动刷新 + 日志文件路径，空则「暂无日志」。
+func logsSection(c *ui.Context, a *AppState, snap *ui.Signal[*settingsSnapshot],
+	adv *ui.Signal[*appsvc.AdvancedSettings], debugLog *ui.Signal[bool], logs *ui.Signal[[]string], page *settingsPage, saver *advSaver) {
 	ui.Column().Style(s.Gap(8), s.Align(s.Stretch)).Children(func() {
-		ui.Row().Style(s.Align(s.Center)).Children(func() {
+		ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
 			SectionTitle(langText(a, "set.logs"))
 			ui.Spacer()
+			ui.Show(func() bool { return adv.Get() != nil }, func() {
+				Chip(langText(a, "set.logs.debug"), nil, false, s.Cursor(s.CursorPointer), s.Dynamic(func() s.Attr {
+					if debugLog.Get() {
+						return chipOn
+					}
+					return chipOff
+				})).Role(ui.RoleSwitch).Checked(debugLog).Label(langText(a, "set.logs.debug")).OnClick(func() {
+					next := !debugLog.Peek()
+					debugLog.Set(next)
+					saver.mutate(c, a, func(x *appsvc.AdvancedSettings) { x.DebugLog = next })
+				})
+			})
+			ui.Button(langText(a, "set.logs.copy")).Style(BtnStyle, BtnSmall).
+				Disabled(func() bool { return len(logs.Get()) == 0 }).
+				OnClick(func() {
+					text := strings.Join(logs.Peek(), "\n")
+					if text == "" {
+						return
+					}
+					c.WriteClipboardThen(text, func(err error) {
+						if err != nil {
+							a.Toast(c, ToastErr, err.Error())
+							return
+						}
+						a.Toast(c, ToastOK, T(a.Lang.Get(), "set.logs.copied"))
+					})
+				})
 			ui.Button(langText(a, "set.logs.refresh")).Style(BtnStyle, BtnSmall).OnClick(func() {
 				loadLogs(c, a, logs, page)
 			})
+		})
+		ui.Show(func() bool {
+			s := snap.Get()
+			return s != nil && s.info.LogFilePath != ""
+		}, func() {
+			ui.Text(func() string {
+				s := snap.Get()
+				if s == nil || s.info.LogFilePath == "" {
+					return ""
+				}
+				return T(a.Lang.Get(), "set.logs.file") + ": " + s.info.LogFilePath
+			}).Style(setLogText, s.MaxLines(1), s.SingleLine(true))
 		})
 		ui.ScrollView().Style(setLog).Children(func() {
 			ui.Show(func() bool { return len(logs.Get()) > 0 }, func() {

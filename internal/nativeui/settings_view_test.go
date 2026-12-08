@@ -305,6 +305,7 @@ func TestSettingsAdvancedSavesSerialized(t *testing.T) {
 func TestSettingsLogs(t *testing.T) {
 	fake := newFakeBackend()
 	fake.settings = fakeSettings()
+	fake.settings.LogFilePath = "/tmp/lzsync/logs/lzsync-20261208.log"
 	fake.scope = fakeScope()
 	tt, _ := newSettingsTester(t, fake)
 
@@ -315,6 +316,23 @@ func TestSettingsLogs(t *testing.T) {
 	// 最小窗口 720×480：日志区在折叠线之下，滚动页面才够到。
 	tt.Resize(720, 480)
 	tt.Scroll(ui.Point{X: 400, Y: 240}, 0, 800)
+
+	if !tt.HasText("/tmp/lzsync/logs/lzsync-20261208.log") {
+		t.Errorf("应展示日志文件路径：%v", tt.Texts())
+	}
+
+	// 调试日志开关：点击即经 SetAdvanced 持久化，且不覆盖已有高级设置
+	wantKeep := fake.advanced.BackupKeep
+	if err := tt.Click("调试日志"); err != nil {
+		t.Fatalf("点调试日志开关: %v", err)
+	}
+	settle(t, tt, func() bool { return fake.called("SetAdvanced") == 1 })
+	fake.mu.Lock()
+	saved := fake.advanced
+	fake.mu.Unlock()
+	if !saved.DebugLog || saved.BackupKeep != wantKeep {
+		t.Fatalf("调试日志开关保存异常：%+v", saved)
+	}
 
 	fake.mu.Lock()
 	fake.logs = []string{"boot: hub opened", "collect: 3 forks"}
@@ -330,6 +348,17 @@ func TestSettingsLogs(t *testing.T) {
 	}
 	if tt.HasExactText("暂无日志") {
 		t.Errorf("有日志时仍显示空态：%v", tt.Texts())
+	}
+
+	// 复制日志到剪贴板并弹反馈提示
+	if err := tt.Click("复制"); err != nil {
+		t.Fatalf("点复制: %v", err)
+	}
+	if got := tt.Clipboard(); got != "boot: hub opened\ncollect: 3 forks" {
+		t.Errorf("剪贴板内容 = %q", got)
+	}
+	if !tt.HasText("日志已复制") {
+		t.Errorf("复制后应弹提示：%v", tt.Texts())
 	}
 	assertClean(t, tt)
 }

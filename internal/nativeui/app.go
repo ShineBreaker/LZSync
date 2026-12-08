@@ -7,6 +7,7 @@ package nativeui
 import (
 	"log"
 	"strconv"
+	"strings"
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
@@ -68,6 +69,7 @@ func (a *App) View() {
 	c := ui.Current()
 	st := a.State
 	c.SetTheme(DarkTheme())
+	installToastViewport(st)
 	off := st.Backend.OnProgress(func(ev appsvc.ProgressEvent) {
 		c.Post(func() { st.Run.HandleProgress(ev) })
 	})
@@ -165,15 +167,60 @@ func navCount(st *AppState, kind string) {
 }
 
 // barShell 暂存条外壳（#staged-bar：胶囊、强描边、投影）。
-var barShell = s.Of(s.Align(s.Center), s.Gap(12), s.Padding(8, 8, 8, 16), s.Background(ColorHover),
+var barShell = s.Of(s.Align(s.Center), s.Gap(10), s.Padding(8, 10, 8, 16), s.Background(ColorHover),
 	s.BorderWidth(1), s.BorderColor(ColorBorderStrong), s.Radius(22),
 	s.Shadow(s.BoxShadow{Y: 8, Blur: 24, Color: s.RGBA(0, 0, 0, 0.45)}))
+
+// barStatusStyle 暂存条内实时阶段 / 目标摘要小字。
+var barStatusStyle = s.Of(s.FontSize(11), s.TextColor(ColorTextMid), s.MaxWidth(260), s.MaxLines(1), s.SingleLine(true))
+
+// toastCardStyle 右下角提示卡样式（避免与底部居中暂存条重叠，ui-spec §7）。
+var toastCardStyle = s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(10),
+	s.Padding(10, 12, 10, 10), s.Radius(10), s.MaxWidth(420),
+	s.Background(ColorHover), s.BorderWidth(1), s.BorderColor(ColorBorderStrong),
+	s.Shadow(s.BoxShadow{Y: 6, Blur: 20, Color: s.RGBA(0, 0, 0, 0.45)}))
+
+// installToastViewport 右下角自定义提示层：按级别区分语义色条与边框，带显式关闭按钮，
+// 永不遮挡底部居中的暂存条。
+func installToastViewport(st *AppState) {
+	ui.ToastViewportBase(func(v ui.Element) {
+		v.Style(s.Position(s.Absolute), s.Right(16), s.Bottom(16), s.Gap(8), s.Align(s.End))
+	}, func(t ui.ToastParts) {
+		accent := ColorBrand
+		border := ColorBorderStrong
+		titleColor := ColorTextHi
+		switch t.Type {
+		case "error":
+			accent, border, titleColor = ColorDanger, ColorDanger.Alpha(0.7), ColorDanger
+		case "warn":
+			accent, border, titleColor = ColorWarn, ColorWarn.Alpha(0.7), ColorWarn
+		case "ok":
+			accent, border = ColorOk, ColorOk.Alpha(0.6)
+		}
+		t.Root.Style(toastCardStyle, s.BorderColor(border))
+		ui.Box().Style(s.Width(3), s.MinHeight(18), s.AlignSelf(s.Stretch), s.Radius(2), s.Background(accent))
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+			ui.Text(t.Title).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(titleColor), s.MaxLines(2))
+			if t.Description != "" {
+				ui.Text(t.Description).Style(s.FontSize(11), s.TextColor(ColorTextMid), s.MaxLines(4))
+			}
+		})
+		if t.Action != "" {
+			t.ActionButton().Style(BtnStyle, BtnSmall).Children(func() { ui.Text(t.Action) })
+		}
+		t.CloseButton().Style(s.Padding(4), s.Radius(6), s.TextColor(ColorTextLow),
+			s.Hover(s.Background(ColorCard), s.TextColor(ColorTextHi))).
+			Label(func() string { return T(st.Lang.Get(), "btn.close") }).
+			Children(func() { ui.Icon(IconX) })
+	})
+}
 
 // doneFlash 闪示文字（.done-flash：成功色粗体）。
 var doneFlash = s.Of(s.FontSize(13), s.FontWeight(s.Bold), s.TextColor(ColorOk))
 
 // stagedBar 底部居中暂存条（main.ts paintBar）：完成闪示「✓ N」→ 暂存非空显示
-// 「已选 N」+ 主按钮（按相位：同步 / 写入 N 项 / 已是最新 / 写入中…）+ ✕ 清空。
+// 「已选 N」+ 实时进度 / 目标预览摘要 + 主按钮（同步 / 拉取中… / 写入 N 项 / 已是最新 / 写入中…）
+// + ✕（运行或预演中取消当前轮，空闲时清空暂存）。
 // 外层绝对定位容器通栏、底部 12、居中，PassThrough 让指针穿过（CSS pointer-events: none）：
 // 只有条本身拦截点击。
 func stagedBar(c *ui.Context, st *AppState) {
@@ -187,19 +234,74 @@ func stagedBar(c *ui.Context, st *AppState) {
 		}, func() {
 			ui.Show(func() bool { return st.Staged.Len() > 0 }, func() {
 				ui.Row().Style(barShell).Children(func() {
+					ui.Show(func() bool {
+						p := st.Run.Phase.Get()
+						return p == RunPreparing || p == RunCommitting
+					}, func() { StatusSpinner() })
 					ui.Text(func() string { return T(st.Lang.Get(), "bar.staged", st.Staged.Len()) }).
-						Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(ColorTextHi))
+						Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(ColorTextHi), s.NoShrink(true))
+					ui.Show(func() bool { return barHintText(st) != "" }, func() {
+						ui.Text(func() string { return barHintText(st) }).Style(barStatusStyle)
+					})
 					barGo(c, st)
-					IconButton(IconX, "✕").OnClick(func() { st.Staged.Clear() })
+					IconButton(IconX, "✕").
+						Tooltip(func() string {
+							if barCancelRun(st) {
+								return T(st.Lang.Get(), "btn.cancel")
+							}
+							return T(st.Lang.Get(), "btn.close")
+						}).
+						OnClick(func() {
+							if barCancelRunPeek(st) {
+								st.Run.Cancel(c, st)
+								return
+							}
+							st.Staged.Clear()
+						})
 				})
 			})
 		})
 	})
 }
 
+// barCancelRun 运行中或勾选轮就绪时，暂存条 ✕ 取消当前轮（保住用户的勾选列表）。
+func barCancelRun(st *AppState) bool {
+	p := st.Run.Phase.Get()
+	return p == RunPreparing || p == RunCommitting || (p == RunReady && st.Run.Source.Get() == RunSelection)
+}
+
+func barCancelRunPeek(st *AppState) bool {
+	p := st.Run.Phase.Peek()
+	return p == RunPreparing || p == RunCommitting || (p == RunReady && st.Run.Source.Peek() == RunSelection)
+}
+
+// barHintText 暂存条次要状态文字：拉取 / 写入中显示实时阶段，勾选轮就绪时显示逐端 +N 摘要。
+func barHintText(st *AppState) string {
+	switch st.Run.Phase.Get() {
+	case RunPreparing, RunCommitting:
+		return st.Run.Status.Get()
+	case RunReady:
+		if st.Run.Source.Get() != RunSelection || st.Run.Total.Get() == 0 {
+			return ""
+		}
+		p := st.Run.Preview.Get()
+		if p == nil {
+			return ""
+		}
+		var parts []string
+		for _, t := range p.Targets {
+			if t.Items > 0 {
+				parts = append(parts, t.ForkID+" +"+strconv.Itoa(t.Items))
+			}
+		}
+		return strings.Join(parts, " · ")
+	}
+	return ""
+}
+
 // barGo 暂存条主按钮（paintBar 的 phase 分支，全部绑定）：ready+勾选轮+有项 → 「写入 N 项」
 // 确认；ready+勾选轮+0 项 → 「已是最新」（成功色、禁用）；ready+全量轮 → 「同步」禁用
-// （确认在库卡）；preparing/committing → 「写入中…」禁用；其余 → 「同步」跑暂存。
+// （确认在库卡）；preparing → 「拉取中…」禁用；committing → 「写入中…」禁用；其余 → 「同步」跑暂存。
 func barGo(c *ui.Context, st *AppState) {
 	ui.Button(func() string { return barGoLabel(st) }).Style(s.Dynamic(func() s.Attr {
 		if barGoUptodate(st) {
@@ -245,7 +347,9 @@ func barGoLabel(st *AppState) string {
 		case barGoUptodate(st):
 			return T(lang, "btn.uptodate")
 		}
-	case RunPreparing, RunCommitting:
+	case RunPreparing:
+		return T(lang, "btn.pulling")
+	case RunCommitting:
 		return T(lang, "btn.writing")
 	}
 	return T(lang, "btn.sync")

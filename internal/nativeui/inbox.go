@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"lzsync/internal/hub"
+	"lzsync/internal/logbuf"
 )
 
 // InboxMode 收件箱行类型。
@@ -99,7 +100,11 @@ func refreshInbox(c *ui.Context, st *AppState) {
 	st.inboxGen++
 	gen := st.inboxGen
 	Go(c, func() ([]InboxItem, error) { return LoadInbox(st.Backend) }, func(items []InboxItem, err error) {
-		if gen != st.inboxGen || err != nil {
+		if gen != st.inboxGen {
+			return
+		}
+		if err != nil {
+			logbuf.Warnf("ui: 刷新待处理列表失败：%v", err)
 			return
 		}
 		st.Inbox.Set(items)
@@ -111,7 +116,11 @@ func refreshCounts(c *ui.Context, st *AppState) {
 	st.countsGen++
 	gen := st.countsGen
 	Go(c, func() (map[string]int, error) { return st.Backend.HubCounts() }, func(m map[string]int, err error) {
-		if gen != st.countsGen || err != nil {
+		if gen != st.countsGen {
+			return
+		}
+		if err != nil {
+			logbuf.Warnf("ui: 刷新库计数失败：%v", err)
 			return
 		}
 		st.Counts.Set(m)

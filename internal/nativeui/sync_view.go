@@ -769,8 +769,21 @@ func hubCard(a *AppState, data *ui.Signal[*syncData]) {
 				sectionChip(a, data, t)
 			})
 		})
+		ui.Show(func() bool {
+			p := a.Run.Phase.Get()
+			return (p == RunPreparing || p == RunCommitting) && a.Run.Status.Get() != ""
+		}, func() {
+			ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center), s.Padding(6, 10),
+				s.Background(ColorBase), s.BorderWidth(1), s.BorderColor(ColorBorder), s.Radius(8)).Children(func() {
+				StatusSpinner()
+				ui.Text(a.Run.Status).Style(s.FontSize(11), s.TextColor(ColorTextMid), s.Grow(1), s.MinWidth(0), s.MaxLines(1), s.SingleLine(true))
+			})
+		})
 		ui.Show(func() bool { return a.Run.Phase.Get() == RunReady && a.Run.Preview.Get() != nil }, func() {
 			runSummary(a)
+		})
+		ui.Show(func() bool { return a.Run.Phase.Get() == RunDone && a.Run.Report.Get() != nil }, func() {
+			runDoneSummary(a)
 		})
 		hubButtons(a, data)
 	})
@@ -825,6 +838,77 @@ func runSummary(a *AppState) {
 		})
 		syncSummaryNote(a, "run.unsupported", func(p *appsvc.RunPreview) int { return p.Pending.Unsupported })
 		syncSummaryNote(a, "run.runningSkipped", func(p *appsvc.RunPreview) int { return len(p.Skipped) })
+		ui.For(func() []appsvc.RunSkippedFork {
+			if p := a.Run.Preview.Get(); p != nil {
+				return p.Skipped
+			}
+			return nil
+		}, func(sk appsvc.RunSkippedFork) string { return sk.ForkID + "|" + sk.Reason }, func(sk appsvc.RunSkippedFork) {
+			clr := ColorDanger
+			if strings.HasPrefix(sk.Reason, "游戏运行中") {
+				clr = ColorWarn
+			}
+			ui.Text(sk.ForkID + ": " + TrBackend(sk.Reason)).Style(s.FontSize(11), s.TextColor(clr), s.MaxLines(2))
+		})
+	})
+}
+
+// runDoneSummary 本轮完成摘要：逐端展示写入结果 / 跳过原因 / 报错详情，避免完成后无动静。
+func runDoneSummary(a *AppState) {
+	ui.Column().Style(syncSummaryStyle, s.Gap(4)).Children(func() {
+		ui.For(func() []appsvc.ForkRunReport {
+			if r := a.Run.Report.Get(); r != nil {
+				return r.Forks
+			}
+			return nil
+		}, func(fr appsvc.ForkRunReport) string { return fr.ForkID }, func(fr appsvc.ForkRunReport) {
+			switch {
+			case fr.Error != "":
+				ui.Column().Style(s.Gap(1)).Children(func() {
+					ui.Text(func() string { return fr.ForkID + " · " + T(a.Lang.Get(), "run.failed") }).
+						Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(ColorDanger))
+					ui.Text(TrBackend(fr.Error)).Style(s.FontSize(11), s.TextColor(ColorDanger), s.MaxLines(2))
+				})
+			case fr.Skipped:
+				ui.Column().Style(s.Gap(1)).Children(func() {
+					ui.Text(func() string { return fr.ForkID + " · " + T(a.Lang.Get(), "run.skippedFork") }).
+						Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(ColorWarn))
+					if fr.SkipReason != "" {
+						ui.Text(TrBackend(fr.SkipReason)).Style(s.FontSize(11), s.TextColor(ColorWarn), s.MaxLines(2))
+					}
+				})
+			case fr.Deploy != nil:
+				created, updated, skipped := 0, 0, 0
+				for _, it := range fr.Deploy.Applied {
+					if it.Action == "create" {
+						created++
+					} else {
+						updated++
+					}
+				}
+				for _, st := range fr.Deploy.Skipped {
+					skipped += st.Count
+				}
+				ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+					ui.Text(fr.ForkID).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(ColorOk))
+					ui.Text(func() string {
+						lang := a.Lang.Get()
+						return T(lang, "result.created", created) + " · " + T(lang, "result.updated", updated) + " · " + T(lang, "result.skipped", skipped)
+					}).Style(syncCountStyle)
+				})
+			}
+		})
+		ui.Show(func() bool {
+			r := a.Run.Report.Get()
+			return r != nil && r.BaselineError != ""
+		}, func() {
+			ui.Text(func() string {
+				if r := a.Run.Report.Get(); r != nil {
+					return TrBackend(r.BaselineError)
+				}
+				return ""
+			}).Style(s.FontSize(11), s.TextColor(ColorDanger), s.MaxLines(2))
+		})
 	})
 }
 
@@ -1002,13 +1086,17 @@ func inboxRow(a *AppState, it InboxItem) {
 		}).Children(func() {
 		ui.Row().Style(s.Gap(10), s.Align(s.Center), s.Padding(9, 14, 9, 0)).Children(func() {
 			ui.Box().Style(s.Width(3), s.AlignSelf(s.Stretch), s.Radius(2), s.MarginLeft(1), s.Background(bar))
-			ui.Checkbox(checked, it.Label).Style(s.MarginLeft(12)).OnChange(func() {
+			ui.Checkbox(checked, "").Label(it.Label).Style(s.MarginLeft(12)).OnChange(func() {
 				if !checked.Peek() {
 					a.Staged.Remove(it.Kind, it.ContentKey)
 					return
 				}
-				if e, ok := a.Staged.Get(it.Kind, it.ContentKey); ok && e.Action == StageWinner {
-					a.Staged.Put(e) // 已拍板 winner：保持
+				if e, ok := a.Staged.Get(it.Kind, it.ContentKey); ok && e.Action != StageSelect {
+					a.Staged.Put(e) // 已拍板（winner/keep/reject）：保持
+					return
+				}
+				if it.Mode == InboxConflict && it.BaselineFork != "" {
+					a.Staged.Put(StagedEntry{Kind: it.Kind, ContentKey: it.ContentKey, Label: it.Label, Action: StageWinner, Winner: it.BaselineFork})
 					return
 				}
 				a.Staged.Put(StagedEntry{Kind: it.Kind, ContentKey: it.ContentKey, Label: it.Label, Action: StageSelect})

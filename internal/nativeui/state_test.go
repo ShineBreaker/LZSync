@@ -675,10 +675,13 @@ func TestHandleProgress(t *testing.T) {
 		t.Fatal("idle 时不应记进度")
 	}
 	r.Phase.Set(RunPreparing)
-	// 全局事件（ForkID 空）忽略
-	r.HandleProgress(appsvc.ProgressEvent{Stage: "project", ForkID: "", Current: 10, Total: 10})
+	// 全局事件（ForkID 空）更新实时状态文字但不改轨道
+	r.HandleProgress(appsvc.ProgressEvent{Stage: "project", ForkID: "", Current: 10, Total: 10, Message: "正在汇总"})
 	if len(r.Lanes.Peek()) != 0 {
-		t.Fatal("全局事件应忽略")
+		t.Fatal("全局事件不应改轨道")
+	}
+	if r.Status.Peek() != "正在汇总" {
+		t.Fatalf("全局事件应更新 Status：%q", r.Status.Peek())
 	}
 	// 未知阶段忽略
 	r.HandleProgress(appsvc.ProgressEvent{Stage: "zzz", ForkID: "delta", Current: 10, Total: 10})
@@ -716,4 +719,42 @@ func TestHandleProgress(t *testing.T) {
 	if !near(lane("g0v0").Write, 1) {
 		t.Fatalf("lane g0v0 = %+v", lane("g0v0"))
 	}
+}
+
+func TestRunStateZeroItemsFeedbackReasons(t *testing.T) {
+	// 1) 端被跳过导致 0 项 → 明确提示跳过原因，不静默回空闲
+	fake := newFakeBackend()
+	fake.preview = appsvc.RunPreview{
+		RunID:   "r-skip-fork",
+		Skipped: []appsvc.RunSkippedFork{{ForkID: "lazer", Reason: "打开库失败: permission denied"}},
+	}
+	tt, c := ctxView(t)
+	st := NewAppState(fake, 0)
+	st.Run.StartAll(c, st)
+	settle(t, tt, func() bool { return st.Run.Phase.Peek() == RunReady })
+	if !tt.HasText("无可写入项（1 端被跳过）") || !tt.HasText("permission denied") {
+		t.Fatalf("跳过端 0 项应提示具体原因：%v", tt.Texts())
+	}
+	tt.Advance(2100 * time.Millisecond)
+
+	// 2) 所选项全被跳过导致 0 项 → 提示跳过项数
+	fake.preview = appsvc.RunPreview{
+		RunID:   "r-skip-items",
+		Targets: []appsvc.RunTargetPreview{{ForkID: "delta", Items: 0, Breakdown: map[string]int{"beatmap_set|skip": 4}}},
+	}
+	st.Run.StartAll(c, st)
+	settle(t, tt, func() bool { return st.Run.Phase.Peek() == RunReady })
+	if !tt.HasText("无可写入项（跳过 4 项）") {
+		t.Fatalf("跳过项 0 项应提示跳过项数：%v", tt.Texts())
+	}
+	tt.Advance(2100 * time.Millisecond)
+
+	// 3) 真正已是最新 → 明确提示已是最新
+	fake.preview = appsvc.RunPreview{RunID: "r-clean"}
+	st.Run.StartAll(c, st)
+	settle(t, tt, func() bool { return st.Run.Phase.Peek() == RunReady })
+	if !tt.HasText("已是最新，无需写入") {
+		t.Fatalf("0 项无跳过应提示已是最新：%v", tt.Texts())
+	}
+	assertClean(t, tt)
 }

@@ -185,16 +185,25 @@ func TestAppStagedBar(t *testing.T) {
 		t.Fatalf("闪示后应消失：phase=%v texts=%v", st.Run.Phase.Peek(), tt.Texts())
 	}
 
-	// 勾选轮：ready 时按钮变「写入 1 项」且可点确认；preparing 时「写入中…」禁用
+	// 勾选轮：preparing 时「拉取中…」禁用；ready 时按钮变「写入 1 项」+ 目标摘要「delta +1」；
+	// ready 时点 ✕ 仅取消预览、不清空暂存；再次起步确认写入完成。
 	st.Staged.Put(StagedEntry{Kind: hub.KindBeatmapSet, ContentKey: "a", Action: StageWinner, Winner: "delta"})
 	st.Run.StartStaged(c, st)
-	if !tt.HasExactText("写入中…") {
+	if !tt.HasExactText("拉取中…") {
 		t.Fatalf("起步后：%v", tt.Texts())
 	}
 	settle(t, tt, func() bool { return st.Run.Phase.Peek() == RunReady })
-	if !tt.HasExactText("写入 1 项") || tt.HasExactText("写入中…") {
+	if !tt.HasExactText("写入 1 项") || !tt.HasExactText("delta +1") || tt.HasExactText("拉取中…") {
 		t.Fatalf("ready 态：%v", tt.Texts())
 	}
+	if err := tt.Click("✕"); err != nil {
+		t.Fatalf("ready 态点 ✕ 取消预览: %v", err)
+	}
+	if st.Run.Phase.Peek() != RunIdle || st.Staged.Len() != 1 {
+		t.Fatalf("ready 态 ✕ 应仅取消预览不清空暂存：phase=%v staged=%d", st.Run.Phase.Peek(), st.Staged.Len())
+	}
+	st.Run.StartStaged(c, st)
+	settle(t, tt, func() bool { return st.Run.Phase.Peek() == RunReady })
 	if err := tt.Click("写入 1 项"); err != nil {
 		t.Fatal(err)
 	}
@@ -205,6 +214,42 @@ func TestAppStagedBar(t *testing.T) {
 	tt.Advance(1900 * time.Millisecond)
 	if st.Staged.Len() != 0 || st.Run.Phase.Peek() != RunIdle {
 		t.Fatalf("完成后 staged=%d phase=%v", st.Staged.Len(), st.Run.Phase.Peek())
+	}
+	assertClean(t, tt)
+}
+
+func TestAppStagedBarLiveProgressAndCommitError(t *testing.T) {
+	fake := newFakeBackend()
+	fake.preview = appsvc.RunPreview{RunID: "r-err", Targets: []appsvc.RunTargetPreview{{ForkID: "delta", Items: 1}}}
+	fake.report = appsvc.RunReport{
+		Forks: []appsvc.ForkRunReport{{ForkID: "delta", Target: true, Error: "磁盘已满"}},
+	}
+	a := New(fake, Options{})
+	var c *ui.Context
+	tt := ui.NewTester(func() { c = ui.Current(); a.View() }, 1080, 720)
+	settle(t, tt, func() bool { return fake.called("HubCounts") == 1 })
+	st := a.State
+
+	st.Staged.Put(StagedEntry{Kind: hub.KindBeatmapSet, ContentKey: "a", Action: StageWinner, Winner: "lazer"})
+	fake.prepareGate = make(chan struct{})
+	st.Run.StartStaged(c, st)
+	// 拉取中实时进度文字显示在暂存条内
+	fake.hub.Emit(appsvc.ProgressEvent{Service: "run", Stage: "project", ForkID: "lazer", Current: 5, Total: 10, Message: "lazer · 只读投影：5/10"})
+	settle(t, tt, func() bool { return tt.HasExactText("lazer · 只读投影：5/10") })
+	close(fake.prepareGate)
+	settle(t, tt, func() bool { return st.Run.Phase.Peek() == RunReady })
+
+	// 确认写入 → 后端报告单端出错：弹错误提示，不假报「✓ 1」，不清空暂存，保留 RunDone 供查看。
+	if err := tt.Click("写入 1 项"); err != nil {
+		t.Fatal(err)
+	}
+	settle(t, tt, func() bool { return st.Run.Phase.Peek() == RunDone && tt.HasText("磁盘已满") })
+	if st.Run.DoneFlash.Peek() != 0 || tt.HasExactText("✓ 1") {
+		t.Fatalf("单端出错不应假报成功闪示：flash=%d texts=%v", st.Run.DoneFlash.Peek(), tt.Texts())
+	}
+	tt.Advance(2500 * time.Millisecond)
+	if st.Staged.Len() != 1 || st.Run.Phase.Peek() != RunDone {
+		t.Fatalf("单端出错应保留暂存与 RunDone 态：staged=%d phase=%v", st.Staged.Len(), st.Run.Phase.Peek())
 	}
 	assertClean(t, tt)
 }
