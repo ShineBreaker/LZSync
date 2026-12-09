@@ -33,15 +33,21 @@ func ctxView(t *testing.T) (*ui.Tester, *ui.Context) {
 }
 
 // settle 推帧直到 cond 成立：goroutine 侧的 Backend 调用经 c.Post 回来要等到下一帧。
+// 帧是虚拟时间、不耗真实时间，慢机器（CI 的 macOS runner）上固定帧数可能在 goroutine
+// 完成前就跑完，故按真实时间设上限并让出 CPU。
 func settle(t *testing.T, tt *ui.Tester, cond func() bool) {
 	t.Helper()
-	for i := 0; i < 200; i++ {
+	deadline := time.Now().Add(5 * time.Second)
+	for {
 		if cond() {
 			return
 		}
+		if time.Now().After(deadline) {
+			t.Fatal("5 秒内未就绪")
+		}
 		tt.Frame()
+		time.Sleep(time.Millisecond)
 	}
-	t.Fatal("200 帧内未就绪")
 }
 
 // assertClean Tester 的两条硬断言：无未跟踪读、无静态 Effect。

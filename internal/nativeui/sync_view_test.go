@@ -470,9 +470,10 @@ func TestSyncRunFlow(t *testing.T) {
 	if err := tt.Click("重续"); err != nil {
 		t.Fatal(err)
 	}
-	if st.Run.Phase.Peek() != RunPreparing || fake.called("PrepareRun") != 3 {
-		t.Fatalf("重续应重跑：phase=%v PrepareRun=%d", st.Run.Phase.Peek(), fake.called("PrepareRun"))
+	if st.Run.Phase.Peek() != RunPreparing {
+		t.Fatalf("重续应重跑：phase=%v", st.Run.Phase.Peek())
 	}
+	settle(t, tt, func() bool { return fake.called("PrepareRun") == 3 })
 	if tt.HasExactText("重续") || tt.HasExactText("✓ 3") {
 		t.Errorf("重跑后报告应消失：%v", tt.Texts())
 	}
