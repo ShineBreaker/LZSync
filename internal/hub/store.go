@@ -189,6 +189,32 @@ func (s *Store) LoadSkin(ctx context.Context, contentHash string) (Skin, Origin,
 	return sk, Origin{GUID: originGUID, Fork: originFork}, true, nil
 }
 
+// LoadBeatmapSet 按内容键读取谱面集 canonical 值及其来源声明。链上任意
+// 版本都可被读取——§0.3 基线判定决定投放的版本不必是链尾（HB1 的「当前
+// 版本」仅约束收集侧建链，不约束投放面取哪个版本）。
+// 不存在返回 (零值, Origin{}, false, nil)。
+func (s *Store) LoadBeatmapSet(ctx context.Context, contentHash string) (BeatmapSet, Origin, bool, error) {
+	var (
+		payload    string
+		originGUID string
+		originFork string
+	)
+	err := s.db.QueryRowContext(ctx,
+		`SELECT payload, origin_guid, origin_fork FROM beatmap_set WHERE content_hash=?`,
+		contentHash).Scan(&payload, &originGUID, &originFork)
+	if errors.Is(err, sql.ErrNoRows) {
+		return BeatmapSet{}, Origin{}, false, nil
+	}
+	if err != nil {
+		return BeatmapSet{}, Origin{}, false, fmt.Errorf("hub: 读谱面集 %q: %w", contentHash, err)
+	}
+	var bs BeatmapSet
+	if err := json.Unmarshal([]byte(payload), &bs); err != nil {
+		return BeatmapSet{}, Origin{}, false, fmt.Errorf("hub: 解码谱面集 %q payload: %w", contentHash, err)
+	}
+	return bs, Origin{GUID: originGUID, Fork: originFork}, true, nil
+}
+
 // LoadScore 按组合内容键 (BeatmapHash, Hash) 读取成绩 canonical 值及其
 // 来源声明（v2）。
 func (s *Store) LoadScore(ctx context.Context, beatmapHash, hash string) (Score, Origin, bool, error) {
