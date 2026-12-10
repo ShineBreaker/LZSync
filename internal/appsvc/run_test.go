@@ -5,7 +5,9 @@ package appsvc
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,8 +25,15 @@ import (
 )
 
 // newRunBackend 装配带 Files/Snapshots 的真实后端并注册两端 fixture。
-// aSeed/bSeed 各自播入 lazer / delta 库；角色随后由调用方调整。
+// aSeed/bSeed 各自播入 lazer / delta 库；角色随后由调用方调整。守卫不
+// 扫描进程（hermetic：不吃宿主机进程现场）。
 func newRunBackend(t testing.TB, aSeed, bSeed fixture.Seed) (*Backend, *hub.Store, forks.LibraryRef, forks.LibraryRef) {
+	t.Helper()
+	return newRunBackendWithGuard(t, aSeed, bSeed, guard.NewNoScanGuard())
+}
+
+// newRunBackendWithGuard 同 newRunBackend，进程守卫由调用方提供。
+func newRunBackendWithGuard(t testing.TB, aSeed, bSeed fixture.Seed, g *guard.Guard) (*Backend, *hub.Store, forks.LibraryRef, forks.LibraryRef) {
 	t.Helper()
 	if _, err := realmc.Load(); err != nil {
 		t.Skipf("native 库不可用，跳过编排集成测试: %v", err)
@@ -65,8 +74,9 @@ func newRunBackend(t testing.TB, aSeed, bSeed fixture.Seed) (*Backend, *hub.Stor
 	}
 	b, err := NewRealBackend(Deps{
 		Hub: h, Files: filestore.NewEngine(store), Snapshots: snaps,
-		Backups: mustBackups(t, filepath.Join(dir, "backups")),
-		Guard:   guard.NewNoScanGuard(), GameIni: iniStore, // hermetic：不吃宿主机进程现场
+		Backups:  mustBackups(t, filepath.Join(dir, "backups")),
+		Guard:    g,
+		GameIni:  iniStore,
 		DataRoot: dataRoot, DataDir: dir,
 	}, nil)
 	if err != nil {
@@ -1020,5 +1030,525 @@ func TestPrepareRunDecideInputErrorFails(t *testing.T) {
 	if _, err := b.Sync.PrepareRun(); err == nil ||
 		!strings.Contains(err.Error(), "三方判定") {
 		t.Fatalf("PrepareRun = %v，期望判定面报错", err)
+	}
+}
+
+// TestRunBaselineAdvancesToWrittenValue 写入成功的目标端，基线推进为
+// 写后重读的值（§0.4 步骤 7），而不是预演时的写前快照（缺席）。
+func TestRunBaselineAdvancesToWrittenValue(t *testing.T) {
+	aSeed := fixture.Seed{RulesetSettings: []fixture.SeedRulesetSetting{
+		{RulesetName: "osu", Variant: 0, Key: "hud_position", Value: `"topright"`},
+	}}
+	b, h, _, _ := newRunBackend(t, aSeed, fixture.Seed{})
+	setForkRole(t, b, "delta", true, true) // B 也是来源端：写前基线会让它把自己刚收到的值当成改动
+
+	preview, err := b.Sync.PrepareRun()
+	if err != nil {
+		t.Fatalf("PrepareRun: %v", err)
+	}
+	if _, err := b.Sync.CommitRun(preview.RunID); err != nil {
+		t.Fatalf("CommitRun: %v", err)
+	}
+	ck := hub.RulesetSettingContentKey("osu", 0, "hud_position")
+	rows, err := h.Baselines(context.Background())
+	if err != nil {
+		t.Fatalf("Baselines: %v", err)
+	}
+	var got string
+	for _, r := range rows {
+		if r.ForkID == "delta" && r.Kind == string(hub.KindRulesetSetting) && r.Identity == ck {
+			got = r.Value
+		}
+	}
+	if got != `"topright"` {
+		t.Errorf("delta 对 %s 的基线 = %q，期望写后重读的值", ck, got)
+	}
+}
+
+// TestCommitRunReportsPreviewedSkips 预演判定的跳过项不计入可写入；投放
+// 后原样进报告的「跳过」——计划全是跳过项的端不写库、不备份，但报告
+// 里要能看到这些项（不静默吞，§1.5-4）。
+func TestCommitRunReportsPreviewedSkips(t *testing.T) {
+	b, _, _, _ := newRunBackend(t, fixture.Seed{}, fixture.Seed{})
+	preview, err := b.Sync.PrepareSelected([]Selection{{Kind: hub.KindSkin, ContentKey: "ghost"}})
+	if err != nil {
+		t.Fatalf("PrepareSelected: %v", err)
+	}
+	if total := previewTotalFor(preview); total != 0 {
+		t.Fatalf("可写入 = %d，期望 0（勾选项不在任何端的预演里）", total)
+	}
+	report, err := b.Sync.CommitRun(preview.RunID)
+	if err != nil {
+		t.Fatalf("CommitRun: %v", err)
+	}
+	if len(report.Forks) == 0 {
+		t.Fatal("报告无端")
+	}
+	for _, fr := range report.Forks {
+		if fr.Error != "" || fr.Deploy == nil {
+			t.Errorf("%s 报告 = %+v，期望无错误且有投放报告", fr.ForkID, fr)
+			continue
+		}
+		if len(fr.Deploy.Applied) != 0 || fr.Deploy.BackupPath != "" {
+			t.Errorf("%s 不该写入或备份：%+v", fr.ForkID, fr.Deploy)
+		}
+		var skipped int
+		for _, st := range fr.Deploy.Skipped {
+			if strings.Contains(st.Reason, "预演数据中不存在该键") {
+				skipped += st.Count
+			}
+		}
+		if skipped != 1 {
+			t.Errorf("%s 报告的跳过 = %+v，期望 1 项「预演数据中不存在该键」", fr.ForkID, fr.Deploy.Skipped)
+		}
+	}
+}
+
+func previewTotalFor(p RunPreview) int {
+	n := 0
+	for _, t := range p.Targets {
+		n += t.Items
+	}
+	return n
+}
+
+// TestPrepareSelectedScoreAnchoredOnSelectedBeatmapSet 勾选轮同批处置
+// 谱面集与其成绩：成绩的谱面挂接预演必须能看到同批给目标端新增的谱面
+// 集——逐条勾选各自装配时，成绩的那批看不到谱面集的项，会被误判为缺
+// 难度跳过（写入器现场复核却可以挂接，预演与结果对不上）。
+func TestPrepareSelectedScoreAnchoredOnSelectedBeatmapSet(t *testing.T) {
+	diffHash := "diff-anchor-1"
+	aSeed := fixture.Seed{
+		BeatmapSets: []hub.BeatmapSet{
+			{Hash: "set-anchor", OnlineID: 9701, StatusInt: 1,
+				Beatmaps: []hub.Beatmap{{ID: "11111111-2222-3333-4444-555555555555", Hash: diffHash, RulesetShortName: "osu", StatusInt: 1}}},
+		},
+		Scores: []fixture.SeedScore{
+			{BeatmapHash: diffHash, Hash: "score-anchor", RulesetShortName: "osu", RankInt: 3},
+		},
+	}
+	b, _, _, _ := newRunBackend(t, aSeed, fixture.Seed{})
+	preview, err := b.Sync.PrepareSelected([]Selection{
+		{Kind: hub.KindBeatmapSet, ContentKey: "set-anchor", Winner: "lazer"},
+		{Kind: hub.KindScore, ContentKey: hub.ScoreContentKey(diffHash, "score-anchor"), Winner: "lazer"},
+	})
+	if err != nil {
+		t.Fatalf("PrepareSelected: %v", err)
+	}
+	var delta RunTargetPreview
+	for _, tp := range preview.Targets {
+		if tp.ForkID == "delta" {
+			delta = tp
+		}
+	}
+	if delta.Items != 2 {
+		t.Fatalf("delta 可写入 = %d，期望 2（谱面集 create + 成绩 create，成绩不得因缺难度跳过）breakdown=%v",
+			delta.Items, delta.Breakdown)
+	}
+	report, err := b.Sync.CommitRun(preview.RunID)
+	if err != nil {
+		t.Fatalf("CommitRun: %v", err)
+	}
+	for _, fr := range report.Forks {
+		if fr.ForkID != "delta" || fr.Deploy == nil {
+			continue
+		}
+		var creates, skips int
+		for _, a := range fr.Deploy.Applied {
+			if a.Action == deploy.ActionCreate {
+				creates++
+			}
+		}
+		for _, sk := range fr.Deploy.Skipped {
+			skips += sk.Count
+		}
+		if creates != 2 || skips != 0 {
+			t.Errorf("delta 投放 = %d 写入 / %d 跳过，期望 2 / 0（预演与结果一致）", creates, skips)
+		}
+	}
+}
+
+// TestPrepareSelectedScoreMissingDifficultyPreviewed 无 Winner 勾选（资料库
+// 处置路径）也跑预演复核：锚在缺失难度上的成绩在预览期就判 skip、不计入
+// 可写入——该路径走 planItemFrom 而非 assemblePlans，不接复核则「预演
+// 1 / 执行跳过 1」原样复现。
+func TestPrepareSelectedScoreMissingDifficultyPreviewed(t *testing.T) {
+	diffHash := "diff-missing-anchor"
+	aSeed := fixture.Seed{
+		BeatmapSets: []hub.BeatmapSet{
+			{Hash: "set-carrier", OnlineID: 9702, StatusInt: 1,
+				Beatmaps: []hub.Beatmap{{ID: "22222222-3333-4444-5555-666666666666", Hash: diffHash, RulesetShortName: "osu", StatusInt: 1}}},
+		},
+		Scores: []fixture.SeedScore{
+			{BeatmapHash: diffHash, Hash: "score-missing", RulesetShortName: "osu", RankInt: 3},
+		},
+	}
+	b, _, _, _ := newRunBackend(t, aSeed, fixture.Seed{})
+	preview, err := b.Sync.PrepareSelected([]Selection{
+		{Kind: hub.KindScore, ContentKey: hub.ScoreContentKey(diffHash, "score-missing")},
+	})
+	if err != nil {
+		t.Fatalf("PrepareSelected: %v", err)
+	}
+	var delta RunTargetPreview
+	for _, tp := range preview.Targets {
+		if tp.ForkID == "delta" {
+			delta = tp
+		}
+	}
+	// delta 不持有该谱面集：成绩的锚点缺失——预演期即判 skip，可写入为 0。
+	if delta.Items != 0 {
+		t.Fatalf("delta 可写入 = %d，期望 0（缺难度成绩应在预览期判 skip）breakdown=%v", delta.Items, delta.Breakdown)
+	}
+	report, err := b.Sync.CommitRun(preview.RunID)
+	if err != nil {
+		t.Fatalf("CommitRun: %v", err)
+	}
+	for _, fr := range report.Forks {
+		if fr.ForkID != "delta" || fr.Deploy == nil {
+			continue
+		}
+		var skipped int
+		for _, sk := range fr.Deploy.Skipped {
+			skipped += sk.Count
+		}
+		if len(fr.Deploy.Applied) != 0 || skipped == 0 {
+			t.Errorf("delta 投放 = %d 写入 / %d 跳过，期望 0 写入且有跳过计数（预演与执行一致）",
+				len(fr.Deploy.Applied), skipped)
+		}
+	}
+}
+
+// TestPrepareSelectedWinnerScoreAnchoredOnNonWinnerSet 混合批次：Winner
+// 成绩走 assemble 装配，无 Winner 谱面集走 planItemFrom 出项，两者同批
+// 勾选时装配看不到那条谱面集——锚点其实齐活的成绩会被误判缺锚 skip。
+// 预演复核后的升级通道按终态批次把它升回 create（reviewer 实测修复前
+// delta 预演 beatmap_set|create:1 score|skip:1，期望 2 项全可写）。
+func TestPrepareSelectedWinnerScoreAnchoredOnNonWinnerSet(t *testing.T) {
+	diffHash := "diff-mixed-anchor"
+	aSeed := fixture.Seed{
+		BeatmapSets: []hub.BeatmapSet{
+			{Hash: "set-mixed", OnlineID: 9704, StatusInt: 1,
+				Beatmaps: []hub.Beatmap{{ID: "44444444-5555-6666-7777-888888888888", Hash: diffHash, RulesetShortName: "osu", StatusInt: 1}}},
+		},
+		Scores: []fixture.SeedScore{
+			{BeatmapHash: diffHash, Hash: "score-mixed", RulesetShortName: "osu", RankInt: 3},
+		},
+	}
+	b, _, _, _ := newRunBackend(t, aSeed, fixture.Seed{})
+	preview, err := b.Sync.PrepareSelected([]Selection{
+		{Kind: hub.KindBeatmapSet, ContentKey: "set-mixed"}, // 无 Winner：planItemFrom 出项
+		{Kind: hub.KindScore, ContentKey: hub.ScoreContentKey(diffHash, "score-mixed"), Winner: "lazer"},
+	})
+	if err != nil {
+		t.Fatalf("PrepareSelected: %v", err)
+	}
+	var delta RunTargetPreview
+	for _, tp := range preview.Targets {
+		if tp.ForkID == "delta" {
+			delta = tp
+		}
+	}
+	if delta.Items != 2 {
+		t.Fatalf("delta 可写入 = %d，期望 2（谱面集 create + 成绩 create：同批集应作锚）breakdown=%v",
+			delta.Items, delta.Breakdown)
+	}
+	// 执行期同口径：谱面集批先于成绩批，成绩落地时锚已在——2 写入 / 0 跳过。
+	report, err := b.Sync.CommitRun(preview.RunID)
+	if err != nil {
+		t.Fatalf("CommitRun: %v", err)
+	}
+	for _, fr := range report.Forks {
+		if fr.ForkID != "delta" || fr.Deploy == nil {
+			continue
+		}
+		var skipped int
+		for _, sk := range fr.Deploy.Skipped {
+			skipped += sk.Count
+		}
+		if len(fr.Deploy.Applied) != 2 || skipped != 0 {
+			t.Errorf("delta 投放 = %d 写入 / %d 跳过，期望 2 / 0（预演与结果一致）",
+				len(fr.Deploy.Applied), skipped)
+		}
+	}
+}
+
+// TestPrepareRunScoreHiddenOnTargetIsSkipped 端到端验证按端可见难度口径，
+// hub v9，全量轮——走 assemblePlans 主路径，不经勾选预演复核兜底：同一
+// 谱面集两端都持有，lazer 端难度可见、delta 端 Hidden=true。成绩的锚在
+// delta 不可见——写入器的难度索引剔除 Hidden，装配预演必须用 delta 自己
+// 的可见清单判 skip（canonical 载荷里该难度可见不构成赦免）。
+func TestPrepareRunScoreHiddenOnTargetIsSkipped(t *testing.T) {
+	diffHash := "diff-hidden-anchor"
+	mkSet := func(hidden bool) hub.BeatmapSet {
+		return hub.BeatmapSet{Hash: "set-shared", OnlineID: 9703, StatusInt: 1,
+			Beatmaps: []hub.Beatmap{{ID: "33333333-4444-5555-6666-777777777777", Hash: diffHash, RulesetShortName: "osu", StatusInt: 1, Hidden: hidden}}}
+	}
+	aSeed := fixture.Seed{
+		BeatmapSets: []hub.BeatmapSet{mkSet(false)},
+		Scores:      []fixture.SeedScore{{BeatmapHash: diffHash, Hash: "score-hidden", RulesetShortName: "osu", RankInt: 3}},
+	}
+	bSeed := fixture.Seed{BeatmapSets: []hub.BeatmapSet{mkSet(true)}}
+	b, _, _, _ := newRunBackend(t, aSeed, bSeed)
+	preview, err := b.Sync.PrepareRun()
+	if err != nil {
+		t.Fatalf("PrepareRun: %v", err)
+	}
+	var delta RunTargetPreview
+	for _, tp := range preview.Targets {
+		if tp.ForkID == "delta" {
+			delta = tp
+		}
+	}
+	// delta 的唯一候选写入是这条成绩（谱面集两端等价不出项）；锚在 delta
+	// 被隐藏 → 预演期即判 skip，可写入为 0。
+	if delta.Items != 0 {
+		t.Fatalf("delta 可写入 = %d，期望 0（难度在 delta 端被隐藏，装配预演即判 skip）breakdown=%v", delta.Items, delta.Breakdown)
+	}
+	if delta.Breakdown[string(hub.KindScore)+"|skip"] != 1 {
+		t.Fatalf("delta 成绩 skip 计数 = %v，期望 1（预演期可见跳过原因）breakdown=%v",
+			delta.Breakdown[string(hub.KindScore)+"|skip"], delta.Breakdown)
+	}
+}
+
+// TestParallelCollectCanonicalIsDeterministic 并行收集下 canonical 的「首见
+// 即定」必须是确定的（§0-B2）：同一谱面集两端都持有且载荷有别（Hidden
+// 各端不同），入 hub 的顺序若随 goroutine 调度漂移，每轮的 canonical 来源
+// 端与载荷都可能不同——legacy 交集判定、S8 域判定、隐藏难度口径随之
+// 翻转，且首见后不可改。排序闸门让入 hub 恒按 ForkID 序（delta 先于
+// lazer，与顺序收集时一致）。每轮新建后端复跑（修复前三审实测 12 轮
+// 出现 delta:2 / lazer:10 两种结果）。
+func TestParallelCollectCanonicalIsDeterministic(t *testing.T) {
+	const rounds = 16
+	const setHash = "set-race"
+	mkSeed := func(hidden bool) fixture.Seed {
+		return fixture.Seed{BeatmapSets: []hub.BeatmapSet{
+			{Hash: setHash, OnlineID: 9705, StatusInt: 1,
+				Beatmaps: []hub.Beatmap{{ID: "55555555-6666-7777-8888-999999999999", Hash: "diff-race", RulesetShortName: "osu", StatusInt: 1, Hidden: hidden}}},
+		}}
+	}
+	firstPayload := ""
+	for round := 0; round < rounds; round++ {
+		b, h, _, _ := newRunBackend(t, mkSeed(true), mkSeed(false))
+		if _, err := b.Sync.PrepareRun(); err != nil {
+			t.Fatalf("第 %d 轮 PrepareRun: %v", round, err)
+		}
+		var origin, payload string
+		if err := h.DB().QueryRow(`SELECT origin_fork, payload FROM beatmap_set WHERE content_hash=?`, setHash).
+			Scan(&origin, &payload); err != nil {
+			t.Fatalf("第 %d 轮读 canonical: %v", round, err)
+		}
+		if origin != "delta" {
+			t.Fatalf("第 %d 轮 canonical 来源端 = %q，期望 delta（ForkID 序首个入 hub 的端）", round, origin)
+		}
+		if round == 0 {
+			firstPayload = payload
+		} else if payload != firstPayload {
+			t.Fatalf("第 %d 轮 canonical 载荷与首轮不同：%q vs %q", round, payload, firstPayload)
+		}
+	}
+}
+
+// TestPrepareSelectedDowngradedForcedCreateStaysRetryable 拍板的补缺项被
+// 预演复核降级为 skip 后，目标端基线必须仍是「缺席」——跳过的项没落地，
+// 基线若记决定值，该项下一轮既无计划也不进待处理（静默消失）。场景取
+// 「来源声明是 realm 端、载荷却缺难度 Guid」：装配只做来源级检查放行，
+// 载荷级检查在预演复核才降级，故只有勾选轮终态的 writable 收回生效。
+func TestPrepareSelectedDowngradedForcedCreateStaysRetryable(t *testing.T) {
+	const setHash = "set-no-guid"
+	diffHash := "diff-no-guid"
+	aSeed := fixture.Seed{
+		BeatmapSets: []hub.BeatmapSet{
+			{Hash: setHash, OnlineID: 9706, StatusInt: 1,
+				Beatmaps: []hub.Beatmap{{ID: "66666666-7777-8888-9999-000000000000", Hash: diffHash, RulesetShortName: "osu", StatusInt: 1}}},
+		},
+	}
+	b, h, _, _ := newRunBackend(t, aSeed, fixture.Seed{})
+	// 先收集一次让 canonical 行入库（收集只增不改，之后的篡改不会被
+	// 重收集覆盖回去）。
+	if _, err := b.Sync.PrepareRun(); err != nil {
+		t.Fatalf("PrepareRun: %v", err)
+	}
+	if _, err := h.DB().Exec(`UPDATE beatmap_set SET payload=? WHERE content_hash=?`,
+		fmt.Sprintf(`{"Hash":%q,"Beatmaps":[{"ID":"","Hash":%q,"RulesetShortName":"osu"}]}`, setHash, diffHash), setHash); err != nil {
+		t.Fatalf("篡改 canonical 载荷: %v", err)
+	}
+	preview, err := b.Sync.PrepareSelected([]Selection{
+		{Kind: hub.KindBeatmapSet, ContentKey: setHash, Winner: "lazer"},
+	})
+	if err != nil {
+		t.Fatalf("PrepareSelected: %v", err)
+	}
+	var delta RunTargetPreview
+	for _, tp := range preview.Targets {
+		if tp.ForkID == "delta" {
+			delta = tp
+		}
+	}
+	if delta.Items != 0 {
+		t.Fatalf("delta 可写入 = %d，期望 0（载荷缺 Guid 的拍板补缺项在预演期即判 skip）breakdown=%v",
+			delta.Items, delta.Breakdown)
+	}
+	if _, err := b.Sync.CommitRun(preview.RunID); err != nil {
+		t.Fatalf("CommitRun: %v", err)
+	}
+	rows, err := h.Baselines(context.Background())
+	if err != nil {
+		t.Fatalf("Baselines: %v", err)
+	}
+	var deltaValue, found string = "", ""
+	for _, r := range rows {
+		if r.ForkID == "delta" && r.Kind == string(hub.KindBeatmapSet) {
+			found, deltaValue = r.Identity, r.Value
+		}
+	}
+	if found == "" {
+		t.Fatalf("delta 无谱面集基线行： %+v", rows)
+	}
+	if deltaValue != hub.BaselineAbsent {
+		t.Fatalf("delta 基线 = %q，期望 %q（跳过的拍板项不得把决定值推进成基线，否则下一轮静默消失）",
+			deltaValue, hub.BaselineAbsent)
+	}
+}
+
+// TestPrepareSelectedWinnerOverwritesHeldScore 拍板「以某端为准」对目标端
+// 已持有的成绩真正生效：写入器按胜者端载荷就地改写，不再恒写 canonical
+// ——胜者不是 canonical 首见端时原为空写。目标端已在写面上等于胜者值时，
+// 预演不出空转项（否则「预演更新 1 / 执行跳过 1」）。canonical 首见端是
+// delta，端名序在前；胜者取 lazer。
+func TestPrepareSelectedWinnerOverwritesHeldScore(t *testing.T) {
+	diffHash := "diff-winner-held"
+	set := hub.BeatmapSet{Hash: "set-winner-held", OnlineID: 9707, StatusInt: 1,
+		Beatmaps: []hub.Beatmap{{ID: "77777777-8888-9999-0000-111111111111", Hash: diffHash, RulesetShortName: "osu", StatusInt: 1}}}
+	mk := func(total int64) fixture.Seed {
+		return fixture.Seed{
+			BeatmapSets: []hub.BeatmapSet{set},
+			Scores: []fixture.SeedScore{
+				{BeatmapHash: diffHash, Hash: "score-held", RulesetShortName: "osu", RankInt: 3, TotalScore: total},
+			},
+		}
+	}
+	const deltaOld, lazerNew int64 = 111000, 999000
+	b, h, _, _ := newRunBackend(t, mk(lazerNew), mk(deltaOld))
+	key := hub.ScoreContentKey(diffHash, "score-held")
+	sel := []Selection{{Kind: hub.KindScore, ContentKey: key, Winner: "lazer"}}
+	deltaTotal := func() int64 {
+		t.Helper()
+		var lv string
+		if err := h.DB().QueryRow(
+			`SELECT local_values FROM presence WHERE fork_id='delta' AND kind='score' AND content_key=?`, key).Scan(&lv); err != nil {
+			t.Fatalf("读 delta 成绩投影: %v", err)
+		}
+		var sc hub.Score
+		if err := json.Unmarshal([]byte(lv), &sc); err != nil {
+			t.Fatalf("解码 delta 成绩投影: %v", err)
+		}
+		return sc.TotalScore
+	}
+
+	preview, err := b.Sync.PrepareSelected(sel)
+	if err != nil {
+		t.Fatalf("PrepareSelected: %v", err)
+	}
+	var delta RunTargetPreview
+	for _, tp := range preview.Targets {
+		if tp.ForkID == "delta" {
+			delta = tp
+		}
+	}
+	if delta.Items != 1 || delta.Breakdown[string(hub.KindScore)+"|update"] != 1 {
+		t.Fatalf("delta 预演 = %d 项 %v，期望 1 个成绩更新（目标值 ≠ 胜者值）", delta.Items, delta.Breakdown)
+	}
+	if _, err := b.Sync.CommitRun(preview.RunID); err != nil {
+		t.Fatalf("CommitRun: %v", err)
+	}
+	if got := deltaTotal(); got != lazerNew {
+		t.Fatalf("拍板后 delta 的 TotalScore = %d，期望 %d（写入器应按胜者端载荷改写，而非 canonical 的 %d）",
+			got, lazerNew, deltaOld)
+	}
+
+	// 目标已是胜者值：同样的拍板不再出空转项。
+	preview, err = b.Sync.PrepareSelected(sel)
+	if err != nil {
+		t.Fatalf("二次 PrepareSelected: %v", err)
+	}
+	for _, tp := range preview.Targets {
+		if tp.ForkID == "delta" {
+			delta = tp
+		}
+	}
+	if delta.Items != 0 {
+		t.Fatalf("目标已是胜者值，delta 可写入 = %d，期望 0（就地更新为空转，写入器只会按重续判定跳过）breakdown=%v",
+			delta.Items, delta.Breakdown)
+	}
+}
+
+// TestPrepareRunGuardBlockedForkReleasesCollectGate 排序在前的端被守卫
+// 拦截（没走到入 hub）也必须放行后续端——否则后序端在入 hub 闸门上永久
+// 等待，整轮预演卡死（「留着一个 fork 的游戏没关」是现实场景）。delta
+// 按端名排在 lazer 之前，给 delta 补一个「正在运行」的进程名使其被拦。
+func TestPrepareRunGuardBlockedForkReleasesCollectGate(t *testing.T) {
+	const blocked = "lzsync-test-blocked-process"
+	g := &guard.Guard{Enumerate: func() map[string]bool { return map[string]bool{blocked: true} }}
+	// lazer 播一个谱面集：它的收集是否照常发生，用 presence 行数观察。
+	lazerSeed := fixture.Seed{BeatmapSets: []hub.BeatmapSet{
+		{Hash: "set-gate-lazer", OnlineID: 9708, StatusInt: 1,
+			Beatmaps: []hub.Beatmap{{ID: "88888888-9999-0000-1111-222222222222", Hash: "diff-gate", RulesetShortName: "osu", StatusInt: 1}}},
+	}}
+	b, h, _, _ := newRunBackendWithGuard(t, lazerSeed, fixture.Seed{}, g)
+	// 补充名单须经设置落盘：每轮预演开始时都会从配置重新套用守卫名单，
+	// 直接改守卫实例会被覆盖。
+	adv, err := b.Settings.GetAdvanced()
+	if err != nil {
+		t.Fatalf("GetAdvanced: %v", err)
+	}
+	adv.GuardExtra = map[string][]string{"delta": {blocked}}
+	if adv.LinkMode == "" {
+		adv.LinkMode = "auto" // SetAdvanced 要求显式合法值
+	}
+	if err := b.Settings.SetAdvanced(adv); err != nil {
+		t.Fatalf("SetAdvanced: %v", err)
+	}
+
+	type outcome struct {
+		preview RunPreview
+		err     error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		preview, err := b.Sync.PrepareRun()
+		done <- outcome{preview, err}
+	}()
+	var res outcome
+	select {
+	case <-time.After(10 * time.Second):
+		t.Fatal("PrepareRun 10 秒未返回：守卫拦截端未放行后续端（入 hub 闸门死锁）")
+	case res = <-done:
+	}
+	if res.err != nil {
+		t.Fatalf("PrepareRun: %v", res.err)
+	}
+	blockedFork := false
+	for _, sk := range res.preview.Skipped {
+		if sk.ForkID == "delta" {
+			blockedFork = true
+		}
+	}
+	if !blockedFork {
+		t.Fatalf("delta 应被守卫跳过，Skipped = %+v", res.preview.Skipped)
+	}
+	presence := func(fork string) int {
+		t.Helper()
+		var n int
+		if err := h.DB().QueryRow(`SELECT COUNT(*) FROM presence WHERE fork_id=?`, fork).Scan(&n); err != nil {
+			t.Fatalf("数 %s presence: %v", fork, err)
+		}
+		return n
+	}
+	if presence("lazer") == 0 {
+		t.Error("后序端 lazer 未被收集（被拦截端拖住了后续端的入 hub）")
+	}
+	if n := presence("delta"); n != 0 {
+		t.Errorf("被拦截的 delta 不应留下 presence，实际 %d 行", n)
 	}
 }

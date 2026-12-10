@@ -96,6 +96,8 @@ type decideInput struct {
 	presence  map[string]map[hub.EntityKind]map[string]string // fork → kind → 内容键 → local_values（大实体类按需懒读）
 	baseline  map[unitKey]map[string]string                   // 单位 → fork → 基线值
 	ini       map[string]map[string]string                    // fork → 键 → 值（仅有快照端）
+	skinNames map[string]map[string]string                    // fork → 皮肤内容键 → Name（presence 投影；Name 弱键防线的预演面）
+	setVis    map[string]map[string]string                    // fork → 集内容键 → 该端非隐藏难度哈希逗号列表（presence_set_meta.vis_hash_list；Hidden 是端本地字段）
 	sources   []string                                        // 全部 Source 端（含本轮跳过——最后已知值）
 	targets   []string                                        // 全部 Target 端（含本轮跳过）
 	live      map[string]bool                                 // 本轮未跳过的目标端（出计划者）
@@ -117,6 +119,7 @@ type canonicalIndex struct {
 	sets            map[string]bool   // 内容键 → canonical 行存在
 	setOrigin       map[string]string // 内容键 → origin_fork（legacy 来源载荷不进 realm 端，P0-2）
 	setRep          map[string]string // 内容键 → 等价类代表哈希（难度 MD5 集合全同的各哈希中优先非 legacy 来源者；无等价即自身）
+	setVisHashes    map[string]string // 内容键 → 集内非隐藏难度哈希逗号列表（vis_hash_list；成绩挂接预演与写入器索引同口径）
 	skins           map[string]string // 内容键 → canonical payload JSON（G11：交集预检要 Protected/指纹段）
 	scores          map[string]string // 组合内容键 → canonical payload JSON
 	kbs             map[string]bool   // 四段内容键 → canonical 行存在
@@ -370,7 +373,18 @@ func decideUnitWithTombs(key unitKey, row *unitRow, sources, targets []string, f
 func buildUnits(in *decideInput) (map[unitKey]*unitRow, map[string][]unitKey) {
 	units := map[unitKey]*unitRow{}
 	ckIx := map[string][]unitKey{}
+	buildUnitsInto(in, units, ckIx, nil)
+	return units, ckIx
+}
+
+// buildUnitsInto 把 in 的取值面提进既有 units。only 非空 = 只重提这些端
+// （写后重读，reloadUnitValues）：基线与 canonical 两段并入只建行，行已
+// 存在，直接跳过。
+func buildUnitsInto(in *decideInput, units map[unitKey]*unitRow, ckIx map[string][]unitKey, only map[string]bool) {
 	ix := func(kind hub.EntityKind, ck string, uk unitKey) {
+		if ckIx == nil {
+			return // 只重提部分端：索引早已建好
+		}
 		k := string(kind) + "\x00" + ck
 		ckIx[k] = append(ckIx[k], uk)
 	}
@@ -391,7 +405,7 @@ func buildUnits(in *decideInput) (map[unitKey]*unitRow, map[string][]unitKey) {
 	}
 
 	for _, fork := range sortedKeys(in.presence) {
-		if !participating[fork] {
+		if !participating[fork] || (only != nil && !only[fork]) {
 			continue
 		}
 		for kind, rows := range in.presence[fork] {
@@ -515,7 +529,7 @@ func buildUnits(in *decideInput) (map[unitKey]*unitRow, map[string][]unitKey) {
 	// game.ini 逐键（仅开启板块 + 有快照端）。
 	if in.gameIni {
 		for _, fork := range sortedKeys(in.ini) {
-			if !participating[fork] {
+			if !participating[fork] || (only != nil && !only[fork]) {
 				continue
 			}
 			for k, v := range in.ini[fork] {
@@ -523,6 +537,9 @@ func buildUnits(in *decideInput) (map[unitKey]*unitRow, map[string][]unitKey) {
 				r.cur[fork] = unitVal{fp: v, payload: v}
 			}
 		}
+	}
+	if only != nil {
+		return
 	}
 
 	// 基线并入：身份从全部端消失后仍有基线行 → 单位照常评估（决定缺席）。
@@ -551,7 +568,6 @@ func buildUnits(in *decideInput) (map[unitKey]*unitRow, map[string][]unitKey) {
 		}
 		rowOf(uk)
 	}
-	return units, ckIx
 }
 
 // decideAll 逐单位判定。
@@ -680,6 +696,23 @@ func assemblePlans(in *decideInput, units map[unitKey]*unitRow,
 		m[k] = true
 		out.plans[target] = append(out.plans[target], it)
 	}
+	// 端没有该板块的投放载体（legacy 端的成绩/键位/Mod 预设）：不出项。
+	// 这些端在该单位上恒缺席，不裁掉就每轮被 gap 补齐出计划项、执行期再
+	// 整批跳过（与 game.ini / 规则集设置对 legacy 端逐键裁剪同一先例）。
+	noCarrier := func(fork, kind string) bool {
+		p, ok := forks.Profile(fork)
+		return ok && !p.DeploysKind(kind)
+	}
+	// 拍板轮是用户显式处置：裁掉也要回一条跳过，不静默吞（§1.5-4）。
+	skipNoCarrier := func(target string, uk unitKey, dec *unitDecision) {
+		if dec.forced && in.live[target] {
+			addItem(target, deploy.PlanItem{
+				Kind: hub.EntityKind(uk.kind), ContentKey: uk.identity,
+				Action: deploy.ActionSkip, SkipReason: deploy.NoCarrierReason(target, uk.kind),
+				Summary: in.sum.summary(hub.EntityKind(uk.kind), uk.identity),
+			})
+		}
+	}
 	// 收藏按 (目标端, 身份) 聚合哨兵+成员级判定 → 单条集级计划项。
 	// 成员级「应有集」= 每个成员单位独立的判定落点：已判定且本端可写 →
 	// 决定值；其余（冲突/保护/无候选）→ 保留目标端当前成员态（B12）。
@@ -741,6 +774,141 @@ func assemblePlans(in *decideInput, units map[unitKey]*unitRow,
 		}
 	}
 
+	// 成绩的谱面挂接预演（§5.2-3，S7）：目标端本轮投放后须有该难度的
+	// 非隐藏行——写入器的难度索引剔除 Hidden=true 的难度（B7 端本地
+	// 字段），预演同口径：目标端已有的集按该端自己的可见难度清单
+	// （presence_set_meta.vis_hash_list）；本轮给该端投放的集按 canonical
+	// 载荷的可见清单（部署写 Hidden 字段，口径一致）。按目标端惰性构建。
+	diffIndex := map[string]map[string]bool{}
+	haveDifficulty := func(t, hash string) bool {
+		m, ok := diffIndex[t]
+		if !ok {
+			m = map[string]bool{}
+			add := func(list string) {
+				for _, h := range strings.Split(list, ",") {
+					if h != "" {
+						m[h] = true
+					}
+				}
+			}
+			for setHash := range in.presence[t][hub.KindBeatmapSet] {
+				add(in.setVis[t][setHash])
+			}
+			for _, it := range out.plans[t] {
+				if it.Kind == hub.KindBeatmapSet && it.Action != deploy.ActionSkip {
+					add(in.canon.setVisHashes[it.ContentKey])
+				}
+			}
+			diffIndex[t] = m
+		}
+		return m[hash]
+	}
+	// 皮肤的 Name 弱键预演：目标端已有同名不同内容键的皮肤时，写入器
+	// 为防重复恒跳过（实现与勾选预演复核共用，见 preflight.go）。
+	skinNameTaken := func(t string, sk hub.Skin) (string, bool) {
+		return skinNameTakenIn(in, t, sk)
+	}
+	// 内容键即值的两类（皮肤/成绩）：先跑名录/指纹全局交集预检（单位级
+	// 一次判定全 peers——G11 收全的出口闸：Protected/专有皮肤与专有规则
+	// 集成绩在 hub 留存但永不导出），再逐目标端出补缺项。
+	emitByContent := func(uk unitKey, dec *unitDecision) {
+		row := units[uk]
+		var sk hub.Skin
+		var sc hub.Score
+		if uk.kind == string(hub.KindSkin) {
+			payload, ok := in.canon.skins[uk.identity]
+			if !ok {
+				return
+			}
+			if err := json.Unmarshal([]byte(payload), &sk); err != nil {
+				out.pending.Unsupported++
+				return
+			}
+			if r := deploy.SkinIntersectionReject(sk, in.targets); r != "" {
+				out.pending.Unsupported++
+				return
+			}
+		} else {
+			payload, ok := in.canon.scores[uk.identity]
+			if !ok {
+				return
+			}
+			if err := json.Unmarshal([]byte(payload), &sc); err != nil {
+				out.pending.Unsupported++
+				return
+			}
+			if r := deploy.ScoreIntersectionReject(sc, in.targets); r != "" {
+				out.pending.Unsupported++
+				return
+			}
+		}
+		for _, t := range in.targets {
+			if !dec.writable[t] {
+				continue
+			}
+			if noCarrier(t, uk.kind) {
+				skipNoCarrier(t, uk, dec)
+				continue
+			}
+			if _, held := row.cur[t]; held {
+				// 内容键即值：正常轮持有 = 一致。拍板轮（forced）按
+				// 字段级覆盖——目标端字段可能与胜者端不同（Date/
+				// TotalScore 等），写入器按胜者端投影载荷就地更新。
+				if dec.forced && t != dec.winner && in.live[t] {
+					payload := in.presenceLocal(dec.winner, hub.EntityKind(uk.kind), uk.identity)
+					if payload == "" {
+						continue
+					}
+					// 目标端当前值已在写面上等于决定值时，写入器只会按
+					// 重续判定跳过——预演同判，不出空转项。
+					if forcedUpdateIsNoop(in, t, dec.winner, hub.EntityKind(uk.kind), uk.identity, payload) {
+						continue
+					}
+					addItem(t, deploy.PlanItem{
+						Kind: hub.EntityKind(uk.kind), ContentKey: uk.identity,
+						Action: deploy.ActionUpdate, PayloadJSON: payload,
+						SourceFork: decisionSource(dec),
+						Summary:    in.sum.summary(hub.EntityKind(uk.kind), uk.identity),
+					})
+				}
+				continue
+			}
+			dead := tombstoneHit(in.tombs[t], hub.EntityKind(uk.kind), uk.identity)
+			if dead && !dec.forced {
+				out.pending.Restore++
+				continue
+			}
+			if !in.live[t] {
+				continue
+			}
+			skipReason := ""
+			switch {
+			case uk.kind == string(hub.KindSkin):
+				skipReason, _ = skinNameTaken(t, sk)
+			case sc.BeatmapHash == "":
+				skipReason = deploy.ScoreEmptyBeatmapReason
+			case !haveDifficulty(t, sc.BeatmapHash):
+				skipReason = deploy.ScoreMissingBeatmapReason(sc.BeatmapHash)
+			}
+			// 判 skip 的项不是恢复项（NewPlan：Restore ⇒ create）：它不落地，
+			// 也不清除 tombstone。
+			if skipReason != "" {
+				dead = false
+			}
+			item := deploy.PlanItem{
+				Kind: hub.EntityKind(uk.kind), ContentKey: uk.identity,
+				Action: deploy.ActionCreate, SourceFork: decisionSource(dec),
+				Restore: dead,
+				Summary: in.sum.summary(hub.EntityKind(uk.kind), uk.identity),
+			}
+			if skipReason != "" {
+				item.Action, item.SkipReason = deploy.ActionSkip, skipReason
+			}
+			addItem(t, item)
+		}
+	}
+	var scoreUnits []unitKey
+
 	for uk, dec := range decs {
 		row := units[uk]
 		if dec.conflict || len(dec.protected) > 0 || len(dec.divergent) > 0 {
@@ -766,6 +934,11 @@ func assemblePlans(in *decideInput, units map[unitKey]*unitRow,
 			// 全局交集预检（§0-B3）：legacy 来源载荷对 realm 端不可接受 →
 			// 整个单位不向任何目标导出（含同为缺席的 realm 目标），计不支持。
 			if r := deploy.SetLegacyOriginReject(in.canon.setOrigin[want]); r != "" {
+				out.pending.Unsupported++
+				continue
+			}
+			// hub 已收的外部托管集行（D5）：写入器现场防线恒跳过，预演同判。
+			if deploy.ExternalSetHash(want) {
 				out.pending.Unsupported++
 				continue
 			}
@@ -838,13 +1011,19 @@ func assemblePlans(in *decideInput, units map[unitKey]*unitRow,
 				if !in.canon.sets[want] {
 					continue
 				}
-				addItem(t, deploy.PlanItem{
+				item := deploy.PlanItem{
 					Kind: hub.KindBeatmapSet, ContentKey: want,
 					OldContentKey: cur[0], Action: deploy.ActionVersionReplace,
 					SourceFork:   decisionSource(dec),
 					NeedsConfirm: !in.evidence[uk.identity],
 					Summary:      in.sum.summary(hub.KindBeatmapSet, want),
-				})
+				}
+				// legacy 端的投放只做补缺、不做版本替换：写入器现场复核恒跳过
+				//（拍板项同样如此），预演同判。
+				if tp, ok := forks.Profile(t); ok && tp.Storage == forks.StorageLegacy {
+					item.Action, item.SkipReason = deploy.ActionSkip, deploy.LegacyVersionReplaceReason
+				}
+				addItem(t, item)
 			}
 		case string(hub.KindRulesetSetting):
 			// 规则集可解析性全局交集（任一目标端不收 → 所有端不写）。
@@ -913,6 +1092,10 @@ func assemblePlans(in *decideInput, units map[unitKey]*unitRow,
 				if !dec.writable[t] || !in.live[t] {
 					continue
 				}
+				if noCarrier(t, uk.kind) {
+					skipNoCarrier(t, uk, dec)
+					continue
+				}
 				if dec.forced {
 					if v, ok := row.cur[t]; ok && v.fp == dec.fp {
 						continue
@@ -963,6 +1146,10 @@ func assemblePlans(in *decideInput, units map[unitKey]*unitRow,
 			}
 			for _, t := range in.targets {
 				if !dec.writable[t] || !in.live[t] {
+					continue
+				}
+				if noCarrier(t, uk.kind) {
+					skipNoCarrier(t, uk, dec)
 					continue
 				}
 				have := map[string]bool{}
@@ -1017,85 +1204,11 @@ func assemblePlans(in *decideInput, units map[unitKey]*unitRow,
 				}
 			}
 		case string(hub.KindSkin), string(hub.KindScore):
-			// 内容键即值的两类先跑名录/指纹全局交集预检（单位级一次判定
-			// 全 peers——G11 收全的出口闸：Protected/专有皮肤与专有规则
-			// 集成绩在 hub 留存但永不导出）。
-			if uk.kind == string(hub.KindSkin) {
-				payload, ok := in.canon.skins[uk.identity]
-				if !ok {
-					continue
-				}
-				var sk hub.Skin
-				if err := json.Unmarshal([]byte(payload), &sk); err != nil {
-					out.pending.Unsupported++
-					continue
-				}
-				if r := deploy.SkinIntersectionReject(sk, in.targets); r != "" {
-					out.pending.Unsupported++
-					continue
-				}
-			}
 			if uk.kind == string(hub.KindScore) {
-				payload, ok := in.canon.scores[uk.identity]
-				if !ok {
-					continue
-				}
-				var sc hub.Score
-				if err := json.Unmarshal([]byte(payload), &sc); err != nil {
-					out.pending.Unsupported++
-					continue
-				}
-				if r := deploy.ScoreIntersectionReject(sc, in.targets); r != "" {
-					out.pending.Unsupported++
-					continue
-				}
+				scoreUnits = append(scoreUnits, uk) // 谱面集项装配完再判挂接依赖
+				continue
 			}
-			for _, t := range in.targets {
-				if !dec.writable[t] {
-					continue
-				}
-				if _, held := row.cur[t]; held {
-					// 内容键即值：正常轮持有 = 一致。拍板轮（forced）按
-					// 字段级覆盖——目标端字段可能与胜者端不同（Date/
-					// TotalScore 等），以胜者端投影载荷就地更新。
-					if dec.forced && t != dec.winner && in.live[t] {
-						payload := in.presenceLocal(dec.winner, hub.EntityKind(uk.kind), uk.identity)
-						if payload == "" {
-							continue
-						}
-						addItem(t, deploy.PlanItem{
-							Kind: hub.EntityKind(uk.kind), ContentKey: uk.identity,
-							Action: deploy.ActionUpdate, PayloadJSON: payload,
-							SourceFork: decisionSource(dec),
-							Summary:    in.sum.summary(hub.EntityKind(uk.kind), uk.identity),
-						})
-					}
-					continue
-				}
-				dead := tombstoneHit(in.tombs[t], hub.EntityKind(uk.kind), uk.identity)
-				if dead && !dec.forced {
-					out.pending.Restore++
-					continue
-				}
-				if !in.live[t] {
-					continue
-				}
-				if uk.kind == string(hub.KindSkin) {
-					addItem(t, deploy.PlanItem{
-						Kind: hub.KindSkin, ContentKey: uk.identity,
-						Action: deploy.ActionCreate, SourceFork: decisionSource(dec),
-						Restore: dead,
-						Summary: in.sum.summary(hub.KindSkin, uk.identity),
-					})
-				} else {
-					addItem(t, deploy.PlanItem{
-						Kind: hub.KindScore, ContentKey: uk.identity,
-						Action: deploy.ActionCreate, SourceFork: decisionSource(dec),
-						Restore: dead,
-						Summary: in.sum.summary(hub.KindScore, uk.identity),
-					})
-				}
-			}
+			emitByContent(uk, dec)
 		case hub.BaselineKindGameIni:
 			for _, t := range in.targets {
 				if !dec.writable[t] || !in.live[t] {
@@ -1123,6 +1236,11 @@ func assemblePlans(in *decideInput, units map[unitKey]*unitRow,
 				m[uk.identity] = deploy.IniValue{Value: dec.fp, SourceFork: decisionSource(dec)}
 			}
 		}
+	}
+
+	// 成绩在谱面集项装配完之后判挂接依赖：本轮新增的难度也要能挂上。
+	for _, uk := range scoreUnits {
+		emitByContent(uk, decs[uk])
 	}
 
 	// 收藏聚合项落计划：持有态或应有成员集与现状不同才出项。forced 取
@@ -1163,6 +1281,11 @@ func assemblePlans(in *decideInput, units map[unitKey]*unitRow,
 				Summary: in.sum.summary(hub.KindCollection, identity),
 			})
 		}
+	}
+	// 拍板判定中被判 skip 的端收回可写标记（勾选轮预演复核后还有一遍
+	// 终态收回，见 run.go——两处同一语义共用 retractForcedWritable）。
+	for t, items := range out.plans {
+		retractForcedWritable(in, decs, t, items)
 	}
 	return out
 }
@@ -1233,7 +1356,115 @@ func sortedSet(m map[string]bool) []string {
 
 // ---- 输入装载与基线推进 ----
 
-// loadDecideInput 装载判定输入面（一轮同步一次）。
+// iniSnapshotOf 读某端 game.ini 快照，只留同步面内的键：非共有 / 红灯
+// （旧快照可能残留）/ 用户关闭（§6.4）的键不建单位，自然不出决定值。无
+// 快照返回 false。
+func iniSnapshotOf(deps *Deps, fid string) (map[string]string, bool, error) {
+	vals, _, ok, err := deps.GameIni.Load(fid)
+	if err != nil {
+		return nil, false, fmt.Errorf("读 %s 的 ini 快照: %w", fid, err)
+	}
+	if !ok {
+		return nil, false, nil
+	}
+	filtered := make(map[string]string, len(vals))
+	for k, v := range vals {
+		if !inisettings.IsShared(k) || inisettings.IsUserDisabled(k) {
+			continue
+		}
+		if p, ok := forks.Profile(fid); ok && inisettings.IsRedLight(p, k) {
+			continue
+		}
+		filtered[k] = v
+	}
+	return filtered, true, nil
+}
+
+// reloadUnitValues 写后重读（§0.4 步骤 7）：对刚写入并重读成功的端，用
+// hub 的最新快照重算其在各判定单位上的取值。基线记的是「本轮结束时的
+// 最终值」——沿用预演时的写前快照，下一轮会把刚同步进来的值当成该端
+// 自行改动（来源端随后一改就出假冲突）。presence 与 game.ini 是两张
+// 快照，分别按各自重读成功的端刷新。
+func reloadUnitValues(ctx context.Context, deps *Deps, in *decideInput, units map[unitKey]*unitRow,
+	presence, ini []string) error {
+	only := map[string]bool{}
+	for _, row := range units {
+		for _, f := range presence {
+			delete(row.cur, f)
+			only[f] = true
+		}
+		for _, f := range ini {
+			delete(row.cur, f)
+		}
+	}
+	db := deps.Hub.DB()
+	for _, f := range presence {
+		m := map[hub.EntityKind]map[string]string{}
+		// 大实体类只取键（走覆盖索引，不读载荷；同 loadDecideInput）。
+		rows, err := db.QueryContext(ctx, `
+SELECT kind, content_key FROM presence
+WHERE fork_id=? AND kind IN ('beatmap_set','skin','score')`, f)
+		if err != nil {
+			return fmt.Errorf("重读 %s 的 presence 键: %w", f, err)
+		}
+		for rows.Next() {
+			var kind, ck string
+			if err := rows.Scan(&kind, &ck); err != nil {
+				rows.Close()
+				return fmt.Errorf("扫 %s 的 presence 键: %w", f, err)
+			}
+			k := hub.EntityKind(kind)
+			if m[k] == nil {
+				m[k] = map[string]string{}
+			}
+			m[k][ck] = ""
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return fmt.Errorf("遍历 %s 的 presence 键: %w", f, err)
+		}
+		rows.Close()
+		rows, err = db.QueryContext(ctx, `
+SELECT kind, content_key, local_values FROM presence
+WHERE fork_id=? AND kind NOT IN ('beatmap_set','skin','score')`, f)
+		if err != nil {
+			return fmt.Errorf("重读 %s 的 presence: %w", f, err)
+		}
+		for rows.Next() {
+			var kind, ck, lv string
+			if err := rows.Scan(&kind, &ck, &lv); err != nil {
+				rows.Close()
+				return fmt.Errorf("扫 %s 的 presence 行: %w", f, err)
+			}
+			k := hub.EntityKind(kind)
+			if m[k] == nil {
+				m[k] = map[string]string{}
+			}
+			m[k][ck] = lv
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return fmt.Errorf("遍历 %s 的 presence: %w", f, err)
+		}
+		rows.Close()
+		in.presence[f] = m
+	}
+	for _, f := range ini {
+		if !in.gameIni {
+			continue
+		}
+		vals, _, err := iniSnapshotOf(deps, f)
+		if err != nil {
+			return err
+		}
+		in.ini[f] = vals
+		only[f] = true
+	}
+	buildUnitsInto(in, units, nil, only)
+	return nil
+}
+
+// loadDecideInput 装配判定输入面（一轮同步一次）。
 //   - presence：全行读入后按 Source||Target 端过滤（参与端外的不入判定）；
 //   - baseline：baseline 表全行（同样按单位 kind 面与参与端过滤）；
 //   - ini：逐端读快照仓——仅本轮成功跑过收集的端参与（跳过端的 ini
@@ -1249,6 +1480,8 @@ func loadDecideInput(ctx context.Context, deps *Deps, sources, targets []string,
 		presence:  map[string]map[hub.EntityKind]map[string]string{},
 		baseline:  map[unitKey]map[string]string{},
 		ini:       map[string]map[string]string{},
+		skinNames: map[string]map[string]string{},
+		setVis:    map[string]map[string]string{},
 		sources:   append([]string(nil), sources...),
 		targets:   append([]string(nil), targets...),
 		live:      live,
@@ -1263,6 +1496,7 @@ func loadDecideInput(ctx context.Context, deps *Deps, sources, targets []string,
 			sets:            map[string]bool{},
 			setOrigin:       map[string]string{},
 			setRep:          map[string]string{},
+			setVisHashes:    map[string]string{},
 			skins:           map[string]string{},
 			scores:          map[string]string{},
 			kbs:             map[string]bool{},
@@ -1358,24 +1592,12 @@ FROM presence WHERE kind NOT IN ('beatmap_set','skin','score')`)
 			if !freshIni[fid] {
 				continue
 			}
-			vals, _, ok, err := deps.GameIni.Load(fid)
+			vals, ok, err := iniSnapshotOf(deps, fid)
 			if err != nil {
-				return nil, fmt.Errorf("读 %s 的 ini 快照: %w", fid, err)
+				return nil, err
 			}
 			if ok {
-				// 只判同步面内的键：非共有 / 红灯（旧快照可能残留）/ 用户
-				// 关闭（§6.4）的键不建单位，自然不出决定值。
-				filtered := make(map[string]string, len(vals))
-				for k, v := range vals {
-					if !inisettings.IsShared(k) || inisettings.IsUserDisabled(k) {
-						continue
-					}
-					if p, ok := forks.Profile(fid); ok && inisettings.IsRedLight(p, k) {
-						continue
-					}
-					filtered[k] = v
-				}
-				in.ini[fid] = filtered
+				in.ini[fid] = vals
 			}
 		}
 	}
@@ -1493,13 +1715,27 @@ ORDER BY CASE WHEN identity_key LIKE 'online:%' THEN 0 ELSE 1 END, identity_key`
 	if err != nil {
 		return nil, fmt.Errorf("读 canonical 谱面集: %w", err)
 	}
+	// hub 连接池钉为单连接：游标未关时不能再查，否则自死锁。未注册身份键
+	// 的集先记下，关游标后再按载荷现算。
+	type currentSet struct{ hash, origin, identity string }
+	var current []currentSet
 	for bsRows.Next() {
-		var k, origin string
-		if err := bsRows.Scan(&k, &origin); err != nil {
+		var c currentSet
+		if err := bsRows.Scan(&c.hash, &c.origin); err != nil {
 			bsRows.Close()
 			return nil, fmt.Errorf("扫 canonical 谱面集: %w", err)
 		}
-		ik := in.hashIdent[k]
+		c.identity = in.hashIdent[c.hash]
+		current = append(current, c)
+	}
+	if err := bsRows.Err(); err != nil {
+		bsRows.Close()
+		return nil, fmt.Errorf("遍历 canonical 谱面集: %w", err)
+	}
+	bsRows.Close()
+	for _, c := range current {
+		k, origin := c.hash, c.origin
+		ik := c.identity
 		if ik == "" {
 			var p string
 			if deps.Hub.DB().QueryRowContext(ctx, `SELECT payload FROM beatmap_set WHERE content_hash=?`, k).Scan(&p) == nil {
@@ -1519,11 +1755,6 @@ ORDER BY CASE WHEN identity_key LIKE 'online:%' THEN 0 ELSE 1 END, identity_key`
 			in.canon.beatmapVersions[ik] = append(in.canon.beatmapVersions[ik], k)
 		}
 	}
-	if err := bsRows.Err(); err != nil {
-		bsRows.Close()
-		return nil, fmt.Errorf("遍历 canonical 谱面集: %w", err)
-	}
-	bsRows.Close()
 	if err := load(`SELECT content_hash, payload, origin_fork FROM skin`, func(k, p, _ string) {
 		in.canon.skins[k] = p
 		uk := unitKey{string(hub.KindSkin), k, ""}
@@ -1643,6 +1874,64 @@ ORDER BY CASE WHEN identity_key LIKE 'online:%' THEN 0 ELSE 1 END, identity_key`
 		return nil, fmt.Errorf("遍历 canonical 模组预设: %w", err)
 	}
 	rows.Close()
+
+	// 预演对偶面：与写入器现场复核同口径的数据，装配时据此把执行期必然
+	// 跳过的项直接判 skip。集内非隐藏难度哈希（成绩挂接，§5.2-3）只在
+	// 成绩板块开启时读；各端皮肤的 Name（Name 弱键防线）只在皮肤板块开启
+	// 时读。
+	if kinds[hub.KindScore] {
+		if err := load(`SELECT content_hash, '', vis_hash_list FROM beatmap_set_meta`, func(k, _, vis string) {
+			in.canon.setVisHashes[k] = vis
+		}); err != nil {
+			return nil, fmt.Errorf("读谱面集难度哈希列表: %w", err)
+		}
+		// 按端非隐藏难度清单（Hidden 是端本地字段，B7）：成绩挂接预演与
+		// 写入器索引同口径——目标端已有的集按该端自己的可见难度算。
+		rows, err := deps.Hub.DB().QueryContext(ctx,
+			`SELECT fork_id, content_key, vis_hash_list FROM presence_set_meta`)
+		if err != nil {
+			return nil, fmt.Errorf("读各端可见难度清单: %w", err)
+		}
+		for rows.Next() {
+			var fid, ck, vis string
+			if err := rows.Scan(&fid, &ck, &vis); err != nil {
+				rows.Close()
+				return nil, fmt.Errorf("扫各端可见难度清单: %w", err)
+			}
+			if in.setVis[fid] == nil {
+				in.setVis[fid] = map[string]string{}
+			}
+			in.setVis[fid][ck] = vis
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("遍历各端可见难度清单: %w", err)
+		}
+		rows.Close()
+	}
+	if kinds[hub.KindSkin] {
+		rows, err := deps.Hub.DB().QueryContext(ctx,
+			`SELECT fork_id, content_key, COALESCE(json_extract(local_values, '$.Name'), '') FROM presence WHERE kind='skin' AND json_valid(local_values)`)
+		if err != nil {
+			return nil, fmt.Errorf("读各端皮肤名: %w", err)
+		}
+		for rows.Next() {
+			var fid, ck, name string
+			if err := rows.Scan(&fid, &ck, &name); err != nil {
+				rows.Close()
+				return nil, fmt.Errorf("扫各端皮肤名: %w", err)
+			}
+			if in.skinNames[fid] == nil {
+				in.skinNames[fid] = map[string]string{}
+			}
+			in.skinNames[fid][ck] = name
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("遍历各端皮肤名: %w", err)
+		}
+		rows.Close()
+	}
 	return in, nil
 }
 

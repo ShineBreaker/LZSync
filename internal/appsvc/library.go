@@ -249,12 +249,23 @@ func (s *realCompare) canonItems(ctx context.Context, kind hub.EntityKind, sum *
 		if err != nil {
 			return nil, fmt.Errorf("appsvc: 读 canonical 谱面集: %w", err)
 		}
-		defer rows.Close()
+		// hub 连接池钉为单连接：游标未关时不能再查，否则自死锁——键先
+		// 全部取出，兜底现算放在关游标之后。
+		var keys []string
 		for rows.Next() {
 			var k string
 			if err := rows.Scan(&k); err != nil {
+				rows.Close()
 				return nil, fmt.Errorf("appsvc: 扫谱面集: %w", err)
 			}
+			keys = append(keys, k)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("appsvc: 遍历谱面集: %w", err)
+		}
+		rows.Close()
+		for _, k := range keys {
 			ik := anchor[k]
 			if ik == "" {
 				var p string
@@ -268,7 +279,7 @@ func (s *realCompare) canonItems(ctx context.Context, kind hub.EntityKind, sum *
 			}
 			out = append(out, canonItem{ContentKey: k, IdentityKey: ik, Summary: sum.summary(kind, k)})
 		}
-		return out, rows.Err()
+		return out, nil
 	case hub.KindCollection:
 		rows, err := s.deps.Hub.DB().QueryContext(ctx, `SELECT content_key FROM collection`)
 		if err != nil {

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -98,6 +99,7 @@ type preparedRun struct {
 	decs     map[unitKey]*unitDecision
 	sel      []Selection
 	selUnits map[unitKey]bool
+	in       *decideInput // 判定输入面（写后重读取值时复用其索引）
 }
 
 var runSeq atomic.Int64
@@ -137,6 +139,46 @@ func collectMode(role ForkRole) collect.Mode {
 		return collect.ModeSourceOnly
 	default:
 		return collect.ModeSnapshotOnly
+	}
+}
+
+// applyGate 并行收集的「入 hub」排序闸门（collect.ApplyGate 的实现）：各端
+// 投影并行，入 hub 按端序（parts 的 ForkID 升序——与顺序收集时一致）逐个
+// 放行。canonical 首见即定且不可改（§0-B2）：若让入 hub 随 goroutine 调度
+// 先后进行，同一内容键多端持有且载荷有别时（如 Hidden 各端不同），每轮
+// 的 canonical 载荷与来源端都可能不同。
+type applyGate struct {
+	mu   sync.Mutex
+	cond *sync.Cond
+	next int // 下一个可入 hub 的端序号
+}
+
+// applyTicket 闸门的一个端位（序号即放行顺序）。
+type applyTicket struct {
+	gate *applyGate
+	i    int
+}
+
+// Enter 阻塞到轮到本端入 hub。
+func (t applyTicket) Enter() {
+	t.gate.mu.Lock()
+	for t.gate.next != t.i {
+		t.gate.cond.Wait()
+	}
+	t.gate.mu.Unlock()
+}
+
+// Leave 放行下一端：入 hub 完成后调用；没走到 Enter 的端（投影失败、守卫
+// 拦截）也必须调用——等到轮到自己再跳过，否则后续端永久等待。幂等。
+func (t applyTicket) Leave() {
+	t.gate.mu.Lock()
+	defer t.gate.mu.Unlock()
+	for t.gate.next < t.i {
+		t.gate.cond.Wait()
+	}
+	if t.gate.next == t.i {
+		t.gate.next++
+		t.gate.cond.Broadcast()
 	}
 }
 
@@ -220,40 +262,64 @@ func (s *realSync) prepareRun(ctx context.Context, sel []Selection) (RunPreview,
 		sel:            sel,
 	}
 
-	// §0.4 步骤 2：逐端守卫 + 按角色收集。
-	for _, p := range parts {
+	// §0.4 步骤 2：逐端守卫 + 按角色收集。各端的库、目录与游戏进程互不
+	// 相干，端间并行；结果各写各的槽位，全部返回后按 ForkID 序归并
+	//（§0-B11：一端失败不拖累其他端）。入 hub 经排序闸门按端序放行——
+	// canonical 首见即定且不可改（§0-B2），不能由 goroutine 调度决定。
+	type collectOutcome struct {
+		skip   string // 守卫/收集失败原因；空 = 成功
+		report collect.Report
+	}
+	outcomes := make([]collectOutcome, len(parts))
+	gate := &applyGate{}
+	gate.cond = sync.NewCond(&gate.mu)
+	var wg sync.WaitGroup
+	for i, p := range parts {
 		run.roles[p.ref.ForkID] = p.role
 		run.refs[p.ref.ForkID] = p.ref
 		run.order = append(run.order, p.ref.ForkID)
 		run.modes[p.ref.ForkID] = collectMode(p.role)
-		if err := s.guardClear(p.ref.ForkID); err != nil {
-			run.skipped[p.ref.ForkID] = fmt.Sprintf("游戏运行中：%s", err.Error())
-			logbuf.Warnf("sync: 跳过 %s（%s）", p.ref.ForkID, run.skipped[p.ref.ForkID])
+		wg.Add(1)
+		go func(i int, ref forks.LibraryRef, mode collect.Mode) {
+			defer wg.Done()
+			// 守卫拦截/收集失败（没走到入 hub）的端也放行后续端。
+			defer (applyTicket{gate, i}).Leave()
+			if err := s.guardClear(ref.ForkID); err != nil {
+				outcomes[i].skip = fmt.Sprintf("游戏运行中：%s", err.Error())
+				return
+			}
+			// 仅目标端也收 ini 快照（v(t) 与基线输入，读侧不改文件）。
+			opts := collect.Options{Mode: mode, Kinds: kinds, GameIni: wantGameIni, ApplyGate: applyTicket{gate, i}}
+			collectAt := time.Now()
+			s.prog(ProgressEvent{Service: "run", Stage: string(collect.StageProject), ForkID: ref.ForkID, At: time.Now(),
+				Message: fmt.Sprintf("开始收集 %s", ref.ForkID)})
+			cr, err := s.cRunner().CollectWith(ctx, ref, opts, func(stage collect.Stage, current, total int) {
+				s.prog(ProgressEvent{Service: "run", Stage: string(stage), ForkID: ref.ForkID, Current: current, Total: total,
+					At: time.Now(), Message: fmt.Sprintf("%s · %s：%d/%d", ref.ForkID, stageLabel(stage), current, total)})
+			})
+			if err != nil {
+				outcomes[i].skip = err.Error() // 收集失败的端不写（presence 失真）
+				logbuf.Errorf("sync: 收集 %s 失败（%s）：%v", ref.ForkID, time.Since(collectAt).Round(time.Millisecond), err)
+				return
+			}
+			logbuf.Debugf("sync: 收集 %s 完成（%s, mode=%v, entities=%v, skips=%d）",
+				ref.ForkID, time.Since(collectAt).Round(time.Millisecond), mode, cr.Entities, len(cr.Skips))
+			outcomes[i].report = cr
+		}(i, p.ref, collectMode(p.role))
+	}
+	wg.Wait()
+	for i, p := range parts {
+		fid, oc := p.ref.ForkID, outcomes[i]
+		if oc.skip != "" {
+			run.skipped[fid] = oc.skip
+			logbuf.Warnf("sync: 跳过 %s（%s）", fid, oc.skip)
 			continue
 		}
-		opts := collect.Options{
-			Mode:    run.modes[p.ref.ForkID],
-			Kinds:   kinds,
-			GameIni: wantGameIni, // 仅目标端也收 ini 快照（v(t) 与基线输入，读侧不改文件）
-		}
-		collectAt := time.Now()
-		s.prog(ProgressEvent{Service: "run", Stage: string(collect.StageProject), ForkID: p.ref.ForkID, At: time.Now(),
-			Message: fmt.Sprintf("开始收集 %s", p.ref.ForkID)})
-		cr, err := s.cRunner().CollectWith(ctx, p.ref, opts, func(stage collect.Stage, current, total int) {
-			s.prog(ProgressEvent{Service: "run", Stage: string(stage), ForkID: p.ref.ForkID, Current: current, Total: total,
-				At: time.Now(), Message: fmt.Sprintf("%s · %s：%d/%d", p.ref.ForkID, stageLabel(stage), current, total)})
-		})
-		if err != nil {
-			run.skipped[p.ref.ForkID] = err.Error() // 收集失败的端不写（presence 失真）
-			logbuf.Errorf("sync: 收集 %s 失败（%s）：%v", p.ref.ForkID, time.Since(collectAt).Round(time.Millisecond), err)
-			continue
-		}
-		logbuf.Debugf("sync: 收集 %s 完成（%s, mode=%v, entities=%v, skips=%d）",
-			p.ref.ForkID, time.Since(collectAt).Round(time.Millisecond), run.modes[p.ref.ForkID], cr.Entities, len(cr.Skips))
-		run.collectReports[p.ref.ForkID] = &cr
-		run.fresh[p.ref.ForkID] = true
+		cr := oc.report
+		run.collectReports[fid] = &cr
+		run.fresh[fid] = true
 		if s.deps.GameIni != nil && wantGameIni {
-			run.freshIni[p.ref.ForkID] = true
+			run.freshIni[fid] = true
 		}
 	}
 	sort.Strings(run.order)
@@ -275,7 +341,7 @@ func (s *realSync) prepareRun(ctx context.Context, sel []Selection) (RunPreview,
 		logbuf.Errorf("sync: 三方判定失败：%v", err)
 		return RunPreview{}, fmt.Errorf("三方判定: %w", err)
 	}
-	run.units, run.decs, run.pending = outcome.units, outcome.decs, outcome.pending
+	run.units, run.decs, run.pending, run.in = outcome.units, outcome.decs, outcome.pending, outcome.in
 
 	if sel == nil {
 		// §0.4 步骤 3-4（全量轮）：计划与 ini 决定值由三方判定产出，
@@ -358,6 +424,16 @@ func (s *realSync) prepareRun(ctx context.Context, sel []Selection) (RunPreview,
 				planItems = append(planItems, planItemFrom(it, sum))
 			}
 			planItems = append(planItems, resolvedPlans[p.ref.ForkID]...)
+			// 勾选轮的计划绕开/半绕开 assemblePlans（planItemFrom 按对账
+			// 类目直接出项；Winner 项的装配看不到无 Winner 勾选的同批
+			// 谱面集）：执行期写入器的现场复核规则在这里补齐预演对偶，
+			// 否则「预演 N / 执行跳过 M」在该入口原样复现。
+			planItems = preflightPlanItems(ctx, outcome.in, p.ref.ForkID, planItems)
+			// 装配期误判的缺锚成绩（同批无 Winner 谱面集能补锚）升回
+			// create；随后把仍被判 skip 的拍板项收回 writable——跳过的项
+			// 不落地，基线不能记决定值，否则下一轮静默消失。
+			upgradeAnchoredScoreItems(outcome.in, p.ref.ForkID, planItems)
+			retractForcedWritable(outcome.in, forced, p.ref.ForkID, planItems)
 			// 勾选但不在本端预演中的项：逐端如实记 skip（快照可能已过期）。
 			inPlan := seen
 			for _, it := range items {
@@ -450,10 +526,26 @@ func (s *realSync) prepareRun(ctx context.Context, sel []Selection) (RunPreview,
 	return RunPreview{RunID: runID, Targets: targets, Skipped: skipped, Pending: run.pending}, nil
 }
 
+// forkOutcome 是单端投放的产出：各端 goroutine 只写自己的槽位，全部
+// 返回后由 CommitRun 按 ForkID 序归并进报告。
+type forkOutcome struct {
+	fr          ForkRunReport
+	fresh       bool      // presence 快照可信（无写入，或写入并重收集成功）
+	freshIni    bool      // ini 快照可信
+	unsupported int       // 全局交集排除计数（Pending.Unsupported 的输入）
+	recollect   bool      // 待重收集（realm 写入成功）
+	reloaded    bool      // 已重收集：取值面须按写后快照重读
+	iniReloaded bool      // ini 写入成功且快照已重读
+	unwritable  []unitKey // ini 决定值未落盘的单位：该端基线不强写决定值
+}
+
 // CommitRun 执行已准备的一轮（§0.4 步骤 6-7）：逐目标端投放（一端失败
 // 记 Error 继续下一端）→ game.ini 按交集随后（板块开且有来源快照，源从
-// Source 端中挑最新快照）→ 对写入成功的目标端按原 Mode 重收集刷新快照。
-// 未知/过期 runID → 错误「请重新同步」。
+// Source 端中挑最新快照）→ 对写入成功的目标端按原 Mode 重收集刷新快照
+// → 以写后重读的取值推进基线。投放与重收集各自端间并行，但分两步走
+// （先全部投放、再全部重收集）：投放期间 hub 的版本链/快照不因别的端
+// 重收集而变动，各端读到的与预演快照一致。未知/过期 runID → 错误「请
+// 重新同步」。
 func (s *realSync) CommitRun(runID string) (RunReport, error) {
 	startedAt := time.Now()
 	// 先拿忙锁再消费 runID——busy 时直接报错而非把计划删掉丢掉。
@@ -478,6 +570,17 @@ func (s *realSync) CommitRun(runID string) (RunReport, error) {
 	s.setCancel(cancel)
 	defer cancel()
 
+	// 并行投放途中暂挂备份保留清理（清理按源文件名不分端，途中清理会
+	// 删掉对端本次写入的还原基准）；投放与重收集全部结束后统一清理。
+	if s.deps.Backups != nil {
+		s.deps.Backups.HoldPrune()
+		defer func() {
+			if err := s.deps.Backups.ReleasePrune(); err != nil {
+				logbuf.Errorf("sync: 备份保留清理失败：%v", err)
+			}
+		}()
+	}
+
 	report := RunReport{Pending: run.pending, Forks: []ForkRunReport{}}
 	// 基线推进的新鲜度面（§0.3「成功快照/写后重读」）：presence 基线要求
 	// 本轮收集成功且（有写入 → 投放+重收集成功）；ini 基线要求本轮 ini
@@ -491,147 +594,45 @@ func (s *realSync) CommitRun(runID string) (RunReport, error) {
 	for fid := range run.freshIni {
 		freshIni[fid] = true
 	}
-	for _, fid := range run.order {
-		role := run.roles[fid]
-		fr := ForkRunReport{ForkID: fid, Source: role.Source, Target: role.Target}
-		// addError 记本端的首个错误，后续错误以「；」追加（单项级批失败
-		// 摘要与 ini/重收集错误可并存，都是用户需要看到的事实）。
-		addError := func(msg string) {
-			if msg == "" {
-				return
-			}
-			if fr.Error == "" {
-				fr.Error = msg
-				return
-			}
-			fr.Error += "；" + msg
+	// §0.4 步骤 6-7：逐目标端投放 → 重收集。各端写各自的库、做各自的
+	// 备份，端间并行（§0-B11：一端失败不影响其他端）；hub 是单连接，
+	// 写入与读自然排队。结果各写各的槽位，全部返回后按 ForkID 序归并。
+	outcomes := make([]forkOutcome, len(run.order))
+	parallel := func(fn func(i int, fid string)) {
+		var wg sync.WaitGroup
+		for i, fid := range run.order {
+			wg.Add(1)
+			go func(i int, fid string) {
+				defer wg.Done()
+				fn(i, fid)
+			}(i, fid)
 		}
-		if cr, ok := run.collectReports[fid]; ok {
-			fr.Collect = cr
+		wg.Wait()
+	}
+	parallel(func(i int, fid string) { outcomes[i] = s.deployFork(ctx, run, fid) })
+	parallel(func(i int, fid string) {
+		if outcomes[i].recollect {
+			s.recollectFork(ctx, run, fid, &outcomes[i])
 		}
-		if reason, skip := run.skipped[fid]; skip {
-			fr.Skipped, fr.SkipReason = true, reason
-			report.Forks = append(report.Forks, fr)
-			continue
+	})
+
+	var reloaded, iniReloaded []string
+	for i, fid := range run.order {
+		oc := outcomes[i]
+		report.Forks = append(report.Forks, oc.fr)
+		report.Pending.Unsupported += oc.unsupported
+		fresh[fid], freshIni[fid] = oc.fresh, oc.freshIni
+		if oc.reloaded {
+			reloaded = append(reloaded, fid)
 		}
-		plan, hasPlan := run.plans[fid]
-		actionable := false
-		if hasPlan {
-			for _, it := range plan.Items {
-				if it.Action != deploy.ActionSkip {
-					actionable = true
-					break
-				}
-			}
+		if oc.iniReloaded {
+			iniReloaded = append(iniReloaded, fid)
 		}
-		realmOK := false // realm 投放成功（重收集的唯一触发条件）
-		if role.Target && hasPlan && actionable {
-			if ctx.Err() != nil {
-				fr.Error = ctx.Err().Error()
-				fresh[fid] = false
-				report.Forks = append(report.Forks, fr)
-				continue
-			}
-			s.prog(ProgressEvent{Service: "run", Stage: string(deploy.StageGuard), ForkID: fid, At: time.Now(),
-				Message: fmt.Sprintf("开始投放到 %s（%d 项）", fid, len(plan.Items))})
-			rep, derr := s.dRunner().Deploy(ctx, *plan, func(stage deploy.Stage, batchIndex, batchTotal, current, total int) {
-				s.prog(ProgressEvent{Service: "run", Stage: string(stage), ForkID: fid, Current: current, Total: total,
-					At: time.Now(), Message: fmt.Sprintf("%s · 批 %d/%d · %s：%d/%d", fid, batchIndex, batchTotal, stageLabel(stage), current, total)})
-			})
-			fr.Deploy = &rep
-			if derr != nil {
-				// realm 投放失败 → 本端不做 ini、不重收集、基线不动。
-				fr.Error = derr.Error()
-				fresh[fid] = false
-				logbuf.Errorf("sync: 投放到 %s 失败：%v", fid, derr)
-				report.Forks = append(report.Forks, fr)
-				continue
-			}
-			// 单项级批失败（干净回滚，其他板块已继续）：已提交批照常重收集
-			// 与推进基线，失败事实进 ForkRunReport.Error 让主页面可见。
-			if partial := rep.PartialFailureSummary(); partial != "" {
-				logbuf.Errorf("sync: 投放到 %s 部分批次失败：%s", fid, partial)
-				for _, fb := range rep.FailedBatches {
-					logbuf.Errorf("sync:   失败批 #%d（%d项）: %s", fb.BatchIndex, len(fb.Items), fb.Reason)
-				}
-				addError(partial)
-			}
-			logbuf.Infof("sync: 投放到 %s 完成（写入=%d 跳过类=%d 失败批=%d 备份=%s）",
-				fid, len(rep.Applied), len(rep.Skipped), len(rep.FailedBatches), rep.BackupPath)
-			realmOK = true
-			report.Pending.Unsupported += intersectionSkipCount(rep)
-		}
-		// game.ini 逐键决定值写入（§0.3/G8：板块开 + 未跳过 Target 且
-		// 有决定键值即跑——「只有 ini 不同」必须能同步）。
-		if role.Target && run.gameIni && len(run.ini[fid]) > 0 {
-			if gi, gerr := deploy.SyncGameIniValues(run.refs[fid], run.ini[fid], run.intersection,
-				s.deps.Backups, s.deps.Guard); gerr == nil {
-				if fr.Deploy != nil {
-					fr.Deploy.GameIni = &gi
-				} else {
-					fr.Deploy = &deploy.Report{GameIni: &gi}
-				}
-				// 写后重读快照（基线推进的最终值输入；勾选轮未重拍
-				// ini 快照，写成功的端补记新鲜度好让处置单位基线推进）。
-				if rerr := s.refreshIniSnapshot(run.refs[fid]); rerr != nil {
-					freshIni[fid] = false
-					addError(fmt.Sprintf("ini 写入成功但快照重读失败：%s", rerr.Error()))
-				} else {
-					freshIni[fid] = true
-				}
-				// 目标端缺 game.ini 或该键被交集/策略跳过而未实际落盘时，不强写
-				// 决定值进基线，保留该端实际当前态（避免无 game.ini 的端下轮被误判删除）。
-				for uk, fd := range run.forced {
-					if uk.kind != hub.BaselineKindGameIni || fd == nil || !fd.decided || !fd.writable[fid] {
-						continue
-					}
-					if _, wrote := gi.Applied[uk.identity]; wrote {
-						continue
-					}
-					if row := run.units[uk]; row == nil || row.cur[fid].fp != fd.fp {
-						fd.writable[fid] = false
-					}
-				}
-			} else {
-				logbuf.Errorf("sync: %s 写入 game.ini 失败：%v", fid, gerr)
-				addError(gerr.Error())
-				freshIni[fid] = false // ini 写入失败 → 该端 ini 基线不动
+		for _, uk := range oc.unwritable {
+			if fd := run.forced[uk]; fd != nil {
+				fd.writable[fid] = false
 			}
 		}
-		// 没有别的写入时也扫一遍。被清成 -1 的谱面 id 不进差异计划，
-		// 只在这里才能被下一次同步补回来。
-		if role.Target && !realmOK {
-			if ref, ok := run.refs[fid]; ok {
-				if n, rerr := s.dRunner().RepairBeatmapLeaderboards(ctx, ref); rerr != nil {
-					addError(rerr.Error())
-				} else if n > 0 {
-					realmOK = true
-					if fr.Deploy == nil {
-						fr.Deploy = &deploy.Report{}
-					}
-					fr.Deploy.Skipped = append(fr.Deploy.Skipped, hub.SkipStat{
-						Reason: deploy.BeatmapIdentityRepairReason,
-						Count:  n,
-					})
-				}
-			}
-		}
-		if realmOK {
-			// 重收集：写入成功的目标端按原 Mode 刷新快照/presence。
-			opts := collect.Options{
-				Mode:    run.modes[fid],
-				Kinds:   run.kinds,
-				GameIni: run.gameIni,
-			}
-			if cr, cerr := s.cRunner().CollectWith(ctx, run.refs[fid], opts, nil); cerr == nil {
-				fr.Collect = &cr
-			} else {
-				fresh[fid] = false // 重收集失败 → 最终值不可信，基线不动
-				logbuf.Errorf("sync: %s 投放成功但重收集失败：%v", fid, cerr)
-				addError(fmt.Sprintf("投放成功但重收集失败：%s", cerr.Error()))
-			}
-		}
-		report.Forks = append(report.Forks, fr)
 	}
 
 	// 弱键版本配对确认：勾选拍板且无目标端报错时，将弱键身份标为已确认并把旧版
@@ -688,6 +689,18 @@ func (s *realSync) CommitRun(runID string) (RunReport, error) {
 		only = su
 		scope = suRows(run.units, su)
 	}
+	// 先按写后重读的快照重算取值：基线是「本轮结束时的最终值」，沿用
+	// 预演时的写前快照会把刚同步进来的值留成「该端已改动」的假象。勾选
+	// 轮的 forced 可写端不读快照（基线直接记决定值），重读喂给未落盘
+	// （writable 被置否）与被拒勾选覆盖的单位。重读失败就不推进（陈旧
+	// 取值推进成基线会吞掉真实改动）。
+	if len(reloaded) > 0 || len(iniReloaded) > 0 {
+		if err := reloadUnitValues(ctx, &s.deps, run.in, run.units, reloaded, iniReloaded); err != nil {
+			logbuf.Errorf("sync: 写后重读取值失败：%v", err)
+			report.BaselineError = err.Error()
+			return report, nil
+		}
+	}
 	rows := baselineRows(scope, run.decs, run.forced, func(kind string) map[string]bool {
 		if kind == hub.BaselineKindGameIni {
 			return freshIni
@@ -713,6 +726,161 @@ func (s *realSync) CommitRun(runID string) (RunReport, error) {
 	logbuf.Infof("sync: 写入结束 runID=%s 耗时=%s 写入=%d 出错端=%d 跳过端=%d baselineErr=%q",
 		runID, time.Since(startedAt).Round(time.Millisecond), appliedTotal, errForks, skipForks, report.BaselineError)
 	return report, nil
+}
+
+// deployFork 对单个端投放（§0.4 步骤 6）：realm 计划 → game.ini → 排行榜
+// 身份修复。realm 投放失败 → 本端不做 ini、不重收集、基线不动。
+func (s *realSync) deployFork(ctx context.Context, run *preparedRun, fid string) forkOutcome {
+	role := run.roles[fid]
+	oc := forkOutcome{fresh: run.fresh[fid], freshIni: run.freshIni[fid]}
+	fr := &oc.fr
+	fr.ForkID, fr.Source, fr.Target = fid, role.Source, role.Target
+	if cr, ok := run.collectReports[fid]; ok {
+		fr.Collect = cr
+	}
+	if reason, skip := run.skipped[fid]; skip {
+		fr.Skipped, fr.SkipReason = true, reason
+		return oc
+	}
+	plan, hasPlan := run.plans[fid]
+	actionable := 0
+	if hasPlan {
+		for _, it := range plan.Items {
+			if it.Action != deploy.ActionSkip {
+				actionable++
+			}
+		}
+	}
+	realmOK := false // realm 投放成功（重收集的唯一触发条件）
+	if role.Target && hasPlan {
+		// 计划全是预演判定的跳过项时，Deploy 只计数、不开库不备份（报告
+		// 里才有这些项的「跳过」）；有要落地的项才受取消点约束。
+		if actionable > 0 && ctx.Err() != nil {
+			fr.Error = ctx.Err().Error()
+			oc.fresh = false
+			return oc
+		}
+		if actionable > 0 {
+			s.prog(ProgressEvent{Service: "run", Stage: string(deploy.StageGuard), ForkID: fid, At: time.Now(),
+				Message: fmt.Sprintf("开始投放到 %s（%d 项）", fid, actionable)})
+		}
+		rep, derr := s.dRunner().Deploy(ctx, *plan, func(stage deploy.Stage, batchIndex, batchTotal, current, total int) {
+			s.prog(ProgressEvent{Service: "run", Stage: string(stage), ForkID: fid, Current: current, Total: total,
+				At: time.Now(), Message: fmt.Sprintf("%s · 批 %d/%d · %s：%d/%d", fid, batchIndex, batchTotal, stageLabel(stage), current, total)})
+		})
+		fr.Deploy = &rep
+		if derr != nil {
+			// realm 投放失败 → 本端不做 ini、不重收集、基线不动。
+			fr.Error = derr.Error()
+			oc.fresh = false
+			logbuf.Errorf("sync: 投放到 %s 失败：%v", fid, derr)
+			return oc
+		}
+		if actionable > 0 {
+			// 单项级批失败（干净回滚，其他板块已继续）：已提交批照常重收集
+			// 与推进基线，失败事实进 ForkRunReport.Error 让主页面可见。
+			if partial := rep.PartialFailureSummary(); partial != "" {
+				logbuf.Errorf("sync: 投放到 %s 部分批次失败：%s", fid, partial)
+				for _, fb := range rep.FailedBatches {
+					logbuf.Errorf("sync:   失败批 #%d（%d项）: %s", fb.BatchIndex, len(fb.Items), fb.Reason)
+				}
+				appendError(&fr.Error, partial)
+			}
+			logbuf.Infof("sync: 投放到 %s 完成（写入=%d 跳过类=%d 失败批=%d 备份=%s）",
+				fid, len(rep.Applied), len(rep.Skipped), len(rep.FailedBatches), rep.BackupPath)
+			realmOK = true
+		}
+		oc.unsupported = intersectionSkipCount(rep)
+	}
+	// game.ini 逐键决定值写入（§0.3/G8：板块开 + 未跳过 Target 且
+	// 有决定键值即跑——「只有 ini 不同」必须能同步）。
+	if role.Target && run.gameIni && len(run.ini[fid]) > 0 {
+		if gi, gerr := deploy.SyncGameIniValues(run.refs[fid], run.ini[fid], run.intersection,
+			s.deps.Backups, s.deps.Guard); gerr == nil {
+			if fr.Deploy != nil {
+				fr.Deploy.GameIni = &gi
+			} else {
+				fr.Deploy = &deploy.Report{GameIni: &gi}
+			}
+			// 写后重读快照（基线推进的最终值输入；勾选轮未重拍
+			// ini 快照，写成功的端补记新鲜度好让处置单位基线推进）。
+			if rerr := s.refreshIniSnapshot(run.refs[fid]); rerr != nil {
+				oc.freshIni = false
+				appendError(&fr.Error, fmt.Sprintf("ini 写入成功但快照重读失败：%s", rerr.Error()))
+			} else {
+				oc.freshIni = true
+				oc.iniReloaded = true
+			}
+			// 目标端缺 game.ini 或该键被交集/策略跳过而未实际落盘时，不强写
+			// 决定值进基线，保留该端实际当前态（避免无 game.ini 的端下轮被误判删除）。
+			for uk, fd := range run.forced {
+				if uk.kind != hub.BaselineKindGameIni || fd == nil || !fd.decided || !fd.writable[fid] {
+					continue
+				}
+				if _, wrote := gi.Applied[uk.identity]; wrote {
+					continue
+				}
+				if row := run.units[uk]; row == nil || row.cur[fid].fp != fd.fp {
+					oc.unwritable = append(oc.unwritable, uk)
+				}
+			}
+		} else {
+			logbuf.Errorf("sync: %s 写入 game.ini 失败：%v", fid, gerr)
+			appendError(&fr.Error, gerr.Error())
+			oc.freshIni = false // ini 写入失败 → 该端 ini 基线不动
+		}
+	}
+	// 没有别的写入时也扫一遍。被清成 -1 的谱面 id 不进差异计划，
+	// 只在这里才能被下一次同步补回来。
+	if role.Target && !realmOK {
+		if ref, ok := run.refs[fid]; ok {
+			if n, rerr := s.dRunner().RepairBeatmapLeaderboards(ctx, ref); rerr != nil {
+				appendError(&fr.Error, rerr.Error())
+			} else if n > 0 {
+				realmOK = true
+				if fr.Deploy == nil {
+					fr.Deploy = &deploy.Report{}
+				}
+				fr.Deploy.Skipped = append(fr.Deploy.Skipped, hub.SkipStat{
+					Reason: deploy.BeatmapIdentityRepairReason,
+					Count:  n,
+				})
+			}
+		}
+	}
+	oc.recollect = realmOK
+	return oc
+}
+
+// recollectFork 对写入成功的端按原 Mode 重收集，刷新快照与 presence。
+func (s *realSync) recollectFork(ctx context.Context, run *preparedRun, fid string, oc *forkOutcome) {
+	opts := collect.Options{
+		Mode:    run.modes[fid],
+		Kinds:   run.kinds,
+		GameIni: run.gameIni,
+	}
+	cr, cerr := s.cRunner().CollectWith(ctx, run.refs[fid], opts, nil)
+	if cerr != nil {
+		oc.fresh = false // 重收集失败 → 最终值不可信，基线不动
+		logbuf.Errorf("sync: %s 投放成功但重收集失败：%v", fid, cerr)
+		appendError(&oc.fr.Error, fmt.Sprintf("投放成功但重收集失败：%s", cerr.Error()))
+		return
+	}
+	oc.fr.Collect = &cr
+	oc.reloaded = true
+}
+
+// appendError 记首个错误，后续错误以「；」追加（单项级批失败摘要与
+// ini/重收集错误可并存，都是用户需要看到的事实）。
+func appendError(dst *string, msg string) {
+	if msg == "" {
+		return
+	}
+	if *dst == "" {
+		*dst = msg
+		return
+	}
+	*dst += "；" + msg
 }
 
 // RejectPairing 「不是同一谱面」（ui-spec §3.5）：解析谱面集所在的弱键
@@ -876,6 +1044,12 @@ func (s *realSync) resolveSel(ctx context.Context, sel []Selection,
 	}
 	in := outcome.in
 	done := map[unitKey]bool{}
+	// 全部勾选的单位收齐后一次性装配：装配内的预演依赖跨单位——成绩的
+	// 谱面挂接要看本轮给该端新增的谱面集（须与谱面集勾选同批），收藏
+	// 按 (端, 身份) 把成员单位聚合成一条集级项，计划项按 (端, 类, 键)
+	// 去重。逐条勾选各自装配会让这些依赖只看到自己的那一半。
+	subUnits := map[unitKey]*unitRow{}
+	subDecs := map[unitKey]*unitDecision{}
 	for _, sl := range sel {
 		key := string(sl.Kind) + "\x00" + sl.ContentKey
 		uks, err := s.unitsForSelection(ctx, sl, outcome.units)
@@ -889,8 +1063,9 @@ func (s *realSync) resolveSel(ctx context.Context, sel []Selection,
 			sorted = append(sorted, uk)
 		}
 		sort.Slice(sorted, func(i, j int) bool { return sorted[i].member < sorted[j].member })
-		subUnits := map[unitKey]*unitRow{}
-		subDecs := map[unitKey]*unitDecision{}
+		// 本条勾选的单位先暂存：中途被拒则整条不并入。
+		stagedUnits := map[unitKey]*unitRow{}
+		stagedDecs := map[unitKey]*unitDecision{}
 		reason := ""
 		for _, uk := range sorted {
 			row, ok := outcome.units[uk]
@@ -921,12 +1096,12 @@ func (s *realSync) resolveSel(ctx context.Context, sel []Selection,
 				continue // 同单位已被前序勾选处置（首条生效，确定性）
 			}
 			done[uk] = true
-			subUnits[uk] = row
+			stagedUnits[uk] = row
 			writable := make(map[string]bool, len(in.targets))
 			for _, t := range in.targets {
 				writable[t] = true
 			}
-			subDecs[uk] = &unitDecision{
+			stagedDecs[uk] = &unitDecision{
 				decided: true, fp: wv.fp, winner: sl.Winner, forced: true,
 				writable:  writable,
 				protected: map[string]bool{},
@@ -937,23 +1112,19 @@ func (s *realSync) resolveSel(ctx context.Context, sel []Selection,
 			rejects[key] = reason
 			continue
 		}
-		sub := assemblePlans(in, subUnits, subDecs)
-		for t, items := range sub.plans {
-			plans[t] = append(plans[t], items...)
+		for uk, row := range stagedUnits {
+			subUnits[uk] = row
 		}
-		for t, m := range sub.ini {
-			if ini[t] == nil {
-				ini[t] = map[string]deploy.IniValue{}
-			}
-			for k, v := range m {
-				ini[t][k] = v
-			}
-		}
-		for uk, d := range subDecs {
-			forced[uk] = d
+		for uk, d := range stagedDecs {
+			subDecs[uk] = d
 		}
 	}
-	return plans, ini, forced, rejects, nil
+	sub := assemblePlans(in, subUnits, subDecs)
+	forced = map[unitKey]*unitDecision{}
+	for uk, d := range subDecs {
+		forced[uk] = d
+	}
+	return sub.plans, sub.ini, forced, rejects, nil
 }
 
 // latestHeldHashes 从某端持有的多版本哈希中剔除已被集合内其他版本取代（superseded_by）

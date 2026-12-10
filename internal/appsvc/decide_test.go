@@ -34,6 +34,7 @@ func decideFixtureWithHub(t *testing.T) (*decideInput, *hub.Store) {
 	}
 	t.Cleanup(func() { h.Close() })
 	return &decideInput{
+		hub:       h,
 		presence:  map[string]map[hub.EntityKind]map[string]string{},
 		baseline:  map[unitKey]map[string]string{},
 		ini:       map[string]map[string]string{},
@@ -833,4 +834,404 @@ func TestRejectedPairingSplitsUnits(t *testing.T) {
 // jsonUnmarshal 小封装（测试面少一次 import 噪音）。
 func jsonUnmarshal(s string, v any) error {
 	return json.Unmarshal([]byte(s), v)
+}
+
+func TestAssembleScoreWithoutDifficultyIsSkipped(t *testing.T) {
+	// 成绩的谱面锚点在目标端不存在（§5.2-3，S7）：不计入写入，以写入器
+	// 同款原因判 skip；本轮给该端新增的谱面集带来的难度可供挂接。
+	in := decideFixture(t)
+	in.kinds[hub.KindScore] = true
+	in.kinds[hub.KindBeatmapSet] = true
+	in.sources = []string{"lazer"}
+	in.targets = []string{"lazer", "delta"}
+	in.live = map[string]bool{"lazer": true, "delta": true}
+	score := func(bh, rh string) string {
+		return fmt.Sprintf(`{"BeatmapHash":%q,"Hash":%q,"RulesetShortName":"osu"}`, bh, rh)
+	}
+	in.canon.scores = map[string]string{
+		"d2|r2": score("d2", "r2"), // 锚在本端已有的难度上
+		"d9|r9": score("d9", "r9"), // 孤儿成绩：任何集都没有这个难度
+		"d3|r3": score("d3", "r3"), // 锚在本轮新增谱面集的难度上
+		"|r0":   score("", "r0"),   // 没有谱面锚点
+	}
+	in.canon.setVisHashes = map[string]string{"s1": "d1", "s2": "d2", "s3": "d3"}
+	in.setVis = map[string]map[string]string{
+		"lazer": {"s1": "d1", "s3": "d3"},
+		"delta": {"s2": "d2"},
+	}
+	in.presence = map[string]map[hub.EntityKind]map[string]string{
+		"lazer": {hub.KindBeatmapSet: {"s1": "", "s3": ""}},
+		"delta": {hub.KindBeatmapSet: {"s2": ""}},
+	}
+	in.canon.sets["s3"] = true
+
+	units := map[unitKey]*unitRow{
+		{string(hub.KindBeatmapSet), "online:7", ""}: {
+			cur: map[string]unitVal{"lazer": {fp: `["s3"]`}},
+		},
+	}
+	for _, id := range []string{"d2|r2", "d9|r9", "d3|r3", "|r0"} {
+		units[unitKey{string(hub.KindScore), id, ""}] = &unitRow{
+			cur: map[string]unitVal{"lazer": {fp: "held"}},
+		}
+	}
+	out := assemblePlans(in, units, decideAll(units, in.sources, in.targets))
+	got := map[string]deploy.PlanItem{}
+	for _, it := range out.plans["delta"] {
+		got[string(it.Kind)+"\x00"+it.ContentKey] = it
+	}
+	if len(out.plans["delta"]) != 5 {
+		t.Fatalf("delta 计划 = %+v，期望 1 个谱面集 + 4 个成绩", out.plans["delta"])
+	}
+	if it := got["beatmap_set\x00s3"]; it.Action != deploy.ActionCreate {
+		t.Errorf("谱面集 s3 = %s，期望 create", it.Action)
+	}
+	if it := got["score\x00d2|r2"]; it.Action != deploy.ActionCreate {
+		t.Errorf("锚在已有难度上的成绩 = %s（%s），期望 create", it.Action, it.SkipReason)
+	}
+	if it := got["score\x00d3|r3"]; it.Action != deploy.ActionCreate {
+		t.Errorf("锚在本轮新增难度上的成绩 = %s（%s），期望 create", it.Action, it.SkipReason)
+	}
+	if it := got["score\x00d9|r9"]; it.Action != deploy.ActionSkip || it.SkipReason != deploy.ScoreMissingBeatmapReason("d9") {
+		t.Errorf("孤儿成绩 = %s（%q），期望 skip + S7 原因", it.Action, it.SkipReason)
+	}
+	if it := got["score\x00|r0"]; it.Action != deploy.ActionSkip || it.SkipReason != deploy.ScoreEmptyBeatmapReason {
+		t.Errorf("无锚点成绩 = %s（%q），期望 skip", it.Action, it.SkipReason)
+	}
+}
+
+func TestAssembleSkinSameNameIsSkipped(t *testing.T) {
+	// 目标端已有同名不同内容键的皮肤：写入器为防重复恒跳过，预演同判。
+	// realm 端比皮肤名，legacy 端比皮肤目录名。
+	in := decideFixture(t)
+	in.kinds[hub.KindSkin] = true
+	in.sources = []string{"lazer"}
+	in.targets = []string{"lazer", "delta", "stable", "g0v0"}
+	in.live = map[string]bool{"lazer": true, "delta": true, "stable": true, "g0v0": true}
+	skin := func(hash, name string) string {
+		return fmt.Sprintf(`{"ID":"%s-1111-2222-3333-444444444444","Hash":%q,"Name":%q,"Creator":"c"}`, hash, hash, name)
+	}
+	in.canon.skins = map[string]string{
+		"sknew":  skin("sknew", "# Kemono Lazer"),
+		"skfree": skin("skfree", "Fresh Skin"),
+	}
+	in.skinNames = map[string]map[string]string{
+		"lazer":  {"sknew": "# Kemono Lazer", "skfree": "Fresh Skin"},
+		"delta":  {"skold": "# Kemono Lazer"},          // 同名不同哈希
+		"stable": {"# Kemono Lazer": "# Kemono Lazer"}, // 目录名同名
+	}
+	units := map[unitKey]*unitRow{}
+	for _, hash := range []string{"sknew", "skfree"} {
+		units[unitKey{string(hub.KindSkin), hash, ""}] = &unitRow{
+			cur: map[string]unitVal{"lazer": {fp: "held"}},
+		}
+	}
+	out := assemblePlans(in, units, decideAll(units, in.sources, in.targets))
+	for fork, want := range map[string]struct {
+		skipReason string
+		creates    int
+	}{
+		"delta":  {skipReason: deploy.SkinSameNameReason("# Kemono Lazer"), creates: 1},
+		"stable": {skipReason: deploy.LegacySkinSameNameReason, creates: 1},
+		"g0v0":   {creates: 2},
+	} {
+		var creates int
+		var skipped string
+		for _, it := range out.plans[fork] {
+			switch {
+			case it.Action == deploy.ActionCreate:
+				creates++
+			case it.ContentKey == "sknew" && it.SkipReason == want.skipReason:
+				skipped = it.SkipReason
+			}
+		}
+		if creates != want.creates || (want.skipReason != "" && skipped == "") {
+			t.Errorf("%s 计划 = %+v，期望 %d 个 create 与跳过原因 %q", fork, out.plans[fork], want.creates, want.skipReason)
+		}
+	}
+}
+
+func TestAssembleLegacyForkGetsNoPlanWithoutCarrier(t *testing.T) {
+	// legacy 端没有成绩/键位/Mod 预设的投放载体：单位上恒缺席也不出项
+	//（否则每轮被 gap 补齐出计划、执行期再整批跳过，永不收敛）。有载体的
+	// realm 端照常补缺。
+	in := decideFixture(t)
+	in.kinds[hub.KindScore] = true
+	in.kinds[hub.KindKeyBinding] = true
+	in.kinds[hub.KindModPreset] = true
+	in.sources = []string{"lazer"}
+	in.targets = []string{"lazer", "stable", "g0v0"}
+	in.live = map[string]bool{"lazer": true, "stable": true, "g0v0": true}
+	in.canon.scores = map[string]string{
+		"d1|r1": `{"BeatmapHash":"d1","Hash":"r1","RulesetShortName":"osu"}`,
+	}
+	rn := "osu"
+	variant := 0
+	kbPayload := `{"ID":"g","RulesetName":"osu","Variant":0,"ActionInt":10,"KeyCombination":"A"}`
+	mpPayload := `{"ID":"m","RulesetShortName":"osu","Name":"P","Description":"d","ModsJson":""}`
+	units := map[unitKey]*unitRow{
+		{string(hub.KindScore), "d1|r1", ""}: {cur: map[string]unitVal{"lazer": {fp: "held"}}},
+		{string(hub.KindKeyBinding), hub.KeyBindingIdentityKey(&rn, &variant, 10), ""}: {
+			cur: map[string]unitVal{"lazer": {fp: `["A"]`, payload: kbPayload}},
+		},
+		{string(hub.KindModPreset), `["osu","P"]`, ""}: {
+			cur: map[string]unitVal{"lazer": {fp: "d\x00", payload: mpPayload}},
+		},
+	}
+	out := assemblePlans(in, units, decideAll(units, in.sources, in.targets))
+	if n := len(out.plans["stable"]); n != 0 {
+		t.Fatalf("stable 计划 = %+v，期望 0 项（无载体）", out.plans["stable"])
+	}
+	if n := len(out.plans["g0v0"]); n != 3 {
+		t.Fatalf("g0v0 计划 = %+v，期望成绩/键位/Mod 预设各 1 项", out.plans["g0v0"])
+	}
+}
+
+func TestAssembleLegacyForkVersionReplaceIsSkipped(t *testing.T) {
+	// legacy 端的投放只做补缺：持不同版本时写入器恒跳过，预演同判。
+	in := decideFixture(t)
+	in.kinds[hub.KindBeatmapSet] = true
+	in.sources = []string{"lazer"}
+	in.targets = []string{"lazer", "stable", "g0v0"}
+	in.live = map[string]bool{"lazer": true, "stable": true, "g0v0": true}
+	in.evidence["online:42"] = true
+	in.canon.sets["h2"] = true
+
+	uk := unitKey{string(hub.KindBeatmapSet), "online:42", ""}
+	units := map[unitKey]*unitRow{
+		uk: {
+			cur:  map[string]unitVal{"lazer": {fp: `["h2"]`}, "stable": {fp: `["h1"]`}, "g0v0": {fp: `["h1"]`}},
+			base: map[string]string{"lazer": `["h1"]`, "stable": `["h1"]`, "g0v0": `["h1"]`},
+		},
+	}
+	out := assemblePlans(in, units, decideAll(units, in.sources, in.targets))
+	st := out.plans["stable"]
+	if len(st) != 1 || st[0].Action != deploy.ActionSkip || st[0].SkipReason != deploy.LegacyVersionReplaceReason ||
+		st[0].ContentKey != "h2" || st[0].OldContentKey != "h1" {
+		t.Fatalf("stable 计划 = %+v，期望 version-replace 判 skip", st)
+	}
+	if g := out.plans["g0v0"]; len(g) != 1 || g[0].Action != deploy.ActionVersionReplace {
+		t.Fatalf("g0v0 计划 = %+v，期望 realm 端照常 version-replace", g)
+	}
+}
+
+// 写后重读（§0.4 步骤 7）：目标端刚同步进来的值必须成为它的基线。沿用
+// 预演时的写前快照（缺席），下一轮这份值会被当成目标端的自行改动——
+// 来源端随后一改，就成了假冲突。
+func TestReloadUnitValuesAdvancesBaselineToWrittenValue(t *testing.T) {
+	_, h := decideFixtureWithHub(t)
+	ctx := context.Background()
+	deps := &Deps{Hub: h}
+	sources := []string{"delta", "lazer"}
+	collect := func(fork string, members ...string) {
+		t.Helper()
+		if _, err := h.ApplySnapshot(ctx, hub.Snapshot{ForkID: fork, Collections: []hub.Collection{
+			{Name: "夹", BeatmapMD5Hashes: members},
+		}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	freshAll := func(string) map[string]bool { return map[string]bool{"lazer": true, "delta": true} }
+	decide := func() (map[unitKey]*unitDecision, map[unitKey]*unitRow, *decideInput) {
+		t.Helper()
+		in, err := loadDecideInput(ctx, deps, sources, sources,
+			map[string]bool{"lazer": true, "delta": true}, map[hub.EntityKind]bool{hub.KindCollection: true}, false, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		units, _ := buildUnits(in)
+		return decideAllWithFallback(in, units), units, in
+	}
+	valueOf := func(rows []hub.BaselineRow, fork, member string) string {
+		t.Helper()
+		for _, r := range rows {
+			if r.ForkID == fork && r.Identity == "夹" && r.Member == member {
+				return r.Value
+			}
+		}
+		return "<无基线行>"
+	}
+
+	// 第一轮：lazer 持「夹」(m1)，delta 缺席；投放后 delta 的写后快照持同一份。
+	collect("lazer", "m1")
+	decs, units, in := decide()
+	collect("delta", "m1")
+	stale := baselineRows(units, decs, nil, freshAll, false, 1)
+	if err := reloadUnitValues(ctx, deps, in, units, []string{"delta"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	written := baselineRows(units, decs, nil, freshAll, false, 1)
+	for _, member := range []string{"", "m1"} {
+		want := "held"
+		if member != "" {
+			want = "1"
+		}
+		if got := valueOf(written, "delta", member); got != want {
+			t.Errorf("重读后 delta 基线(夹,%q) = %q，期望 %q", member, got, want)
+		}
+		if got := valueOf(stale, "delta", member); got != hub.BaselineAbsent {
+			t.Errorf("不重读时 delta 基线(夹,%q) = %q，期望停留为写前的缺席", member, got)
+		}
+	}
+
+	// 第二轮：lazer 从收藏里移除 m1（删除不传播，各端应无动作）。基线取
+	// 写后值 → delta 未改动、无候选；基线停在写前的缺席 → delta 被当成
+	// 变更来源，lazer 的移除反被误判为「目标端自行改动」而计冲突。
+	m1 := unitKey{string(hub.KindCollection), "夹", "m1"}
+	for _, tc := range []struct {
+		name          string
+		base          []hub.BaselineRow
+		wantDecided   bool
+		wantProtected bool
+	}{
+		{"写后基线", written, false, false},
+		{"写前基线", stale, true, true},
+	} {
+		if err := h.AdvanceBaselines(ctx, tc.base); err != nil {
+			t.Fatal(err)
+		}
+		collect("lazer", "m2")
+		next, _, _ := decide()
+		d := next[m1]
+		if d == nil || d.decided != tc.wantDecided || d.protected["lazer"] != tc.wantProtected {
+			t.Errorf("%s：成员 m1 判定 = %+v，期望 decided=%v、lazer 受保护=%v",
+				tc.name, d, tc.wantDecided, tc.wantProtected)
+		}
+	}
+}
+
+func TestAssembleForcedRestoreSkippedKeepsPlanValid(t *testing.T) {
+	// 拍板轮：tombstone 命中的恢复项若又被预检判 skip（缺难度），不得
+	// 携带 Restore 标记——NewPlan 的「Restore ⇒ create」校验会把整端
+	// 计划拒掉（该端一个都写不了）。
+	in := decideFixture(t)
+	in.kinds[hub.KindScore] = true
+	in.sources = []string{"lazer"}
+	in.targets = []string{"lazer", "delta"}
+	in.live = map[string]bool{"lazer": true, "delta": true}
+	in.canon.scores = map[string]string{
+		"d9|r9": `{"BeatmapHash":"d9","Hash":"r9","RulesetShortName":"osu"}`,
+	}
+	in.tombs["delta"] = map[hub.EntityKind]map[string]int64{
+		hub.KindScore: {"d9|r9": 123},
+	}
+	uk := unitKey{string(hub.KindScore), "d9|r9", ""}
+	units := map[unitKey]*unitRow{
+		uk: {cur: map[string]unitVal{"lazer": {fp: "held"}}},
+	}
+	// 拍板判定：writable 全开（与 resolveSel 的手工构造同款）。
+	forced := map[unitKey]*unitDecision{
+		uk: {
+			decided: true, fp: "held", winner: "lazer", forced: true,
+			writable:  map[string]bool{"lazer": true, "delta": true},
+			protected: map[string]bool{},
+			divergent: map[string]bool{},
+		},
+	}
+	out := assemblePlans(in, units, forced)
+	if len(out.plans["delta"]) != 1 {
+		t.Fatalf("delta 计划 = %+v，期望 1 项跳过", out.plans["delta"])
+	}
+	it := out.plans["delta"][0]
+	if it.Action != deploy.ActionSkip || it.Restore {
+		t.Fatalf("恢复项判 skip 后 = %+v，期望 skip 且不携 Restore 标记", it)
+	}
+	if it.SkipReason != deploy.ScoreMissingBeatmapReason("d9") {
+		t.Errorf("跳过原因 = %q，期望缺难度原因", it.SkipReason)
+	}
+	if _, err := deploy.NewPlan("delta", out.plans["delta"]); err != nil {
+		t.Fatalf("NewPlan 校验不应拒绝整端计划: %v", err)
+	}
+	// 被判 skip 的端收回可写标记：跳过的项没落地，基线不得记决定值——
+	// 否则下一轮该项静默消失（既无计划也无待处理），难度补齐后不重试。
+	if forced[uk].writable["delta"] {
+		t.Error("delta 被判 skip 后 writable 应为 false")
+	}
+	rows := baselineRows(units, forced, forced,
+		func(string) map[string]bool { return map[string]bool{"lazer": true, "delta": true} }, true, 1)
+	for _, r := range rows {
+		if r.ForkID == "delta" && r.Value != hub.BaselineAbsent {
+			t.Errorf("delta 基线 = %q，期望缺席（写后实际值），不得记决定值 held", r.Value)
+		}
+	}
+}
+
+func TestAssembleForcedNoCarrierEmitsSkip(t *testing.T) {
+	// 拍板轮对无载体的端强制推送：不能静默消失——回一条跳过项，
+	// 原因在报告里可见（§1.5-4）。
+	in := decideFixture(t)
+	in.kinds[hub.KindScore] = true
+	in.sources = []string{"lazer"}
+	in.targets = []string{"lazer", "stable", "g0v0"}
+	in.live = map[string]bool{"lazer": true, "stable": true, "g0v0": true}
+	in.canon.scores = map[string]string{
+		"d9|r9": `{"BeatmapHash":"d9","Hash":"r9","RulesetShortName":"osu"}`,
+	}
+	uk := unitKey{string(hub.KindScore), "d9|r9", ""}
+	units := map[unitKey]*unitRow{
+		uk: {cur: map[string]unitVal{"lazer": {fp: "held"}}},
+	}
+	forced := map[unitKey]*unitDecision{
+		uk: {
+			decided: true, fp: "held", winner: "lazer", forced: true,
+			writable:  map[string]bool{"lazer": true, "stable": true, "g0v0": true},
+			protected: map[string]bool{},
+			divergent: map[string]bool{},
+		},
+	}
+	out := assemblePlans(in, units, forced)
+	if len(out.plans["stable"]) != 1 {
+		t.Fatalf("stable 计划 = %+v，期望 1 项跳过（无载体）", out.plans["stable"])
+	}
+	it := out.plans["stable"][0]
+	if it.Action != deploy.ActionSkip || it.SkipReason != deploy.NoCarrierReason("stable", "score") {
+		t.Errorf("stable 项 = %+v，期望 skip + 无载体原因", it)
+	}
+	// 对照：有载体的端不受跳过项影响（g0v0 照常走挂接判定路径）。
+	if len(out.plans["g0v0"]) != 1 {
+		t.Errorf("g0v0 计划 = %+v，期望 1 项", out.plans["g0v0"])
+	}
+}
+
+func TestAssembleScoreAnchoredOnHiddenDifficultyIsSkipped(t *testing.T) {
+	// Hidden 是端本地字段（B7）：目标端持有该难度但被隐藏——写入器的
+	// 难度索引剔除 Hidden=true，预演同口径判 skip。同一难度在 canonical
+	// 载荷里非隐藏不构成赦免（按目标端自己的清单算）。
+	in := decideFixture(t)
+	in.kinds[hub.KindScore] = true
+	in.kinds[hub.KindBeatmapSet] = true
+	in.sources = []string{"lazer"}
+	in.targets = []string{"lazer", "delta"}
+	in.live = map[string]bool{"lazer": true, "delta": true}
+	in.canon.scores = map[string]string{
+		"d2|r2": `{"BeatmapHash":"d2","Hash":"r2","RulesetShortName":"osu"}`,
+		"d5|r5": `{"BeatmapHash":"d5","Hash":"r5","RulesetShortName":"osu"}`,
+	}
+	// canonical 里 s2 的全部难度都可见；但 delta 端把 d2 藏了。
+	in.canon.setVisHashes = map[string]string{"s2": "d2,d5"}
+	in.setVis = map[string]map[string]string{
+		"lazer": {"s2": "d2,d5"},
+		"delta": {"s2": "d5"}, // d2 在 delta 端 Hidden=true，不进可见清单
+	}
+	in.presence = map[string]map[hub.EntityKind]map[string]string{
+		"lazer": {hub.KindBeatmapSet: {"s2": ""}},
+		"delta": {hub.KindBeatmapSet: {"s2": ""}},
+	}
+	units := map[unitKey]*unitRow{}
+	for _, id := range []string{"d2|r2", "d5|r5"} {
+		units[unitKey{string(hub.KindScore), id, ""}] = &unitRow{
+			cur: map[string]unitVal{"lazer": {fp: "held"}},
+		}
+	}
+	out := assemblePlans(in, units, decideAll(units, in.sources, in.targets))
+	got := map[string]deploy.PlanItem{}
+	for _, it := range out.plans["delta"] {
+		got[it.ContentKey] = it
+	}
+	if it := got["d2|r2"]; it.Action != deploy.ActionSkip || it.SkipReason != deploy.ScoreMissingBeatmapReason("d2") {
+		t.Errorf("锚在目标端被隐藏难度上的成绩 = %s（%q），期望 skip", it.Action, it.SkipReason)
+	}
+	if it := got["d5|r5"]; it.Action != deploy.ActionCreate {
+		t.Errorf("锚在可见难度上的成绩 = %s（%q），期望 create", it.Action, it.SkipReason)
+	}
 }

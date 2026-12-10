@@ -25,7 +25,7 @@ LZSync 本体是一座**收全的仓库**（hub），每个 fork 都是它的导
 | B4 | **只做可判定的同步** | 同一身份各端取值不同时，按**基线三方判定**（§0.3）：只有能确定「谁改了、改成什么」的改动才传播；判不准（多端各改各的、无基线的分歧）= 冲突，各端原样保留、不写任何一端 |
 | B5 | **补缺** | 某身份 hub 有、目标端没有 → 新建；`BaselineAbsent` 只记录上轮观察到的缺席，属于待补齐 gap，不是用户接受的长期状态。前提：在全局交集内、未命中该端 tombstone、取值无歧义（§0.3 的决定值唯一） |
 | B6 | **删除不传播、不复活** | 沿用 §5.4：某端删除整条实体只记该端 tombstone，不撤回其他端，也不被下一轮补回；恢复需用户显式操作。注意区分：收藏成员增删、版本替换旧版软删属于**取值变化**，走 B4 |
-| B7 | **端本地字段永不同步** | 语义按端各异或由客户端派生的字段（DateAdded、LastPlayed、StatusInt、StarRating、PP、Hidden、UserSettings.Offset、EditorTimestamp、LastModified 等）不参与判定、不写目标端已有值；新建行时取同 ServerRealm 来源端的值，无则取默认。清单数据化于 forks/adapter 包数据 |
+| B7 | **端本地字段永不同步** | 语义按端各异或由客户端派生的字段（DateAdded、LastPlayed、StatusInt、StarRating、PP、Hidden、UserSettings.Offset、EditorTimestamp、LastModified 等）不参与判定、不写目标端已有值；新建行时取同 ServerRealm 来源端的值，无则取默认。清单数据化于 `internal/forks` 包数据 |
 | B8 | **数据板块开关** | 设置按板块（谱面集〔含难度〕/ 收藏 / 皮肤 / 成绩 / 键位 / 规则集设置 / Mod 预设 / game.ini）开关；关闭的板块不收集、不投放、不推进基线。依赖照常按硬约束兑现（如谱面集关闭时成绩仍只挂到目标已有的谱面，缺谱面即 S7 跳过计数） |
 | B9 | **端角色分开勾** | 每端两个开关：**来源**（其数据与改动进入 hub、可传播）与**目标**（接受投放）。仅来源端**绝不被写**：只读投影 + 复制入仓，不回链（§5.3 收仓的原位替换也是写）；仅目标端：每轮只读快照用于对账与基线，其本地改动不作为来源传播，但同样受 B4 保护不被覆盖；两者皆关 = 完全不碰。新发现的端默认两者皆开 |
 | B10 | **一切同步入口遵循设置** | 主界面「同步」按钮 = 对全部参与端执行一轮同步（§0.4）；数据页「同步所选」= 同一流程限定到所选条目。没有绕过板块开关、端角色、全局交集的同步路径 |
@@ -99,6 +99,8 @@ LZSync 本体是一座**收全的仓库**（hub），每个 fork 都是它的导
 | G16 | §3.3 单项级批失败只停同 kind；计划项确定性排序 | ✅ 2026-11-30 `deploy.Deploy` 按 `batchFailureSystematic` 分类 + `NewPlan` 排序；原状：任一批失败整端中止且批成员每轮随机（装配层遍历 map） |
 | G18 | 设置页高级项（§6.4）：备份保留、链接策略、批大小、game.ini 键开关、守卫补充名单、native 库路径/版本、日志查看器 | ✅ 2026-12-01 `config.json.advanced` + `SettingsService.GetAdvanced/SetAdvanced/GetLogs` + `guard.Backups.Keep` / `guard.Guard.Extras` / `filestore.Engine.Policy` / `deploy.Deps.BatchSizes` / `inisettings.SetUserDisabled` / `internal/logbuf`；UI 设置页「高级」节改动即存、日志区手动刷新；原状：全部只读显示、无开关。未落地：hub 数据目录迁移 |
 | G17 | 对账面收口 hub：`hub.ReconcileAgainst` 覆盖七类实体（§4.4「对比 = hub 内 SQL 查询」） | ✅ 2026-12-01 hub `reconcileSimple`（skin/score/key_binding/ruleset_setting/mod_preset 规格数据化，键级摘要随行）；`deploy.BuildPlan` 补齐成绩面并复用 `SkinIntersectionReject` / `SetLegacyOriginReject` 出口闸；原状：皮肤/成绩/设置类在 appsvc 与 deploy 两处以 `hub.DB()` 直查过渡承载（三份同构代码），`BuildPlan` 无成绩面、集成测试手工补成绩项 |
+| G19 | 预演-执行对偶（§0.4-5 执行前确认的条目数须与结果一致）与收敛：跳过的项不得被基线记成已写 | ✅ 2026-12-10 `appsvc/preflight.go` 勾选轮预演复核（无载体、成绩缺锚、皮肤同名、legacy 版本替换、外部托管集、legacy 级载荷、stable 键裁剪、全局交集——按写入器的载荷口径与防线顺序在预览期同判，create/update/version-replace 一视同仁）+ `retractForcedWritable`（拍板项被判 skip 的端收回可写标记，基线不记决定值）+ hub schema v9 按端可见难度清单 `vis_hash_list`（Hidden 是端本地字段，成绩挂接预演与写入器索引同口径）+ legacy 规则集设置无载荷回退 canonical + 拍板项的成绩/皮肤按胜者端载荷就地改写（`deploy` 写面比较：目标端已是胜者值时不出空转项）+ 同批同名皮肤先到先得；原状：无 Winner 勾选按对账类目直接出项、执行期才被写入器现场复核跳过（「预演 2021 / 跳过数百」）；拍板项 skip 后基线仍记决定值，下一轮静默消失；拍板项就地更新恒写 canonical，胜者不是首见端时为空写且「预演更新 1 / 执行跳过 1」；成绩挂接预演用 canonical 全部难度而写入器索引剔除 Hidden（隐藏难度上的成绩永不收敛） |
+| G20 | 端间并行（§0.4-2/3/6「端间独立」）：收集与投放不再逐端串行 | ✅ 2026-12-10 首轮收集并行（`collect.ApplyGate` 让入 hub 按端序进行——§0-B2 首见即定，canonical 不得随 goroutine 调度漂移）+ 投放并行（先全部投放再全部重收集；重收集不经闸门——它只重读已投放的内容键，不产生新的首见；`Backups.HoldPrune` 贯穿整轮，嵌套暂挂不丢 dirty）+ `deploy.BatchSizes` / `filestore.Engine` 并发安全；原状：逐端串行；嵌套 `ReleasePrune` 内层清零 dirty 致超量备份残留 |
 
 ---
 
@@ -209,21 +211,19 @@ LZSync 本体是一座**收全的仓库**（hub），每个 fork 都是它的导
 | 模块 | 职责 |
 |------|------|
 | `internal/realmc` | purego 绑定子集与动态会话：`OpenForRead/OpenForWrite`（不传 schema、钉死磁盘版本）、class/property 枚举、动态属性读写、事务、磁盘版本探测、结构档案采集、句柄生命周期、last_error 解码；**固化 §2 的 PoC 三纪律**（DummyScheduler 注入、空字符串填充、TestPoCABILayout） |
-| `internal/hub` | **SQLite 中枢（单一真相源）**：hub.db 的 schema 与迁移、实体表（中立模型落库，§4.4）、presence 快照表（fork × 内容键）、仓清单表、跨版本对账缓存；hub 目录布局管理（§3.4） |
+| `internal/hub` | **SQLite 中枢（单一真相源）**：hub.db 的 schema 与迁移、实体表（中立模型落库，§4.4）、中立数据模型（DTO，`dto.go`）、presence 快照表（fork × 内容键）、仓清单表、跨版本对账缓存；hub 目录布局管理（§3.4） |
 | `internal/forks` | ForkProfile 注册表（四端元数据：数据目录名、库文件名模式、进程名、版本编码、扩展列/表、专有规则集/皮肤、服务器指纹）+ 库身份识别（指纹判定）+ 结构档案仓库（落 hub 目录 `snapshots/{fork}-{diskVersion}.json`，从真实库顺手采集、同版本只留首份、坏文件按不存在处理——ezrealmsync-design §4.1） |
-| `internal/neutral` | 中立数据模型（DTO）+ 读取投影（realm → DTO，跳过软删行/Hidden/Protected 等）+ 写入器（DTO → realm：就地更新或新建、列白名单交集、fork 专有列捕获回写、软删、成绩解绑）；读取半边供收集、写入半边供投放 |
-| `internal/store` | **实体文件仓 + 链接引擎**：仓内内容寻址布局（SHA-256 两级哈希，与官方 files/ 同构）、投放建链接的分级策略（符号链接→硬链接（同卷）→复制兜底）与能力探测、收仓+回链（游戏侧实体文件移入仓、原位留链接）、哈希校验 |
-| `internal/collect` | **收集方向编排**（fork → hub）：只读投影 → hub 实体 upsert + presence 快照（单次 hub SQLite 事务）→ 收仓+回链；幂等可重跑 |
-| `internal/publish` | **投放方向编排**（hub → fork）：计划 → 守卫 → 备份 → 建链接先行 → 批事务写 realm 行（File 表行与模型行同事务）→ DriftGuard → 结果报告（applied/skipped+原因/备份路径）；批模型见 §3.3 |
+| `internal/filestore` | **实体文件仓 + 链接引擎**：仓内内容寻址布局（SHA-256 两级哈希，与官方 files/ 同构）、投放建链接的分级策略（符号链接→硬链接（同卷）→复制兜底）与能力探测、收仓+回链（游戏侧实体文件移入仓、原位留链接）、哈希校验 |
+| `internal/collect` | **收集方向编排**（fork → hub）：只读投影（realm → 中立 DTO，跳过软删行/Hidden/Protected 等；stable 文件系统端走目录与 osu!.db 投影）→ hub 实体 upsert + presence 快照（单次 hub SQLite 事务）→ 收仓+回链；幂等可重跑 |
+| `internal/deploy` | **投放方向编排**（hub → fork）：计划 → 守卫 → 备份 → 建链接先行 → 批事务写 realm 行（File 表行与模型行同事务）→ DriftGuard → 结果报告（applied/skipped+原因/备份路径）；批模型见 §3.3。含**写入器**（DTO → realm：就地更新或新建、列白名单交集、fork 专有列捕获回写、软删、成绩解绑）与**目标端兼容适配**（`compat.go`：按 (hub 真相, 目标 fork) 生成过滤/转换规则——丢弃集、mod 白名单、StatisticsJson 键过滤、OnlineID 规则、gimmick 检测，产出「计划项 = 动作 + 跳过原因」；预演与执行期共用同一实现） |
 | `internal/diff` | **hub 内对账查询**：跨 fork 对比（fork↔fork presence 快照）与 hub 真相对单 fork 的差异（SQL 查询），按 §4.2 两层键产出四分类 + 冲突摘要 + 对账缓存读写 |
-| `internal/adapter` | 目标端兼容适配：按 (hub 真相, 目标 fork) 生成过滤/转换规则（丢弃集、mod 白名单、StatisticsJson 键过滤、OnlineID 规则、gimmick 检测），产出「计划项 = 动作 + 跳过原因」 |
 | `internal/guard` | 进程守卫（进程名 + 占用探测，§1.1-S5 语义）、时间戳备份与目录管理、写入后 mtime 戳（mmap 写入不更新 mtime 的坑，ezrealmsync-design §5.6） |
 | `internal/inisettings` | game.ini 白名单键同步（共有键拷贝、剔除红灯键、S12 原子写）；投放方向的一部分 |
 | `internal/appsvc` | 原生 UI 的服务层（LibraryService / CollectService / CompareService / PublishService / SettingsService）+ 进度事件；可切换 Mock 实现（M-4） |
 | `internal/nativeui` | 原生 UI（§6：同步台 / 资料库 / 设置），经 `nativeui.Backend` 接口调用 |
 | `tools/build-librealm`（CI） | realm-core 三平台构建流水线，产物钉 20.1.x，作为受管资产随版本发布（go-realm-options §7-1） |
 
-依赖方向：`appsvc → {collect, publish, diff} → {hub, store, adapter, neutral, guard} → {realmc, forks}`；`collect`/`publish`/`diff` 三个编排层互不依赖（收集与投放可独立执行，对账只读 hub）；`realmc` 不 import 任何领域包（纯绑定层）。原「库对库直接同步」语义等价拆为「收集（源 fork）+ 投放（目标 fork）」两段，两段之间 hub 是唯一交接面。
+依赖方向：`appsvc → {collect, deploy} → {hub, diff, filestore, guard} → {realmc, forks}`；`collect`/`deploy`/`diff` 三个编排层互不依赖（收集与投放可独立执行，对账只读 hub）；`realmc` 不 import 任何领域包（纯绑定层）。原「库对库直接同步」语义等价拆为「收集（源 fork）+ 投放（目标 fork）」两段，两段之间 hub 是唯一交接面。
 
 ### 3.2 数据流：收集 → 对账 → 投放
 
@@ -237,10 +237,10 @@ flowchart TD
     end
     subgraph RECON["对账（hub 内，纯 SQL）"]
         C2 --> D["对比查询<br/>fork↔fork 快照 / hub 真相 vs 单 fork 快照<br/>四分类: 独有/独有/冲突/版本更新"]
-        D --> E[计划<br/>adapter 规则过滤<br/>动作清单 + 跳过原因预演]
+        D --> E[计划<br/>目标端兼容规则过滤<br/>动作清单 + 跳过原因预演]
         E --> F[预览<br/>UI 呈现清单, 用户勾选/拍板]
     end
-    subgraph PUBLISH["投放方向 hub → fork"]
+    subgraph DEPLOY["投放方向 hub → fork"]
         F --> G1[守卫复查 → 自动备份]
         G1 --> G2["仓 → 游戏侧 files/ 建链接<br/>分级: 符号链接→硬链接→复制"]
         G2 --> G3["批事务写 realm 行<br/>（含 File 表行）→ DriftGuard"]
@@ -250,7 +250,7 @@ flowchart TD
 
 - **发现/解析**（不变）：按 ForkProfile 内置目录名扫描平台数据根（§1.3 P-3），Ez 侧额外识别 `client_<修订号>.realm`（取最大版本号；ez 12 为 `client_52012.realm`）及其前驱搜索链（fork-ez2lazer §2.2）；用户可手动注册自定义路径（storage.ini 场景，lazer-baseline §1.3）。版本探测降级链：开库读 handle →（游戏运行时开库失败，go-realm-options §1.3-7）→ 文件名推断（仅 Ez 版本化文件名可退，ezrealmsync-design §3.1-3）→ 结构档案缓存 → 「未知（运行中）」。`≥1000` 解码 `upstream = v/1000, ez = v%1000`（fork-ez2lazer §2.1）。fork 身份 = 版本编码 + 结构指纹（ezrealmsync-design §6.2-2 泛化）。
 - **收集**（fork → hub）：① 只读投影（动态只读打开，跳过规则见 §4.1）；② **单次 hub SQLite 事务**写入实体表 insert-if-absent（首见即定、不覆盖既有载荷，→ §0.2 B2；各端取值差异留在该端 presence）、presence 快照（fork × 内容键 + fork 侧本地字段值 + 收集时间戳）与快照增量产生的 tombstone（§4.4）——三者要么完整生效要么整体不生效，收集**幂等可重跑**；③ **收仓 + 回链**：扫描该 fork 的 files/，凡**非链接的实体文件**（游戏侧新导入产生）按「复制入仓 → 校验 → 临时链接 → 同目录原子替换」四步收仓（§5.3，游戏侧原文件在任何步骤失败时都不受影响）；**前置条件**：收仓前先做链接能力探测与首个文件试探，探测/试探失败（如 Windows 无符号链接特权且跨卷、磁盘空间不足）→ 该 fork 整体跳过收仓（文件留原地 + 计数「收仓跳过」），投影快照不受影响。收集要求游戏关闭（守卫）；**只读投影本身在游戏运行时也会因 Realm 进程锁失败**（打开需建伴生文件，go-realm-options §1.3-7）——收集整段在游戏运行时只呈现缓存快照并提示。
-- **对账**（hub 内，纯查询）：各 fork 快照收进 hub 后，对比 = SQL 查询（fork↔fork presence 差异、hub 真相 vs 单 fork 差异），按 §4.2 两层键产出四分类；**跨版本对账结果落缓存表**（谱面身份键配对计算一次、后续增量维护），大库二次对比不再全量重算。计划 = adapter 规则（§5.4）过滤 SQL 结果；预览数据全部来自 hub，UI 不再直接触碰任何 fork 库。
+- **对账**（hub 内，纯查询）：各 fork 快照收进 hub 后，对比 = SQL 查询（fork↔fork presence 差异、hub 真相 vs 单 fork 差异），按 §4.2 两层键产出四分类；**跨版本对账结果落缓存表**（谱面身份键配对计算一次、后续增量维护），大库二次对比不再全量重算。计划 = 目标端兼容规则（§5.4，`deploy/compat.go`）过滤 SQL 结果；预览数据全部来自 hub，UI 不再直接触碰任何 fork 库。
 - **投放**（hub → fork）：守卫复查 → 自动备份 → **建链接先行**（S6 语义的链接形态：先保证游戏侧 files/ 有对应哈希的链接/副本，再写行）→ 批事务写 realm 行（File 表行与模型行同事务）→ DriftGuard → 报告。批模型、取消与部分失败语义见 §3.3。
 - **等价性**：原「库对库直接同步」= 收集（源 fork）+ 投放（目标 fork）两段串联；两段可独立执行（先收全部 fork 再统一投放），hub 中的实体在两段之间持久存在。
 
@@ -263,7 +263,7 @@ EZRealmSync 的单事务 upsert 先例（ezrealmsync-design §2.4）是 GUI 勾�
 - **批内顺序**（S5→S2→S6 纪律）：守卫在投放启动时一次通过 → **备份在首批前一次性生成**（全计划共用同一份备份，作为「恢复到投放前」的基准）→ 每批先按分级策略为该批涉及的 files/ 哈希建链接/副本（§5.3）→ 再开写事务（File 表行与模型行同事务，S6）→ DriftGuard → commit。
 - **批间是取消点**：用户取消 → 停止后续批，已提交批保留，报告部分完成；批事务进行中不可打断（保证批原子性）。
 - **部分失败语义**：批 N 失败 → 批 N 整体回滚；**批 1..N-1 已提交的结果保留**（部分完成是合法终态，不强制整体撤销）。失败分两类：**系统性失败**（用户取消 / DriftGuard 漂移 / 回滚未完成 / 开写·提交事务本身出错）→ 后续全部批不执行、整端中止并上抛错误；**单项级失败**（批内某项写入异常且干净回滚）→ 只放弃**同 kind** 的后续批，其他 kind（板块）照常执行——谱面集某批坏掉不该让皮肤/成绩/键位整轮不执行（2026-11-30 修订；现场 Ez2Lazer 因 stable 来源载荷撞空 Guid 主键，皮肤批永远 NotRun）。计划项先按（板块切批顺序，内容键）稳定排序再切批，批的组成对同一计划恒定。报告口径区分「已提交批（applied 计数）/ 失败批（整批回滚 + 原因）/ 未执行批（清单）」，并提供**从失败处重续**入口——计划项按内容键幂等（§4.2），重跑已提交项自然判为「已存在 → 跳过」，重续安全可复现。
-- **执行期现场复核**：预览与执行之间目标库可能漂移（用户搁置后开过游戏、跑过别的同步）。每个计划项在执行时**以目标库现场状态重跑身份匹配与 adapter 判定**（EZRealmSync 的 upsert 是执行时 Find 的同款纪律，ezrealmsync-design §2.4）；现场判定与计划不符 → 按现场判定执行并计入报告「执行期改判」分类（如目标已出现同键行 → 由「新建」改判「就地更新」或「跳过」），绝不按计划快照盲目写入。
+- **执行期现场复核**：预览与执行之间目标库可能漂移（用户搁置后开过游戏、跑过别的同步）。每个计划项在执行时**以目标库现场状态重跑身份匹配与兼容规则判定**（EZRealmSync 的 upsert 是执行时 Find 的同款纪律，ezrealmsync-design §2.4）；现场判定与计划不符 → 按现场判定执行并计入报告「执行期改判」分类（如目标已出现同键行 → 由「新建」改判「就地更新」或「跳过」），绝不按计划快照盲目写入。
 
 | 层级 | 策略 |
 |------|------|
@@ -354,7 +354,7 @@ EZRealmSync 按 `(EntityKind, Guid)` diff 成立的前提是 A/B 同属一个库
 | RulesetSetting | `(RulesetName, Variant, Key)` | lazer-baseline §2.13 逻辑键 |
 | ModPreset | `(RulesetShortName, Name)` | lazer-baseline §2.11 无内容哈希，取业务键 |
 
-内容键相等 → 同一版本，进入「一致/冲突」判定。**冲突字段只取内容键之外的字段**（BeatmapSet 比 `OnlineID`/`DateAdded`/`StatusInt`/`Title`；Beatmap 比 `DifficultyName`/`RulesetShortName`/`StarRating`；Score 比 `Date`/`TotalScore`/`RankInt`；Skin 比 `Name`/`Creator`）——**内容键本身（如 Hash）不作冲突字段：键匹配时它必相等，比它是死代码**；字段清单数据化于 adapter，随 fork 演进维护（ezrealmsync-design §6.2-4）。
+内容键相等 → 同一版本，进入「一致/冲突」判定。**冲突字段只取内容键之外的字段**（BeatmapSet 比 `OnlineID`/`DateAdded`/`StatusInt`/`Title`；Beatmap 比 `DifficultyName`/`RulesetShortName`/`StarRating`；Score 比 `Date`/`TotalScore`/`RankInt`；Skin 比 `Name`/`Creator`）——**内容键本身（如 Hash）不作冲突字段：键匹配时它必相等，比它是死代码**；字段清单数据化于 `internal/hub` 对账查询（`reconcile.go`），随 fork 演进维护（ezrealmsync-design §6.2-4）。
 
 **第二层：谱面身份键（判定「同一谱面的不同版本」）**
 
@@ -400,9 +400,9 @@ type ForkProfile struct {
 两个运行时数据源叠加在静态 Profile 之上：
 
 1. **结构档案（schema 快照）**：对每个碰过的 (fork, diskVersion) 从真实库采集 class/列/类型清单，落 `结构档案/` 目录；同版本只留首份、采集失败只记日志（ezrealmsync-design §4.1 整套机制）。用途：① 写入集 = 官方 v51 白名单 ∩ 源库实际列 ∩ 目标库实际列；② fork 专有列 = 目标库实际列 − 同代官方基线档案（权威，优先于静态 `ExtColumns` 名单——EZRealmSync 用官方快照 diff 判定 Ez 加列的理由：权威且不用手维护，ezrealmsync-design §2.5）；③ fork 身份指纹识别。
-2. **目标端兼容规则（adapter 输入）**：见 §5.4。
+2. **目标端兼容规则（`deploy/compat.go`）**：见 §5.4。
 
-设计原则：**内核不知道任何具体 fork**；所有「Ez 怎样、g0v0 怎样」的知识只存在于 ForkProfile 与 adapter 规则数据中（ezrealmsync-design §6.3：「Ez 特有丢弃规则只应进 fork 元数据包，不进内核」）。新增第五个 fork = 新增一份 Profile + 规则，不改内核。
+设计原则：**内核不知道任何具体 fork**；所有「Ez 怎样、g0v0 怎样」的知识只存在于 ForkProfile 与 `deploy/compat.go` 的规则中（ezrealmsync-design §6.3：「Ez 特有丢弃规则只应进 fork 元数据包，不进内核」）。新增第五个 fork = 新增一份 Profile + 规则，不改内核。
 
 ### 4.4 Hub 落库模型（中立模型 → SQLite 表）
 
@@ -523,7 +523,7 @@ type ForkProfile struct {
 
 - 顶部：对比模式选择（**fork ↔ fork 快照对比** / **hub 真相 → 单 fork 投放预演**）+ 涉及的 fork 选择器；每侧显示快照时间戳（「上次收集 10:32」），快照过期（该 fork 库 mtime 晚于收集时间）时提示一键收集——**全部查询走 hub，页面不触碰任何 fork 库**（§3.2）。
 - 数据类型 Tab（谱面集 / 难度 / 收藏 / 皮肤 / 成绩 / 键位 / 规则集设置 / ModPreset）+ 集合运算筛选（默认 Difference=源独有；可切目标独有 / 全部 / 仅冲突 / **仅版本更新**——纯结果筛选，diff 是 hub SQL 查询，ezrealmsync-design §2.2 的集合运算语义不变）。
-- **差异列表**：内容键、人类可读摘要（曲名/难度名/日期/分数）、差异分类徽标（新增 / 冲突 / **版本更新**（标明识别键：OnlineID 强键 / 元数据弱键「疑似」）/ **恢复（已删除，目标 tombstone 命中，HB2）** / 将被跳过）、**跳过原因预演**（adapter 规则在预览期即跑：如「Ez 判定语义，目标端会算错 PP」）。
+- **差异列表**：内容键、人类可读摘要（曲名/难度名/日期/分数）、差异分类徽标（新增 / 冲突 / **版本更新**（标明识别键：OnlineID 强键 / 元数据弱键「疑似」）/ **恢复（已删除，目标 tombstone 命中，HB2）** / 将被跳过）、**跳过原因预演**（兼容规则在预览期即跑：如「Ez 判定语义，目标端会算错 PP」）。
 - **默认勾选规则**（→ §0.3）：安全项 = 三方判定可传播项 + 补缺项（均在全局交集内）− 目标 tombstone 命中项 − 冲突 − 需用户确认项；「恢复（已删除）」组**默认不勾选**，展示删除时间（tombstone.deleted_at），勾选投放即同时清除该 tombstone（§5.4 删除的双向语义）。
 - **「需用户确认」分组**：元数据弱键识别的疑似版本更新（默认不勾选，三选一拍板：替换 / 并存 / 忽略，§5.4）与字段级合并策略可选项集中在此呈现。
 - 核心交互：行级勾选（默认全选安全项）；冲突行展开字段级对比；gimmick 谱面行显著告警（§5.4）；底部统计条（将同步 N 条 / 跳过 M 条·k 类原因）。
@@ -618,7 +618,7 @@ type ForkProfile struct {
 1. **schema 镜像 fixture**：每 fork × 关键版本一份结构档案 JSON（官方 51/52、Ez 52012 = 官方 52 + 7 列 + 4 表 + EzRatingData embedded、delta 51、g0v0 52），内容从调研的字段级摘录与真机结构快照生成（C2 白名单、fork-ez2lazer §2.4/§2.5）。三重用途：建库模板、白名单数据源、golden 比对基准（防绑定层写错列名/类型）。
 2. **建库**：经 realm-core C API 显式 schema + 版本号新建空库并播种行——**该能力已由 PoC 第二道验收线实证（§2，含 realm_schema_new 空字符串填充纪律）**，构造成测试基建的常规手段；此前「无法从调研判定 C API schema 构造面」的待定项就此关闭。
 3. **种子数据自洽图**：任意字节充当 `.osu`/`.osr`/音频内容 → SHA-256/MD5 按官方算法定义现场计算（内容寻址不要求「能玩的谱面」，只要求哈希与行一致）；BeatmapSet.Files → RealmFile(hash) → files/<h0>/<h01>/<hash> 落盘；BeatmapInfo.Hash/MD5Hash、Score.BeatmapHash 按 lazer-baseline §6.1 哈希表构造一致关系；内置皮肤/官方四规则集行按固定 Guid/ShortName 播种（lazer-baseline §2.9/§2.10）。
-4. **差异夹具**：Ez 库夹具含 JudgeMode≠0 成绩、未知 HitResult 键、非官方 mod、外部托管 set（`ext:set:` hash + 路径哈希 RealmFile 行）、Ez 专有表演示行、Ez 专有皮肤；g0v0 夹具含 OnlineID ≥ 10 规则集行与指向它的成绩、带 PP 的成绩；delta 夹具含 gimmick section 的 .osu。每条对应 adapter 规则的断言用例。
+4. **差异夹具**：Ez 库夹具含 JudgeMode≠0 成绩、未知 HitResult 键、非官方 mod、外部托管 set（`ext:set:` hash + 路径哈希 RealmFile 行）、Ez 专有表演示行、Ez 专有皮肤；g0v0 夹具含 OnlineID ≥ 10 规则集行与指向它的成绩、带 PP 的成绩；delta 夹具含 gimmick section 的 .osu。每条对应兼容规则的断言用例。
 5. **全链往返测试**：收集（构造库 → hub）→ hub 实体/presence 断言 → 投放（hub → 另一构造库）→ 重新只读投影 → 与预期 DTO 逐字段相等；结构档案写前/写后 `FindDifferences` 为空；hub 侧另以临时/内存 hub.db 独立跑 schema 迁移与对账缓存单测（SQLite 原生事务，无 realm 依赖，可高速并行）。
 6. **破坏性场景**：DriftGuard 注入（写事务中篡改结构预期）、占用拦截（测试内持有排他锁再发起写入）、备份生成/同名冲突/还原、事务中途强制错误后目标库仍可打开且零变更。
 7. **typed parity 的替代**：EZRealmSync 的 typed-vs-dynamic 对照（ezrealmsync-design §5.6）在 Go 无 typed Realm 可用；替代为「golden 结构档案 + 种子行 JSON 快照 + 往返相等」三层断言，另以 M1/M2/M3 的真实库手工验收（客户端能打开、内容可见）作为最终「目标客户端打得开」级验收（ezrealmsync-design §6.1-9 的 DllVerifier 精神；无法进程外自动化，列为人工项）。
