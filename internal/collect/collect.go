@@ -81,6 +81,23 @@ type Options struct {
 	Mode    Mode
 	Kinds   map[hub.EntityKind]bool // nil = 全部实体类；非 nil 时投影出的未选 kind 不放进快照
 	GameIni bool                    // 是否收 game.ini（仍需 Deps.GameIni 非 nil）
+	// ApplyGate 入 hub 的排序闸门：多端并行收集时由调用方提供，保证
+	// 「首见即定」不随 goroutine 调度漂移（见 ApplyGate）。nil = 不排队。
+	ApplyGate ApplyGate
+}
+
+// ApplyGate 把并行收集的「投影入 hub」排成调用方指定的顺序。§0-B2 首见
+// 即定且不可改：canonical 的载荷与来源端由先入 hub 的端决定——多端并行
+// 投影后若让入 hub 随 goroutine 调度先后进行，同一份数据每轮可能得到
+// 不同的 canonical（legacy 交集判定、S8 域判定随之翻转）。
+//
+// Enter 阻塞到轮到本端，至多调用一次；Leave 在本端入 hub 完成后放行
+// 下一端。没走到 Enter 的端（投影失败、守卫拦截等放弃入 hub）同样要
+// Leave——等到轮到自己再跳过——否则后续端永久等待。Leave 必须幂等：
+// 入 hub 后放行一次，入口的 defer 兜底再放一次。
+type ApplyGate interface {
+	Enter()
+	Leave()
 }
 
 // NewRunner 创建收集编排器。
@@ -112,6 +129,11 @@ func (r *Runner) Collect(ctx context.Context, target forks.LibraryRef, prog Prog
 // 幂等：重跑 = 重写快照 + 补收文件，无部分完成风险（§3.3）。
 func (r *Runner) CollectWith(ctx context.Context, target forks.LibraryRef, opts Options, prog ProgressFunc) (Report, error) {
 	report := Report{}
+	// 排序闸门：走到入 hub 之前的任何失败（含取消、legacy 分派路径）都算
+	// 放弃入 hub，同样要放行后续端（Leave 幂等，正常路径入 hub 后已放行）。
+	if opts.ApplyGate != nil {
+		defer opts.ApplyGate.Leave()
+	}
 	if err := ctx.Err(); err != nil {
 		return report, err
 	}
@@ -171,11 +193,18 @@ func (r *Runner) CollectWith(ctx context.Context, target forks.LibraryRef, opts 
 	}
 
 	// ③ 单事务入 hub（HB2：到这步为止的任何失败都不落任何快照/tombstone）。
+	// 经排序闸门放行：投影并行，入 hub 按调用方指定的端序。
 	if prog != nil {
 		prog(StageApply, 0, len(snap.Collections)+len(snap.BeatmapSets)+len(snap.Skins)+
 			len(snap.Scores)+len(snap.KeyBindings)+len(snap.RulesetSettings)+len(snap.ModPresets))
 	}
+	if opts.ApplyGate != nil {
+		opts.ApplyGate.Enter()
+	}
 	applyRes, err := r.deps.Hub.ApplySnapshot(ctx, snap)
+	if opts.ApplyGate != nil {
+		opts.ApplyGate.Leave()
+	}
 	if err != nil {
 		return report, fmt.Errorf("collect: 入 hub: %w", err)
 	}

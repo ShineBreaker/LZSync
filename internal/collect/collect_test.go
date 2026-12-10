@@ -1101,3 +1101,80 @@ func TestProjectionCacheRestoreAndRoleChange(t *testing.T) {
 		t.Fatalf("restore presence = %v, err = %v", values, err)
 	}
 }
+
+// recordingGate 记录调用的排序闸门（单 goroutine 调用，无需加锁）。
+type recordingGate struct{ enter, leave int }
+
+func (g *recordingGate) Enter() { g.enter++ }
+func (g *recordingGate) Leave() { g.leave++ }
+
+// TestCollectApplyGateReleasedOnProjectionFailure 排序闸门契约（§0-B2 首见
+// 即定的确定性前提）：走到入 hub 之前就失败的端也必须 Leave 放行后续端，
+// 且不得 Enter。这里用目录路径使开库必然失败（native 库不可用时更早
+// 失败——两条路径同判），用例不依赖 native 库。
+func TestCollectApplyGateReleasedOnProjectionFailure(t *testing.T) {
+	h, err := hub.Open(filepath.Join(t.TempDir(), "hub.db"))
+	if err != nil {
+		t.Fatalf("hub.Open: %v", err)
+	}
+	t.Cleanup(func() { h.Close() })
+	r := NewRunner(Deps{Hub: h, Guard: guard.NewNoScanGuard()})
+	gate := &recordingGate{}
+	_, err = r.CollectWith(context.Background(),
+		forks.LibraryRef{ForkID: "delta", RealmPath: t.TempDir(), DataDir: t.TempDir()},
+		Options{Mode: ModeSnapshotOnly, ApplyGate: gate}, nil)
+	if err == nil {
+		t.Fatal("目录路径开库应失败")
+	}
+	assertGateCalls(t, gate, 0, 1)
+}
+
+// assertGateCalls 断言闸门的 Enter/Leave 调用次数。
+func assertGateCalls(t *testing.T, gate *recordingGate, enter, leave int) {
+	t.Helper()
+	if gate.enter != enter || gate.leave != leave {
+		t.Fatalf("闸门调用 = Enter %d 次 / Leave %d 次，期望 %d / %d", gate.enter, gate.leave, enter, leave)
+	}
+}
+
+// TestCollectApplyGateReleasedOnApplyFailure 投影成功但入 hub 失败：Enter
+// 恰好一次（投影后进入），Leave 两次（入 hub 后放行 + 入口 defer 兜底，
+// 幂等）——后续端不被卡住。realm 与 legacy 两条分派路径同判。
+func TestCollectApplyGateReleasedOnApplyFailure(t *testing.T) {
+	ctx := context.Background()
+	// realm 路径：造一个真实库，投影之后的入 hub 必然失败（hub 已关）。
+	h := newHarness(t, nil)
+	ref, err := fixture.Build(ctx, fixture.Spec{
+		ForkID:        fixture.ForkLazer,
+		SchemaVersion: fixture.VersionLazer,
+		DataDir:       t.TempDir(),
+		Seed:          fixture.Seed{Collections: []hub.Collection{{Name: "gate-col"}}},
+	})
+	if err != nil {
+		t.Fatalf("fixture.Build: %v", err)
+	}
+	if err := h.hub.Close(); err != nil {
+		t.Fatalf("关 hub: %v", err)
+	}
+	gate := &recordingGate{}
+	if _, err := h.runner.CollectWith(ctx, ref, Options{Mode: ModeSnapshotOnly, ApplyGate: gate}, nil); err == nil || !strings.Contains(err.Error(), "入 hub") {
+		t.Fatalf("入 hub 应失败，err = %v", err)
+	}
+	assertGateCalls(t, gate, 1, 2)
+
+	// legacy 分派路径（不依赖 native 库）：空目录投影成功，入 hub 同样失败。
+	h2, err := hub.Open(filepath.Join(t.TempDir(), "hub.db"))
+	if err != nil {
+		t.Fatalf("hub.Open: %v", err)
+	}
+	r := NewRunner(Deps{Hub: h2, Guard: guard.NewNoScanGuard()})
+	if err := h2.Close(); err != nil {
+		t.Fatalf("关 hub: %v", err)
+	}
+	gate = &recordingGate{}
+	if _, err := r.CollectWith(ctx, forks.LibraryRef{ForkID: "stable", DataDir: t.TempDir()},
+		Options{Mode: ModeSnapshotOnly, ApplyGate: gate}, nil); err == nil || !strings.Contains(err.Error(), "入 hub") {
+		t.Fatalf("legacy 入 hub 应失败，err = %v", err)
+	}
+	assertGateCalls(t, gate, 1, 2)
+}

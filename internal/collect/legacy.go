@@ -68,7 +68,14 @@ func (r *Runner) collectLegacyWith(ctx context.Context, target forks.LibraryRef,
 	if prog != nil {
 		prog(StageApply, 0, len(snap.Collections)+len(snap.BeatmapSets))
 	}
+	// 经排序闸门放行（同 realm 路径：canonical 首见即定不随调度漂移）。
+	if opts.ApplyGate != nil {
+		opts.ApplyGate.Enter()
+	}
 	applyRes, err := r.deps.Hub.ApplySnapshot(ctx, snap)
+	if opts.ApplyGate != nil {
+		opts.ApplyGate.Leave()
+	}
 	if err != nil {
 		return report, fmt.Errorf("collect: 入 hub: %w", err)
 	}
