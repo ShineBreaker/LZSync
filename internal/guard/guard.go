@@ -16,6 +16,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"lzsync/internal/forks"
@@ -245,6 +246,14 @@ type Backups struct {
 	// 同一源文件名的最旧备份（含 .sha256）移出份数的部分删除；0 = 不清理。
 	// 「写前有备份」不受影响：最新一份就是本次写入的基准。
 	Keep int
+	// mu 串行化备份的创建与保留清理：一轮同步的各端并行做写前备份，
+	// 多端同名的库文件（client.realm）靠串行自然错开文件名。清理按源
+	// 文件名分组、不分端（三个 lazer 系端的库都叫 client.realm，共用
+	// 份数）：投放进行中由 hold 暂挂，否则会把对端刚建好的那份（对端
+	// 本次写入的还原基准，S2）挤出保留份数。
+	mu    sync.Mutex
+	hold  int             // 清理暂挂层数（>0：并行投放进行中）
+	dirty map[string]bool // 暂挂期间新建过备份的源文件名
 }
 
 // OpenBackups 打开（不存在则创建）备份目录。
@@ -258,12 +267,62 @@ func OpenBackups(dir string) (*Backups, error) {
 	return &Backups{Dir: dir}, nil
 }
 
+// SetKeep 更新每端保留份数（设置页即时生效）。
+func (b *Backups) SetKeep(n int) {
+	b.mu.Lock()
+	b.Keep = n
+	b.mu.Unlock()
+}
+
+// HoldPrune 暂挂保留清理，直到对应的 ReleasePrune：并行投放期间各端
+// 先后做写前备份，途中清理会删掉对端本次写入的还原基准。可嵌套。
+func (b *Backups) HoldPrune() {
+	b.mu.Lock()
+	b.hold++
+	b.mu.Unlock()
+}
+
+// ReleasePrune 解除一层暂挂；最后一层解除时补做暂挂期间的清理，返回
+// 首个清理错误（nil = 无错或无可清理）。
+func (b *Backups) ReleasePrune() error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.hold == 0 {
+		return nil
+	}
+	b.hold--
+	if b.hold > 0 {
+		return nil // 嵌套暂挂仍在：dirty 留给最外层解除时统一结算
+	}
+	dirty := b.dirty
+	b.dirty = nil
+	if b.Keep <= 0 {
+		return nil // 保留策略已关（0 = 全部保留，不清理）
+	}
+	var firstErr error
+	for base := range dirty {
+		pruned, err := b.prune(base, b.Keep)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = fmt.Errorf("guard: 清理 %s 的超额备份失败: %w", base, err)
+			}
+			continue
+		}
+		if pruned > 0 {
+			log.Printf("guard: 按保留策略清理 %s 的 %d 份旧备份（保留 %d）", base, pruned, b.Keep)
+		}
+	}
+	return firstErr
+}
+
 // BackupFile 为 srcPath 生成时间戳备份（S2 写前自动备份）：复制为
 // <Dir>/<文件名>.<UTC 时间戳>；已存在同名备份绝不覆盖（返回错误）；
 // 目录不可写时由调用方退化为库同目录带时间戳副本。
 // 毫秒级时间戳同 tick 内会撞名（测试连续两次 Backup 常见）：撞名时等
 // 一毫秒重试，最多三次。「绝不覆盖」语义保留。
 func (b *Backups) BackupFile(srcPath string) (string, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	src, err := os.Open(srcPath)
 	if err != nil {
 		return "", fmt.Errorf("guard: 打开备份源 %s: %w", srcPath, err)
@@ -303,7 +362,12 @@ func (b *Backups) BackupFile(srcPath string) (string, error) {
 		return "", fmt.Errorf("guard: 写备份摘要 %s: %w", dst, err)
 	}
 	if b.Keep > 0 {
-		if pruned, err := b.prune(filepath.Base(srcPath), b.Keep); err != nil {
+		if b.hold > 0 {
+			if b.dirty == nil {
+				b.dirty = map[string]bool{}
+			}
+			b.dirty[filepath.Base(srcPath)] = true // 解除暂挂时统一清理
+		} else if pruned, err := b.prune(filepath.Base(srcPath), b.Keep); err != nil {
 			return dst, fmt.Errorf("guard: 备份已生成 %s，但清理超额备份失败: %w", dst, err)
 		} else if pruned > 0 {
 			log.Printf("guard: 按保留策略清理 %s 的 %d 份旧备份（保留 %d）", filepath.Base(srcPath), pruned, b.Keep)
@@ -331,6 +395,9 @@ func (b *Backups) prune(base string, keep int) (int, error) {
 		stamps = append(stamps, strings.TrimPrefix(n, prefix))
 	}
 	sort.Sort(sort.Reverse(sort.StringSlice(stamps)))
+	if len(stamps) <= keep {
+		return 0, nil // 还没攒够保留份数
+	}
 	removed := 0
 	for _, st := range stamps[keep:] {
 		if err := os.Remove(filepath.Join(b.Dir, prefix+st)); err != nil && !errors.Is(err, os.ErrNotExist) {

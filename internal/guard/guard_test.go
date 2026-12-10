@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -441,4 +442,173 @@ func listBackups(t *testing.T, dir string) []string {
 func countBackups(t *testing.T, dir string) int {
 	t.Helper()
 	return len(listBackups(t, dir))
+}
+
+// 一轮同步的各端并行做写前备份：创建与保留清理串行化——并发不撞名，
+// 保留份数之外不残留孤儿摘要，留下的每份摘要齐全。
+func TestBackupsConcurrentBackupAndPrune(t *testing.T) {
+	for _, keep := range []int{0, 3} {
+		src := filepath.Join(t.TempDir(), "client.realm")
+		if err := os.WriteFile(src, []byte("realm"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		b, err := OpenBackups(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.SetKeep(keep)
+		want := 9
+		if keep > 0 {
+			want = keep
+		}
+		var wg sync.WaitGroup
+		errs := make(chan error, 9)
+		for i := 0; i < 9; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if _, err := b.BackupFile(src); err != nil {
+					errs <- err
+				}
+			}()
+		}
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			t.Fatalf("Keep=%d: %v", keep, err)
+		}
+		names := listBackups(t, b.Dir)
+		if len(names) != want {
+			t.Errorf("Keep=%d: 备份 %d 份，期望 %d", keep, len(names), want)
+		}
+		for _, n := range names {
+			if _, err := os.Stat(filepath.Join(b.Dir, n+".sha256")); err != nil {
+				t.Errorf("Keep=%d: 备份 %s 的摘要缺失", keep, n)
+			}
+		}
+		// 每份备份恰好一个主体 + 一个摘要：没有孤儿摘要。
+		if total := len(allFiles(t, b.Dir)); total != len(names)*2 {
+			t.Errorf("Keep=%d: 目录内 %d 个文件，期望 %d（%d 份 × 主体与摘要）", keep, total, len(names)*2, len(names))
+		}
+	}
+}
+
+func allFiles(t *testing.T, dir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	return names
+}
+
+// 保留份数大于现有份数：不清理、不越界。
+func TestBackupsKeepAboveExistingCount(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "client.realm")
+	if err := os.WriteFile(src, []byte("realm"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	b, err := OpenBackups(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.SetKeep(5)
+	if _, err := b.BackupFile(src); err != nil {
+		t.Fatalf("保留份数 5 > 现有 0 份时应正常备份: %v", err)
+	}
+	if n := countBackups(t, b.Dir); n != 1 {
+		t.Errorf("备份 %d 份，期望 1", n)
+	}
+}
+
+// 并行投放途中（HoldPrune 与 ReleasePrune 之间）新建备份不触发清理：
+// 否则第一份备份（对端本次写入的还原基准）会被后续端挤掉。解除暂挂时
+// 补做清理（Keep=2 → 第 1 份最旧的被删，第 2/3 份保留）。
+func TestBackupsHoldPruneDefersCleanup(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "client.realm")
+	if err := os.WriteFile(src, []byte("payload"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	b, err := OpenBackups(filepath.Join(dir, "backups"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.Keep = 2
+	defer func() { nowFunc = time.Now }()
+	base := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	step := 0
+	nowFunc = func() time.Time {
+		step++
+		return base.Add(time.Duration(step) * time.Second)
+	}
+	b.HoldPrune()
+	for i := 0; i < 3; i++ {
+		if _, err := b.BackupFile(src); err != nil {
+			t.Fatalf("备份 %d: %v", i, err)
+		}
+	}
+	if n := countBackups(t, b.Dir); n != 3 {
+		t.Fatalf("暂挂期间不应清理：%d 份，期望 3（第 1 份是还原基准）", n)
+	}
+	if err := b.ReleasePrune(); err != nil {
+		t.Fatalf("ReleasePrune: %v", err)
+	}
+	names := listBackups(t, b.Dir)
+	if len(names) != 2 {
+		t.Fatalf("解除暂挂后应清理到保留份数：%v，期望 2 份", names)
+	}
+	oldest := "client.realm." + base.Add(time.Second).Format(backupStamp)
+	for _, n := range names {
+		if n == oldest {
+			t.Fatalf("解除暂挂后最旧的备份 %s 应被清理，实际仍存: %v", oldest, names)
+		}
+	}
+}
+
+// 嵌套暂挂：内层 Release 不清理也不丢 dirty，外层才结算；未配对的多余
+// Release 是无害空操作。两份备份都落在**嵌套暂挂期间**（dirty 在内层
+// Release 之前就已置位——旧实现在内层 Release 把 dirty 清零，外层结算
+// 不到，超量备份残留）。
+func TestBackupsNestedHoldPrune(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "client.realm")
+	if err := os.WriteFile(src, []byte("payload"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	b, err := OpenBackups(filepath.Join(dir, "backups"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.Keep = 1
+	defer func() { nowFunc = time.Now }()
+	base := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	step := 0
+	nowFunc = func() time.Time {
+		step++
+		return base.Add(time.Duration(step) * time.Second)
+	}
+	b.HoldPrune()
+	b.HoldPrune()
+	for i := 0; i < 2; i++ {
+		if _, err := b.BackupFile(src); err != nil {
+			t.Fatalf("备份 %d: %v", i, err)
+		}
+	}
+	if err := b.ReleasePrune(); err != nil {
+		t.Fatalf("内层 Release: %v", err)
+	}
+	if err := b.ReleasePrune(); err != nil {
+		t.Fatalf("外层 Release: %v", err)
+	}
+	if err := b.ReleasePrune(); err != nil {
+		t.Fatalf("多余 Release: %v", err)
+	}
+	if n := countBackups(t, b.Dir); n != 1 {
+		t.Errorf("嵌套解除后应补清理到保留份数：%d 份，期望 1", n)
+	}
 }
