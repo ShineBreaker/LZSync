@@ -148,9 +148,19 @@ func (in *decideInput) presenceLocal(fork string, kind hub.EntityKind, key strin
 	return lv
 }
 
+// setGuidOf 从谱面集载荷 JSON 取 Guid；缺键/坏 JSON 返回空。只解 ID 一个
+// 字段，不构造整份谱面集 DTO。
+func setGuidOf(payload string) string {
+	var head struct{ ID string }
+	if json.Unmarshal([]byte(payload), &head) != nil {
+		return ""
+	}
+	return head.ID
+}
+
 // canonicalSetGuid canonical 谱面集载荷的 Guid：写入器判「同 Guid 就地
 // 刷新」比对的 bs.ID 同源（谱面集投放恒按内容键读 canonical 行）。只有
-// 版本替换项用得到，按需单行读取；读不到返回空。
+// 版本替换项用得到，按需单行读取，SQL 侧只取这一个字段；读不到返回空。
 func (in *decideInput) canonicalSetGuid(key string) string {
 	if in.hub == nil {
 		return ""
@@ -170,11 +180,9 @@ func (in *decideInput) versionReplacesInPlace(target string, it deploy.PlanItem)
 	if it.OldContentKey == "" {
 		return false
 	}
-	var old hub.BeatmapSet
-	if json.Unmarshal([]byte(in.presenceLocal(target, hub.KindBeatmapSet, it.OldContentKey)), &old) != nil || old.ID == "" {
-		return false
-	}
-	return strings.EqualFold(old.ID, in.canonicalSetGuid(it.ContentKey))
+	return deploy.SameSetGuid(
+		setGuidOf(in.presenceLocal(target, hub.KindBeatmapSet, it.OldContentKey)),
+		in.canonicalSetGuid(it.ContentKey))
 }
 
 // absentEq 各类「缺席等价值」判定：实体类 = BaselineAbsent；收藏成员

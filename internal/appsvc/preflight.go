@@ -361,42 +361,49 @@ func forcedUpdateIsNoop(in *decideInput, target, winner string, kind hub.EntityK
 // scoreAnchorIndex 目标端本轮投放后的非隐藏难度集合：成绩挂接预演的
 // 索引，装配（assemblePlans）、勾选预演复核与升级通道三处共用同一份
 // 构造，口径才不会漂移。与写入器的难度索引（writer_score.ensureBeatmapIndex
-// 只收非隐藏难度）对偶：
+// 扫全部非隐藏难度行，不分父集）对偶，按写后状态逐来源汇总：
 //   - 目标端已有的集：该端自己的可见难度清单（presence_set_meta.
-//     vis_hash_list）——Hidden 是端本地字段（B7）；
-//   - 本轮落地的谱面集项：canonical 载荷的可见清单（投放按 canonical 写
-//     Hidden）。
+//     vis_hash_list）——Hidden 是端本地字段（B7）。本批将被「同 Guid 就地
+//     刷新」的旧集除外：写入器物理删除它的难度行（writer_set_inplace.
+//     replaceContentInPlace），不再贡献锚点；
+//   - 本轮新建的谱面集项（create，version-replace 的新版本）：canonical
+//     载荷的可见清单（投放按 canonical 写 Hidden）。
 //
-// 索引是写后状态而非写前：version-replace 项若走写入器的「同 Guid 就地
-// 刷新」分支，旧难度行被物理删除（writer_set_inplace.replaceContentInPlace），
-// 旧集的可见难度须先移出——否则锚在被替换难度上的成绩会预演 create、
-// 执行期缺锚 skip。不同 Guid 分支只软删旧集、难度行保留，不移出。
+// 两类项不贡献：update 只写标量、不动难度行，目标端该集的可见清单已在
+// 上述 presence 里，再并入 canonical 会把该端本地隐藏的难度当成锚；恢复
+// 项（Restore）现场若还有软删行同样只写标量，而该端原有的可见难度没有被
+// 收集过、无从预演，按缺席处理——宁可本轮预演 skip（下一轮快照齐全后
+// 照常补缺），也不预演 create 而执行期缺锚。
+//
+// 扣减按来源集进行，不做哈希级覆盖：同一难度哈希仍由别的集或别的落地项
+// 持有时，那些来源照常贡献。
 func scoreAnchorIndex(in *decideInput, target string, items []deploy.PlanItem) map[string]bool {
+	refreshed := map[string]bool{} // 本批就地刷新的旧集：难度行将被删除
+	for _, it := range items {
+		if it.Kind == hub.KindBeatmapSet && it.Action == deploy.ActionVersionReplace &&
+			in.versionReplacesInPlace(target, it) {
+			refreshed[it.OldContentKey] = true
+		}
+	}
 	index := map[string]bool{}
-	put := func(list string, ok bool) {
+	put := func(list string) {
 		for _, h := range strings.Split(list, ",") {
 			if h != "" {
-				index[h] = ok
+				index[h] = true
 			}
 		}
 	}
 	for setHash := range in.presence[target][hub.KindBeatmapSet] {
-		put(in.setVis[target][setHash], true)
+		if !refreshed[setHash] {
+			put(in.setVis[target][setHash])
+		}
 	}
 	for _, it := range items {
-		if it.Kind != hub.KindBeatmapSet {
-			continue
+		switch {
+		case it.Kind != hub.KindBeatmapSet:
+		case it.Action == deploy.ActionVersionReplace, it.Action == deploy.ActionCreate && !it.Restore:
+			put(in.canon.setVisHashes[it.ContentKey])
 		}
-		switch it.Action {
-		case deploy.ActionCreate, deploy.ActionUpdate:
-		case deploy.ActionVersionReplace:
-			if in.versionReplacesInPlace(target, it) {
-				put(in.setVis[target][it.OldContentKey], false)
-			}
-		default:
-			continue // skip / delete 不落地，不贡献锚点
-		}
-		put(in.canon.setVisHashes[it.ContentKey], true)
 	}
 	return index
 }
@@ -434,15 +441,14 @@ func upgradeAnchoredScoreItems(in *decideInput, target string, items []deploy.Pl
 	}
 }
 
-// retractForcedWritable 拍板判定中被判 skip 的端收回可写标记。勾选轮的
-// 基线对 forced 且可写的端直接记决定值（baselineRows）：**目标端缺席**
-// 的补缺项若被判 skip 又没收回，基线会记成决定值，该项下一轮既无计划
-// 也不进待处理（静默消失），难度日后补齐也不再重试；收回后基线仍记
-// 「缺席」，下一轮照常重试。目标端已持有该项时分两种：成绩/皮肤的决定值
-// 就是「held」，收回是 no-op（基线本就记当前值）；决定值异于当前值的
-// 单位（如规则集设置）则必须收回，否则跳过的更新会被记成已写。
+// retractForcedWritable 拍板判定中被判 skip 的端收回可写标记：跳过的项
+// 没有落地，该端对这个单位不算「已按拍板写入」。基线推进另有一道落盘
+// 对账（baselineRows 只在实际值确已是决定值时才记决定值），这里是在
+// 装配期就把这件事说清楚的第一道，两道同向：**目标端缺席**的补缺项
+// 被判 skip 后基线仍是「缺席」，下一轮照常重试，不会既无计划也不进
+// 待处理。
 // skip 项的内容键即判定身份键（键位唯一的 skip 项——无载体——用的是
-// 三段身份键，同样无需反查），谱面集为版本哈希需反查身份。forced 判定
+// 三段身份键，同样无需反查），谱面集为版本哈希需反查。forced 判定
 // 与装配/勾选轮共用 unitDecision 指针，这里改的是同一对象。
 func retractForcedWritable(in *decideInput, decs map[unitKey]*unitDecision, target string, items []deploy.PlanItem) {
 	for _, it := range items {

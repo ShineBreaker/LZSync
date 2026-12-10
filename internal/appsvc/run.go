@@ -691,9 +691,9 @@ func (s *realSync) CommitRun(runID string) (RunReport, error) {
 	}
 	// 先按写后重读的快照重算取值：基线是「本轮结束时的最终值」，沿用
 	// 预演时的写前快照会把刚同步进来的值留成「该端已改动」的假象。勾选
-	// 轮的 forced 可写端不读快照（基线直接记决定值），重读喂给未落盘
-	// （writable 被置否）与被拒勾选覆盖的单位。重读失败就不推进（陈旧
-	// 取值推进成基线会吞掉真实改动）。
+	// 轮的拍板可写端同样要这份写后取值——基线只在它确已等于决定值时才
+	// 记决定值（baselineRows），没落地的端记实际值。重读失败就不推进
+	// （陈旧取值推进成基线会吞掉真实改动）。
 	if len(reloaded) > 0 || len(iniReloaded) > 0 {
 		if err := reloadUnitValues(ctx, &s.deps, run.in, run.units, reloaded, iniReloaded); err != nil {
 			logbuf.Errorf("sync: 写后重读取值失败：%v", err)

@@ -1200,6 +1200,20 @@ func TestBaselineForcedRequiresLandedValue(t *testing.T) {
 	if got["lazer"] != fpWant {
 		t.Errorf("lazer 基线 = %q，期望决定值 %q（实际值已是决定值）", got["lazer"], fpWant)
 	}
+
+	// 缺席等价：收藏成员的 "0" 与 BaselineAbsent 同义——归一后实际值与
+	// 决定值相等的，照常记决定值，不会被对账误收。
+	muk, mrow := unit(string(hub.KindCollection), "coll", "m1",
+		map[string]unitVal{"delta": {fp: "0"}}, nil)
+	mdecs := map[unitKey]*unitDecision{muk: {
+		decided: true, fp: hub.BaselineAbsent, winner: "lazer", forced: true,
+		writable: map[string]bool{"delta": true},
+	}}
+	rows := baselineRows(map[unitKey]*unitRow{muk: mrow}, mdecs, mdecs,
+		func(string) map[string]bool { return map[string]bool{"delta": true} }, true, 1)
+	if len(rows) != 1 || rows[0].Value != hub.BaselineAbsent {
+		t.Errorf("收藏成员基线 = %+v，期望 1 行、值为决定值 BaselineAbsent", rows)
+	}
 }
 
 func TestAssembleForcedNoCarrierEmitsSkip(t *testing.T) {

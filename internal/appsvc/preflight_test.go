@@ -8,6 +8,7 @@ package appsvc
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"testing"
 
@@ -430,5 +431,95 @@ func TestForcedUpdateIsNoop(t *testing.T) {
 	}
 	if forcedUpdateIsNoop(in, "delta", "lazer", hub.KindSkin, "sk-noop", skin("Renamed")) {
 		t.Error("皮肤 Name 不同不应判空转")
+	}
+}
+
+// TestScoreAnchorIndexWrittenState 挂接索引按写后状态逐来源汇总（六审
+// 实测的两处边界）：就地刷新的旧集不再贡献锚点，但同一难度哈希若仍由
+// 别的集持有则照常贡献——扣减按来源集进行，不做哈希级覆盖；update 只写
+// 标量、恢复项现场可能只剩软删行，都不并入 canonical 可见清单，免得把
+// 目标端本地隐藏的难度当成锚。夹具：目标端 delta 持 set-a（h1,h2）与
+// set-b（h2，与 set-a 共享）；set-a 的 canonical 可见清单多出一个 delta
+// 本地隐藏的 hx。
+func TestScoreAnchorIndexWrittenState(t *testing.T) {
+	const (
+		guidShared = "79111111-2222-4333-8444-555555555558"
+		guidOther  = "79222222-3333-4333-8444-555555555558"
+	)
+	setItem := func(action deploy.Action, key, old string, restore bool) deploy.PlanItem {
+		return deploy.PlanItem{Kind: hub.KindBeatmapSet, ContentKey: key, OldContentKey: old,
+			Action: action, Restore: restore}
+	}
+	for _, tc := range []struct {
+		name    string
+		newGuid string // canonical 新版本 set-a2 的 Guid：与目标端旧集相同 → 写入器就地刷新
+		items   []deploy.PlanItem
+		want    string // 写后可见难度（升序逗号列表）
+	}{
+		{
+			name:    "就地刷新：旧集难度不再贡献，别的集共享的难度照常",
+			newGuid: guidShared,
+			items:   []deploy.PlanItem{setItem(deploy.ActionVersionReplace, "set-a2", "set-a", false)},
+			want:    "h2,h3",
+		},
+		{
+			name:    "不同 Guid：软删旧集，难度行保留",
+			newGuid: guidOther,
+			items:   []deploy.PlanItem{setItem(deploy.ActionVersionReplace, "set-a2", "set-a", false)},
+			want:    "h1,h2,h3",
+		},
+		{
+			name:    "update 只写标量：不并入 canonical（本地隐藏的 hx 不当锚）",
+			newGuid: guidShared,
+			items:   []deploy.PlanItem{setItem(deploy.ActionUpdate, "set-a", "", false)},
+			want:    "h1,h2",
+		},
+		{
+			name:    "恢复项：现场可见难度无从预演，按缺席",
+			newGuid: guidShared,
+			items:   []deploy.PlanItem{setItem(deploy.ActionCreate, "set-r", "", true)},
+			want:    "h1,h2",
+		},
+		{
+			name:    "新建：按 canonical 可见清单",
+			newGuid: guidShared,
+			items:   []deploy.PlanItem{setItem(deploy.ActionCreate, "set-n", "", false)},
+			want:    "h1,h2,hn",
+		},
+		{
+			name:    "skip 项不落地：不贡献",
+			newGuid: guidShared,
+			items:   []deploy.PlanItem{setItem(deploy.ActionSkip, "set-n", "", false)},
+			want:    "h1,h2",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in, h := preflightFixture(t)
+			insertBeatmapSetRow(t, h, "set-a2", fmt.Sprintf(`{"ID":%q,"Hash":"set-a2"}`, tc.newGuid), "lazer")
+			in.presence["delta"] = map[hub.EntityKind]map[string]string{
+				hub.KindBeatmapSet: {
+					"set-a": fmt.Sprintf(`{"ID":%q,"Hash":"set-a"}`, guidShared),
+					"set-b": `{"ID":"79333333-4444-4333-8333-333333333333","Hash":"set-b"}`,
+				},
+			}
+			in.setVis["delta"] = map[string]string{"set-a": "h1,h2", "set-b": "h2"}
+			in.canon.setVisHashes["set-a"] = "h1,h2,hx"
+			in.canon.setVisHashes["set-a2"] = "h3"
+			in.canon.setVisHashes["set-r"] = "hr"
+			in.canon.setVisHashes["set-n"] = "hn"
+
+			// 只数值为 true 的键：被移出的哈希在旧实现里是「键在、值为
+			// false」，按键集合比对会把它们误算成仍在场。
+			var visible []string
+			for h, ok := range scoreAnchorIndex(in, "delta", tc.items) {
+				if ok {
+					visible = append(visible, h)
+				}
+			}
+			sort.Strings(visible)
+			if got := strings.Join(visible, ","); got != tc.want {
+				t.Errorf("写后可见难度 = %q，期望 %q", got, tc.want)
+			}
+		})
 	}
 }

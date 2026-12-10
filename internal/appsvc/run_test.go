@@ -1291,6 +1291,7 @@ func TestPrepareSelectedVersionReplaceScoreAnchor(t *testing.T) {
 		{"同 Guid：集与成绩都拍板", true, false, 1},
 		{"同 Guid：仅集拍板", true, true, 1},
 		{"不同 Guid：集与成绩都拍板", false, false, 2},
+		{"不同 Guid：仅集拍板", false, true, 2},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
