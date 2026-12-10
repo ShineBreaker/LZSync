@@ -196,10 +196,7 @@ func (w *skinWriter) exec(sk hub.Skin, action Action, restore bool) (applied, sk
 	// 新建前跨端 Name 弱键防线：同名不同内容键 → 疑似同一皮肤的两端
 	// 变体，跳过防重复（stable-legacy §4；判不准就不动，B4）。
 	if dup, derr := w.sameNameDifferentHash(sk); derr == nil && dup {
-		return applied{}, skipStat{
-			reason: fmt.Sprintf("目标已有同名皮肤 %q（不同内容键，疑跨端同皮肤变体），跳过防重复；确需导入请改名", sk.Name),
-			count:  1,
-		}, repoint, nil
+		return applied{}, skipStat{reason: SkinSameNameReason(sk.Name), count: 1}, repoint, nil
 	}
 
 	obj, err := w.createSkin(sk)

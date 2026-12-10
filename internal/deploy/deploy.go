@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"sync"
 
 	"lzsync/internal/filestore"
 	"lzsync/internal/forks"
@@ -17,15 +18,51 @@ import (
 
 // Deps 是 Runner 的协作依赖。
 type Deps struct {
-	// BatchSizes 每批上限按实体类覆盖（§3.3 / §6.4 高级项）；nil 或 ≤0 =
-	// 内置默认。map 为引用类型：设置页运行期改值对已构造的 Runner 即时
-	// 生效（每次 Deploy 切批时读取）。
-	BatchSizes map[hub.EntityKind]int
+	// BatchSizes 每批上限按实体类覆盖（§3.3 / §6.4 高级项）；nil = 全部
+	// 内置默认。并发安全：设置页 Set 与投放中的切批读取可重叠（端间
+	// 并行投放后，裸 map 的就地改值与遍历会触发 fatal map 竞争崩溃）。
+	BatchSizes *BatchSizes
 	Hub        *hub.Store
 	Files      *filestore.Engine // M1 收藏夹无 files 依赖，可为 nil；M2 起必填
 	Backups    *guard.Backups    // nil 时备份退化为库同目录时间戳副本（S2 退化语义）
 	Guard      *guard.Guard      // nil 时跳过进程名扫描——占用探测以 .lock 非阻塞
 	// 探测 + 写会话打开为最终防线（S5：写会话打开本身是最强占用探测）
+}
+
+// BatchSizes 投放批大小覆盖表（§3.3/§6.4 高级项）：并发安全的按类覆盖。
+// 设置页运行期 Set 即时生效（Runner 每次切批时读取快照）。
+type BatchSizes struct {
+	mu sync.RWMutex
+	m  map[hub.EntityKind]int
+}
+
+// NewBatchSizes 构造空覆盖表（未覆盖的类走内置默认）。
+func NewBatchSizes() *BatchSizes {
+	return &BatchSizes{m: map[hub.EntityKind]int{}}
+}
+
+// Set 整体替换覆盖表（nil/≤0 的项不落表 = 内置默认）。拷贝入参。
+func (b *BatchSizes) Set(sizes map[hub.EntityKind]int) {
+	m := make(map[hub.EntityKind]int, len(sizes))
+	for kind, n := range sizes {
+		if n > 0 {
+			m[kind] = n
+		}
+	}
+	b.mu.Lock()
+	b.m = m
+	b.mu.Unlock()
+}
+
+// snapshot 当前覆盖表的拷贝（调用方自由遍历/修改，不影响后续 Set）。
+func (b *BatchSizes) snapshot() map[hub.EntityKind]int {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	out := make(map[hub.EntityKind]int, len(b.m))
+	for kind, n := range b.m {
+		out[kind] = n
+	}
+	return out
 }
 
 // Stage 投放进度阶段（§3.3 批内顺序 + 两个一次性阶段）。
@@ -176,7 +213,21 @@ func (r *Runner) Deploy(ctx context.Context, plan Plan, prog ProgressFunc) (repo
 			return report, fmt.Errorf("deploy: 写入面覆盖收藏夹/谱面集/皮肤/成绩/键位/规则集设置/ModPreset 七类，计划含 %q（未知实体类型，属工具缺陷请报告）", it.Kind)
 		}
 	}
-	batches := r.splitBatches(plan.Items)
+	// 预演即判定的跳过项不进批：只计数，不开写会话、不备份。
+	skipped := map[string]int{}
+	actionable := make([]PlanItem, 0, len(plan.Items))
+	for _, it := range plan.Items {
+		if it.Action == ActionSkip {
+			skipped[it.SkipReason]++
+			continue
+		}
+		actionable = append(actionable, it)
+	}
+	if len(actionable) == 0 {
+		report.Skipped = sortedSkips(skipped)
+		return report, nil
+	}
+	batches := r.splitBatches(actionable)
 	total := len(batches)
 	emit := func(stage Stage, b, cur, n int) {
 		if prog != nil {
@@ -239,7 +290,6 @@ func (r *Runner) Deploy(ctx context.Context, plan Plan, prog ProgressFunc) (repo
 	// 阶段 4：逐批执行。批失败 → 整批回滚；已提交批保留（§3.3）。
 	// peers = 全局交集面（§0-B3/G6）：写入形态须满足全部目标端。
 	peers := intersectionPeers(plan)
-	var skipped = map[string]int{}
 	// abandoned：已因单项级失败放弃的 kind（同 kind 后续批不再执行；其他
 	// kind 继续——谱面集某批坏掉不该让皮肤/成绩/键位整轮 NotRun）。
 	abandoned := map[hub.EntityKind]bool{}
@@ -391,11 +441,6 @@ func (r *Runner) runBatch(ctx context.Context, realm *realmc.Realm, targetFork s
 		if err := ctx.Err(); err != nil {
 			return nil, nil, nil, err
 		}
-		// 计划面预演的跳过项（如版本更新动作待启用）：如实计数，不落地。
-		if item.Action == ActionSkip {
-			skips[item.SkipReason]++
-			continue
-		}
 		switch item.Kind {
 		case hub.KindCollection:
 			var c hub.Collection
@@ -468,8 +513,10 @@ func (r *Runner) runBatch(ctx context.Context, realm *realmc.Realm, targetFork s
 				repointed[i] = rep
 			}
 		case hub.KindSkin:
-			// 皮肤无 OnlineID 面（DTO 无该列），origin 不参与 S8 判定。
-			sk, _, ok, err := r.deps.Hub.LoadSkin(ctx, item.ContentKey)
+			// 载荷口径：PayloadJSON（拍板轮的决定值——以胜者端为准）优先，
+			// 其余按内容键读 canonical 行。皮肤无 OnlineID 面，origin 不参与
+			// S8 判定。
+			sk, ok, err := r.planSkin(ctx, &item)
 			if err != nil {
 				return nil, nil, nil, err
 			}
@@ -493,13 +540,10 @@ func (r *Runner) runBatch(ctx context.Context, realm *realmc.Realm, targetFork s
 				repointed[i] = rep
 			}
 		case hub.KindScore:
-			// ContentKey 是组合内容键 (BeatmapHash, Hash) 的 ScoreContentKey
-			// 编码（§4.2 第一层），按首个 "|" 拆分。
-			bh, replay, err := splitScoreContentKey(item.ContentKey)
-			if err != nil {
-				return nil, nil, nil, fmt.Errorf("批内项 %s: %w", item.ContentKey, err)
-			}
-			sc, origin, ok, err := r.deps.Hub.LoadScore(ctx, bh, replay)
+			// 载荷口径同皮肤：PayloadJSON 优先，回退 canonical（ContentKey 是
+			// 组合内容键 (BeatmapHash, Hash) 的 ScoreContentKey 编码，§4.2
+			// 第一层）。
+			sc, originFork, ok, err := r.planScore(ctx, &item)
 			if err != nil {
 				return nil, nil, nil, err
 			}
@@ -507,7 +551,7 @@ func (r *Runner) runBatch(ctx context.Context, realm *realmc.Realm, targetFork s
 				skips["hub 实体表中无此成绩（计划与真相源不符，跳过）"]++
 				continue
 			}
-			src := origin.Fork
+			src := originFork
 			if item.SourceFork != "" {
 				src = item.SourceFork // §0.3 决定值来源端优先于 canonical origin
 			}
@@ -669,32 +713,50 @@ func (r *Runner) runBatch(ctx context.Context, realm *realmc.Realm, targetFork s
 	return applied, repointed, skips, nil // dg.done 已置位，defer 不再回滚
 }
 
-// loadBeatmapSet 按内容键读取谱面集 canonical 值及其来源声明。链上任意
-// 版本都可被读取——§0.3 基线判定决定投放的版本不必是链尾（HB1 的「当前
-// 版本」仅约束收集侧建链，不约束投放面取哪个版本）。hub 增补单键领域
-// 读方法（LoadBeatmapSet）后应切换；此处以 DB() 直查承载。
+// loadBeatmapSet 谱面集 canonical 单键读取的 Runner 侧薄封装（hub 已有
+// LoadBeatmapSet 领域方法——链上任意版本都可被读取，§0.3 基线判定决定
+// 投放的版本不必是链尾；保留封装只因批内调用点历史形态）。
 func (r *Runner) loadBeatmapSet(ctx context.Context, contentHash string) (hub.BeatmapSet, hub.Origin, bool, error) {
-	var (
-		payload    string
-		originGUID string
-		originFork string
-	)
-	err := r.deps.Hub.DB().QueryRowContext(ctx,
-		`SELECT payload, origin_guid, origin_fork FROM beatmap_set WHERE content_hash=?`,
-		contentHash).Scan(&payload, &originGUID, &originFork)
-	if errors.Is(err, sql.ErrNoRows) {
-		return hub.BeatmapSet{}, hub.Origin{}, false, nil
+	return r.deps.Hub.LoadBeatmapSet(ctx, contentHash)
+}
+
+// planSkin / planScore 计划项的写入载荷：PayloadJSON（拍板轮的决定值——
+// 以胜者端为准，写入器按它写）优先，回退 hub canonical 行（同键位/规则集
+// 设置/模组预设的口径）。决定值载荷必须与计划项的内容键一致——create
+// 路径会把载荷里的键面写进主键，错位的载荷不能进写入器。
+func (r *Runner) planSkin(ctx context.Context, item *PlanItem) (hub.Skin, bool, error) {
+	if item.PayloadJSON != "" {
+		var sk hub.Skin
+		if err := json.Unmarshal([]byte(item.PayloadJSON), &sk); err != nil {
+			return sk, false, fmt.Errorf("批内项 %s: 决定值载荷解码: %w", item.ContentKey, err)
+		}
+		if sk.Hash != item.ContentKey {
+			return sk, false, fmt.Errorf("批内项 %s: 决定值载荷的内容键 %q 与计划项不符", item.ContentKey, sk.Hash)
+		}
+		return sk, true, nil
 	}
+	sk, _, ok, err := r.deps.Hub.LoadSkin(ctx, item.ContentKey)
+	return sk, ok, err
+}
+
+func (r *Runner) planScore(ctx context.Context, item *PlanItem) (hub.Score, string, bool, error) {
+	if item.PayloadJSON != "" {
+		var sc hub.Score
+		if err := json.Unmarshal([]byte(item.PayloadJSON), &sc); err != nil {
+			return sc, "", false, fmt.Errorf("批内项 %s: 决定值载荷解码: %w", item.ContentKey, err)
+		}
+		if key := hub.ScoreContentKey(sc.BeatmapHash, sc.Hash); key != item.ContentKey {
+			return sc, "", false, fmt.Errorf("批内项 %s: 决定值载荷的内容键 %q 与计划项不符", item.ContentKey, key)
+		}
+		// 无 canonical 来源可取：S8 域由计划项的 SourceFork 给出。
+		return sc, "", true, nil
+	}
+	bh, replay, err := SplitScoreContentKey(item.ContentKey)
 	if err != nil {
-		return hub.BeatmapSet{}, hub.Origin{}, false,
-			fmt.Errorf("deploy: 读谱面集 %q: %w", contentHash, err)
+		return hub.Score{}, "", false, fmt.Errorf("批内项 %s: %w", item.ContentKey, err)
 	}
-	var bs hub.BeatmapSet
-	if err := json.Unmarshal([]byte(payload), &bs); err != nil {
-		return hub.BeatmapSet{}, hub.Origin{}, false,
-			fmt.Errorf("deploy: 解码谱面集 %q payload: %w", contentHash, err)
-	}
-	return bs, hub.Origin{GUID: originGUID, Fork: originFork}, true, nil
+	sc, origin, ok, err := r.deps.Hub.LoadScore(ctx, bh, replay)
+	return sc, origin.Fork, ok, err
 }
 
 // s8SameRealm 判定来源与目标的账号/成绩命名空间是否相同（S8：
@@ -741,10 +803,10 @@ func (r *Runner) clearRestoredTombstones(ctx context.Context, plan Plan) error {
 	return r.deps.Hub.ClearTombstones(ctx, plan.TargetFork, grouped)
 }
 
-// splitScoreContentKey 拆解成绩组合内容键（hub.ScoreContentKey 的解析侧：
+// SplitScoreContentKey 拆解成绩组合内容键（hub.ScoreContentKey 的解析侧：
 // 按首个 "|" 拆分；beatmapHash 允许空串——空锚成绩正是 §5.2-2 跳过分支
-// 的输入，replayHash 段必须非空）。
-func splitScoreContentKey(key string) (beatmapHash, replayHash string, err error) {
+// 的输入，replayHash 段必须非空）。投放批内与勾选预演复核共用同一实现。
+func SplitScoreContentKey(key string) (beatmapHash, replayHash string, err error) {
 	for i := 0; i < len(key); i++ {
 		if key[i] != '|' {
 			continue
@@ -819,7 +881,7 @@ func planFileHashes(ctx context.Context, h *hub.Store, plan Plan) ([]string, err
 		addFiles(sk.Files)
 	}
 	for _, k := range scoreKeys {
-		bh, replay, err := splitScoreContentKey(k)
+		bh, replay, err := SplitScoreContentKey(k)
 		if err != nil {
 			return nil, err
 		}
@@ -860,8 +922,8 @@ func (r *Runner) splitBatches(items []PlanItem) [][]PlanItem {
 		hub.KindRulesetSetting: batchRulesetSettingSize,
 		hub.KindModPreset:      batchModPresetSize,
 	}
-	for kind, n := range r.deps.BatchSizes {
-		if n > 0 {
+	if r.deps.BatchSizes != nil {
+		for kind, n := range r.deps.BatchSizes.snapshot() {
 			sizes[kind] = n
 		}
 	}

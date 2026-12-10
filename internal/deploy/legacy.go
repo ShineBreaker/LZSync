@@ -38,14 +38,6 @@ func (r *Runner) deployLegacy(ctx context.Context, plan Plan, prog ProgressFunc)
 	if plan.TargetFork != target.ForkID {
 		return report, fmt.Errorf("deploy: 计划目标 fork %q 与目标端 %q 不符", plan.TargetFork, target.ForkID)
 	}
-	if prog != nil {
-		prog(StageGuard, 0, 1, 0, 1)
-	}
-	if r.deps.Guard != nil {
-		if err := r.deps.Guard.EnsureClearFork(plan.TargetFork); err != nil {
-			return report, err
-		}
-	}
 
 	var setItems, collectionItems, skinItems, rulesetItems []PlanItem
 	skips := map[string]int{}
@@ -67,24 +59,44 @@ func (r *Runner) deployLegacy(ctx context.Context, plan Plan, prog ProgressFunc)
 			skips["stable 端不支持该板块（成绩/键位/模组预设不适用）"]++
 		}
 	}
+	// 预演即判定的跳过项只计数：没有要落地的东西就不做守卫、不写任何文件。
+	if len(setItems)+len(collectionItems)+len(skinItems)+len(rulesetItems) == 0 {
+		report.Skipped = sortedSkips(skips)
+		return report, nil
+	}
+	if prog != nil {
+		prog(StageGuard, 0, 1, 0, 1)
+	}
+	if r.deps.Guard != nil {
+		if err := r.deps.Guard.EnsureClearFork(plan.TargetFork); err != nil {
+			return report, err
+		}
+	}
 
 	// 规则集设置面（osu!.<user>.cfg 中可无损映射项：ManiaSpeed / CursorRipple / SnakingSliders）。
 	if len(rulesetItems) > 0 {
 		var toWrite []inisettings.LegacyRulesetSetting
 		byKey := map[string]PlanItem{}
 		for _, it := range rulesetItems {
-			var rs hub.RulesetSetting
-			if it.PayloadJSON != "" && json.Unmarshal([]byte(it.PayloadJSON), &rs) == nil {
-				if inisettings.LegacyRulesetSettingSupported(rs.RulesetName, rs.Variant, rs.Key) {
-					k := hub.RulesetSettingContentKey(rs.RulesetName, rs.Variant, rs.Key)
-					byKey[k] = it
-					toWrite = append(toWrite, inisettings.LegacyRulesetSetting{
-						RulesetName: rs.RulesetName, Variant: rs.Variant, Key: rs.Key, Value: rs.Value,
-					})
-					continue
-				}
+			// 无 Winner 勾选的计划项不带决定值载荷：回退 hub canonical 行
+			//（与谱面集/皮肤的读取同款），否则该项恒跳过——预演放行、执行
+			// 跳过。
+			rs, lerr := r.loadLegacyRulesetSettingPayload(ctx, it)
+			if lerr != nil {
+				report.FailedBatches = append(report.FailedBatches, BatchFailure{
+					Reason: lerr.Error(), Items: []PlanItem{it},
+				})
+				continue
 			}
-			skips["stable 端不支持该规则集设置键"]++
+			if !inisettings.LegacyRulesetSettingSupported(rs.RulesetName, rs.Variant, rs.Key) {
+				skips[LegacyRulesetSettingKeyReason]++
+				continue
+			}
+			k := hub.RulesetSettingContentKey(rs.RulesetName, rs.Variant, rs.Key)
+			byKey[k] = it
+			toWrite = append(toWrite, inisettings.LegacyRulesetSetting{
+				RulesetName: rs.RulesetName, Variant: rs.Variant, Key: rs.Key, Value: rs.Value,
+			})
 		}
 		if len(toWrite) > 0 {
 			applied, skippedN, bp, rerr := inisettings.SyncLegacyRulesetSettings(target.DataDir, toWrite, r.deps.Backups)
@@ -221,7 +233,7 @@ func (r *Runner) deployLegacySet(ctx context.Context, dataDir string, item PlanI
 		if same {
 			return res, "目标端已持有同内容谱面集（难度 Hash 集合一致，跳过）", nil
 		}
-		return res, "目标端已持有该谱面的不同版本（替换走确认流程，不自动写入）", nil
+		return res, LegacyVersionReplaceReason, nil
 	}
 	// 目录名前缀冲突检查：同 setID 已有别的目录名（如游戏导入时改过名）。
 	if bs.OnlineID > 0 {
@@ -283,7 +295,7 @@ func (r *Runner) deployLegacySkin(ctx context.Context, dataDir string, item Plan
 	res := ItemResult{Kind: hub.KindSkin, ContentKey: item.ContentKey, Action: item.Action}
 	dir := filepath.Join(dataDir, "Skins", sanitizeDirComponent(skin.Name))
 	if _, serr := os.Stat(dir); serr == nil {
-		return res, "目标端已有同名皮肤目录（Name 弱键配对，不覆盖）", nil
+		return res, LegacySkinSameNameReason, nil
 	}
 	if r.deps.Files == nil {
 		return res, "", fmt.Errorf("deploy: 皮肤投放需 Deps.Files（链接引擎）")
@@ -333,6 +345,26 @@ func (r *Runner) loadLegacySkinPayload(ctx context.Context, item PlanItem) (hub.
 		return skin, fmt.Errorf("deploy: hub 行 %s 解码: %w", item.ContentKey, err)
 	}
 	return skin, nil
+}
+
+// loadLegacyRulesetSettingPayload 取规则集设置决定值：PayloadJSON 优先，
+// 回退 hub canonical（同 loadLegacySkinPayload）。
+func (r *Runner) loadLegacyRulesetSettingPayload(ctx context.Context, item PlanItem) (hub.RulesetSetting, error) {
+	var rs hub.RulesetSetting
+	if item.PayloadJSON != "" {
+		if err := json.Unmarshal([]byte(item.PayloadJSON), &rs); err != nil {
+			return rs, fmt.Errorf("规则集设置项 %s 决定值解码: %w", item.ContentKey, err)
+		}
+		return rs, nil
+	}
+	loaded, _, ok, err := r.deps.Hub.LoadRulesetSetting(ctx, item.ContentKey)
+	if err != nil {
+		return rs, err
+	}
+	if !ok {
+		return rs, fmt.Errorf("deploy: hub 缺规则集设置行 %s（并发清除？）", item.ContentKey)
+	}
+	return loaded, nil
 }
 
 // deployLegacyCollections 合并重写 collection.db（S9）：读现有 → 逐项

@@ -319,6 +319,66 @@ func mustJSON(t *testing.T, v any) string {
 	return string(b)
 }
 
+// TestLegacyDeployRulesetSettingWithoutPayload 无 Winner 勾选的计划项不带
+// 决定值载荷（planItemFrom 出项）：stable 投放须回退 hub canonical 行取值
+// ——否则预演放行、执行恒跳过。可映射键落进 cfg，不可映射键照常跳过。
+func TestLegacyDeployRulesetSettingWithoutPayload(t *testing.T) {
+	d := newLegacyDeployDeps(t)
+	settings := []hub.RulesetSetting{
+		{RulesetName: "mania", Variant: 0, Key: "ScrollSpeed", Value: "22"},
+		{RulesetName: "osu", Variant: 0, Key: "JudgementPosition", Value: "0.5"}, // lazer 专有键
+	}
+	if _, err := d.hub.ApplySnapshot(context.Background(),
+		hub.Snapshot{ForkID: "lazer", CollectedAt: t0, RulesetSettings: settings}); err != nil {
+		t.Fatalf("入库: %v", err)
+	}
+	stableDir := t.TempDir()
+	cfg := filepath.Join(stableDir, "osu!.tester.cfg")
+	if err := os.WriteFile(cfg, []byte("ManiaSpeed = 18\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var items []PlanItem
+	for _, rs := range settings {
+		items = append(items, PlanItem{
+			Kind: hub.KindRulesetSetting,
+			// 无 PayloadJSON：无 Winner 勾选的出项形态。
+			ContentKey: hub.RulesetSettingContentKey(rs.RulesetName, rs.Variant, rs.Key),
+			Action:     ActionCreate,
+		})
+	}
+	plan := Plan{
+		TargetFork: "stable",
+		Target:     forks.LibraryRef{ForkID: "stable", DataDir: stableDir},
+		Items:      items,
+	}
+	report, err := d.runner.Deploy(context.Background(), plan, nil)
+	if err != nil {
+		t.Fatalf("Deploy: %v", err)
+	}
+	if len(report.FailedBatches) != 0 {
+		t.Fatalf("不应有批失败: %+v", report.FailedBatches)
+	}
+	if len(report.Applied) != 1 {
+		t.Fatalf("applied = %+v，期望 1（ManiaSpeed 回退 canonical 后落地）", report.Applied)
+	}
+	var unsupported int
+	for _, sk := range report.Skipped {
+		if sk.Reason == LegacyRulesetSettingKeyReason {
+			unsupported += sk.Count
+		}
+	}
+	if unsupported != 1 {
+		t.Fatalf("不可映射键跳过计数 = %d，期望 1；skips = %+v", unsupported, report.Skipped)
+	}
+	got, err := os.ReadFile(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(got), "ManiaSpeed = 22") {
+		t.Fatalf("cfg 未写入 ManiaSpeed = 22: %q", got)
+	}
+}
+
 // TestValidateLegacyFilename 文件名边界表驱动：嵌套相对路径放行，
 // 逃逸/绝对路径/盘符/反斜杠/空组件全部拒绝。
 func TestValidateLegacyFilename(t *testing.T) {
@@ -405,4 +465,70 @@ func TestLegacyDeployRejectsTraversalFilename(t *testing.T) {
 			t.Error("皮肤目录不应创建")
 		}
 	})
+}
+
+// TestLegacyDeployRulesetSettingBadPayloadFailsPerItem 决定值载荷坏、或
+// 无载荷且 hub 无 canonical 行：只有该单项记批失败，其余项照常落地——
+// 不再被静默计成「stable 端不支持该规则集设置键」。
+func TestLegacyDeployRulesetSettingBadPayloadFailsPerItem(t *testing.T) {
+	d := newLegacyDeployDeps(t)
+	good := hub.RulesetSetting{RulesetName: "mania", Variant: 0, Key: "ScrollSpeed", Value: "22"}
+	if _, err := d.hub.ApplySnapshot(context.Background(),
+		hub.Snapshot{ForkID: "lazer", CollectedAt: t0, RulesetSettings: []hub.RulesetSetting{good}}); err != nil {
+		t.Fatalf("入库: %v", err)
+	}
+	stableDir := t.TempDir()
+	cfg := filepath.Join(stableDir, "osu!.tester.cfg")
+	if err := os.WriteFile(cfg, []byte("ManiaSpeed = 18\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	key := func(ruleset string, variant int, k string) string {
+		return hub.RulesetSettingContentKey(ruleset, variant, k)
+	}
+	plan := Plan{TargetFork: "stable",
+		Target: forks.LibraryRef{ForkID: "stable", DataDir: stableDir},
+		Items: []PlanItem{
+			// 坏决定值载荷。
+			{Kind: hub.KindRulesetSetting, ContentKey: key("osu", 0, "ShowCursorRipples"),
+				Action: ActionUpdate, PayloadJSON: `{not json`},
+			// 无载荷且 hub 无行（并发清除 / 计划与真相源不符）。
+			{Kind: hub.KindRulesetSetting, ContentKey: key("osu", 0, "SnakingInSliders"), Action: ActionCreate},
+			// 正常项：无载荷回退 canonical，照常落地。
+			{Kind: hub.KindRulesetSetting, ContentKey: key("mania", 0, "ScrollSpeed"), Action: ActionCreate},
+		},
+	}
+	report, err := d.runner.Deploy(context.Background(), plan, nil)
+	if err != nil {
+		t.Fatalf("Deploy: %v", err)
+	}
+	if len(report.FailedBatches) != 2 {
+		t.Fatalf("批失败 = %+v，期望 2 条（坏载荷、缺行各一）", report.FailedBatches)
+	}
+	var sawBad, sawMissing bool
+	for _, fb := range report.FailedBatches {
+		if strings.Contains(fb.Reason, "决定值解码") {
+			sawBad = true
+		}
+		if strings.Contains(fb.Reason, "hub 缺规则集设置行") {
+			sawMissing = true
+		}
+	}
+	if !sawBad || !sawMissing {
+		t.Errorf("失败原因应分别是坏载荷与缺行，实际 %+v", report.FailedBatches)
+	}
+	for _, sk := range report.Skipped {
+		if sk.Reason == LegacyRulesetSettingKeyReason {
+			t.Errorf("坏载荷/缺行不得被误报成「不支持该键」: %+v", report.Skipped)
+		}
+	}
+	if len(report.Applied) != 1 {
+		t.Fatalf("applied = %+v，期望 1（其余项不受影响）", report.Applied)
+	}
+	got, err := os.ReadFile(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(got), "ManiaSpeed = 22") {
+		t.Fatalf("cfg 未写入 ManiaSpeed = 22: %q", got)
+	}
 }

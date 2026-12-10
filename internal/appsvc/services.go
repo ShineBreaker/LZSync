@@ -407,8 +407,8 @@ type Deps struct {
 	// 投放面由一轮同步的逐键三方判定消费（run.go ini 决定值 → deploy.SyncGameIniValues）。
 	GameIni *inisettings.Store
 	// BatchSizes 投放批大小覆盖（§3.3/§6.4 高级项）：真实后端在装配时建
-	// 一次 map，设置页就地改值，已构造的 Runner 持同一引用即时生效。
-	BatchSizes map[hub.EntityKind]int
+	// 一次，设置页经 Set 更新，已构造的 Runner 持同一引用即时生效（并发安全）。
+	BatchSizes *deploy.BatchSizes
 }
 
 // NewRealBackend 构造真实后端。native 库加载失败时返回错误，由 main 进入

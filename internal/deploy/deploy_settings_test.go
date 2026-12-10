@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"lzsync/internal/fixture"
@@ -588,15 +589,16 @@ func TestRunnerSplitBatchesOverride(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		items = append(items, PlanItem{Kind: hub.KindModPreset, ContentKey: fmt.Sprintf("m%d", i), Action: ActionCreate})
 	}
-	sizes := map[hub.EntityKind]int{hub.KindSkin: 2, hub.KindModPreset: -5}
+	sizes := NewBatchSizes()
+	sizes.Set(map[hub.EntityKind]int{hub.KindSkin: 2, hub.KindModPreset: -5})
 	r := NewRunner(Deps{BatchSizes: sizes})
 	batches := r.splitBatches(items)
 	// 皮肤 7 项按 2 → 4 批；Mod 预设 3 项按默认 500 → 1 批。
 	if len(batches) != 5 {
 		t.Fatalf("批数 = %d，期望 5（皮肤 4 + 预设 1）: %v", len(batches), batchSizes(batches))
 	}
-	// 运行期改 map 对已构造的 Runner 即时生效（同一引用）。
-	sizes[hub.KindSkin] = 100
+	// 运行期改值对已构造的 Runner 即时生效（同一引用）。
+	sizes.Set(map[hub.EntityKind]int{hub.KindSkin: 100})
 	if got := len(r.splitBatches(items)); got != 2 {
 		t.Fatalf("改批大小后批数 = %d，期望 2（皮肤 1 + 预设 1）", got)
 	}
@@ -608,4 +610,35 @@ func batchSizes(b [][]PlanItem) []int {
 		out[i] = len(x)
 	}
 	return out
+}
+
+// 端间并行投放后，设置页保存（Set）与另一端的切批遍历可重叠——裸 map
+// 的并发读写是 fatal 崩溃。本用例在 -race 下暴露竞争，非 race 下至少
+// 验证不崩。
+func TestBatchSizesConcurrentSetAndSplit(t *testing.T) {
+	sizes := NewBatchSizes()
+	r := NewRunner(Deps{BatchSizes: sizes})
+	var items []PlanItem
+	for i := 0; i < 40; i++ {
+		items = append(items, PlanItem{Kind: hub.KindSkin, ContentKey: fmt.Sprintf("s%d", i), Action: ActionCreate})
+	}
+	var wg sync.WaitGroup
+	for w := 0; w < 2; w++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 200; i++ {
+				sizes.Set(map[hub.EntityKind]int{hub.KindSkin: i%50 + 1, hub.KindScore: i%30 + 1})
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 200; i++ {
+				if n := len(r.splitBatches(items)); n == 0 {
+					t.Error("切批结果为空")
+				}
+			}
+		}()
+	}
+	wg.Wait()
 }

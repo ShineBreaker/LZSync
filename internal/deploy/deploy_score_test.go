@@ -640,16 +640,16 @@ func TestDeployScoreLazyIndexAfterSetBatch(t *testing.T) {
 func TestSplitScoreContentKey(t *testing.T) {
 	bh := strings.Repeat("ab", 32)
 	rh := strings.Repeat("cd", 32)
-	gotBh, gotRh, err := splitScoreContentKey(hub.ScoreContentKey(bh, rh))
+	gotBh, gotRh, err := SplitScoreContentKey(hub.ScoreContentKey(bh, rh))
 	if err != nil || gotBh != bh || gotRh != rh {
 		t.Fatalf("拆解 = (%s, %s, %v)，期望 (%s, %s)", gotBh, gotRh, err, bh, rh)
 	}
-	if gotBh, gotRh, err := splitScoreContentKey(hub.ScoreContentKey("", rh)); err != nil || gotBh != "" || gotRh != rh {
+	if gotBh, gotRh, err := SplitScoreContentKey(hub.ScoreContentKey("", rh)); err != nil || gotBh != "" || gotRh != rh {
 		t.Errorf("空 BeatmapHash 拆解 = (%q, %q, %v)，应合法（跳过分支输入）", gotBh, gotRh, err)
 	}
 	for _, bad := range []string{"", "abc|", "no-separator"} {
-		if _, _, err := splitScoreContentKey(bad); err == nil {
-			t.Errorf("splitScoreContentKey(%q) 应报错", bad)
+		if _, _, err := SplitScoreContentKey(bad); err == nil {
+			t.Errorf("SplitScoreContentKey(%q) 应报错", bad)
 		}
 	}
 }

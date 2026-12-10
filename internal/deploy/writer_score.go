@@ -159,17 +159,14 @@ func (w *scoreWriter) exec(sc hub.Score, sameRealm bool, targetFork string, peer
 	}
 	// §5.2-2：BeatmapHash 为空 → 跳过（无谱面锚点，落地即悬空行，S7）。
 	if sc.BeatmapHash == "" {
-		return applied{}, skipStat{reason: "成绩 BeatmapHash 为空（无谱面锚点，不落地悬空行）", count: 1}, "", nil
+		return applied{}, skipStat{reason: ScoreEmptyBeatmapReason, count: 1}, "", nil
 	}
 	// §5.2-3：目标库缺对应难度 Hash → 跳过并计数（惰性索引 ??= 构建）。
 	if err := w.ensureBeatmapIndex(); err != nil {
 		return applied{}, skipStat{}, "", err
 	}
 	if !w.bmIndex[sc.BeatmapHash] {
-		return applied{}, skipStat{
-			reason: fmt.Sprintf("目标库缺少对应谱面 Hash %s（成绩跳过，S7 不落地悬空行）", hashPrefix(sc.BeatmapHash)),
-			count:  1,
-		}, "", nil
+		return applied{}, skipStat{reason: ScoreMissingBeatmapReason(sc.BeatmapHash), count: 1}, "", nil
 	}
 	// §5.2-4：规则集不可解析（fork 专有规则集在目标端不可解析）→ 跳过。
 	rsObj, ok, err := resolveRulesetObj(w.r, w.rulesetCK, w.rulesetCols, sc.RulesetShortName)

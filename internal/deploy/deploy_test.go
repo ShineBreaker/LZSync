@@ -489,3 +489,45 @@ func projectKnown(t *testing.T, lib *realmc.Library, realmPath string, names []s
 	}
 	return out
 }
+
+// 预演已判定的跳过项只计数：没有要落地的东西就不开写会话、不备份、
+// 不做守卫。realm 端的目标库文件不存在——开了库才可能失败。
+func TestDeployAllSkippedPlanWritesNothing(t *testing.T) {
+	h, err := hub.Open(filepath.Join(t.TempDir(), "h.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	r := NewRunner(Deps{Hub: h})
+	items := []PlanItem{
+		{Kind: hub.KindSkin, ContentKey: "a", Action: ActionSkip, SkipReason: "原因甲"},
+		{Kind: hub.KindScore, ContentKey: "b", Action: ActionSkip, SkipReason: "原因乙"},
+		{Kind: hub.KindScore, ContentKey: "c", Action: ActionSkip, SkipReason: "原因甲"},
+	}
+	wantSkips := []hub.SkipStat{{Reason: "原因乙", Count: 1}, {Reason: "原因甲", Count: 2}}
+	for _, target := range []forks.LibraryRef{
+		{ForkID: "lazer", RealmPath: filepath.Join(t.TempDir(), "missing", "client.realm")},
+		{ForkID: "stable", DataDir: filepath.Join(t.TempDir(), "stable")},
+	} {
+		plan, err := NewPlan(target.ForkID, items)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plan.Target = target
+		rep, err := r.Deploy(context.Background(), plan, nil)
+		if err != nil {
+			t.Fatalf("%s: %v", target.ForkID, err)
+		}
+		if len(rep.Applied) != 0 || rep.BackupPath != "" || len(rep.FailedBatches) != 0 {
+			t.Errorf("%s 报告 = %+v，期望无写入、无备份、无失败批", target.ForkID, rep)
+		}
+		if len(rep.Skipped) != len(wantSkips) {
+			t.Errorf("%s 跳过 = %+v，期望 %+v", target.ForkID, rep.Skipped, wantSkips)
+		}
+		for i := range wantSkips {
+			if i < len(rep.Skipped) && rep.Skipped[i] != wantSkips[i] {
+				t.Errorf("%s 跳过[%d] = %+v，期望 %+v", target.ForkID, i, rep.Skipped[i], wantSkips[i])
+			}
+		}
+	}
+}

@@ -16,6 +16,15 @@ import (
 	"lzsync/internal/hub"
 )
 
+// ExternalSetHash 同 externalSetHash，供判定面在装配前预演（hub 已收的
+// 外部托管集行永不投放）。
+func ExternalSetHash(hash string) bool { return externalSetHash(hash) }
+
+// ExternalSetReason 外部托管集的跳过原因（writer 现场复核与预演共用）。
+func ExternalSetReason(hash string) string {
+	return fmt.Sprintf("谱面集 %s 是外部托管集（Hash 为路径编码而非内容哈希，files/ 无字节），不投放（D5）", hashPrefix(hash))
+}
+
 // externalSetHash 判定内容键是否外部托管集的路径编码 Hash（任一注册
 // fork 的 ExtSetHashPrefix 前缀命中，§4.3 数据化）。预演（BuildPlan）
 // 与执行期（beatmapSetWriter.exec 防线）共用，两处一致（§3.3）。
@@ -102,6 +111,71 @@ func adaptModPresetModsForTarget(mp hub.ModPreset, targetFork string) (rejectRea
 // skipReasonStatsKeyDropped 是键级过滤（整条仍落地）的计数原因——被
 // 过滤的每个未知 HitResult 键计 1 次（§1.5-4 不静默吞）。
 const skipReasonStatsKeyDropped = "成绩 Statistics 含目标端不认识的 HitResult 键（过滤后写入，D7）"
+
+// ---- 预演与执行期共用的跳过原因 ----
+//
+// 一轮同步的预演（appsvc 装配）把执行期必然跳过的项直接以 ActionSkip 进
+// 计划，预览的「跳过」才与结果报告对得上。文案只在这里构造，两处逐字一致。
+
+// ScoreEmptyBeatmapReason 成绩没有谱面锚点（§5.2-2）。
+const ScoreEmptyBeatmapReason = "成绩 BeatmapHash 为空（无谱面锚点，不落地悬空行）"
+
+// ScoreMissingBeatmapReason 成绩的谱面锚点在目标端不存在（§5.2-3，S7）。
+func ScoreMissingBeatmapReason(beatmapHash string) string {
+	return fmt.Sprintf("目标库缺少对应谱面 Hash %s（成绩跳过，S7 不落地悬空行）", hashPrefix(beatmapHash))
+}
+
+// SkinSameNameReason 目标端已有同名不同内容键的皮肤（跨端 Name 弱键防线，
+// writer_skin 的 sameNameDifferentHash）。
+func SkinSameNameReason(name string) string {
+	return fmt.Sprintf("目标已有同名皮肤 %q（不同内容键，疑跨端同皮肤变体），跳过防重复；确需导入请改名", name)
+}
+
+// LegacySkinSameNameReason legacy 端已有同名皮肤目录。
+const LegacySkinSameNameReason = "目标端已有同名皮肤目录（Name 弱键配对，不覆盖）"
+
+// LegacyVersionReplaceReason legacy 端不做谱面集版本替换。
+const LegacyVersionReplaceReason = "目标端已持有该谱面的不同版本（替换走确认流程，不自动写入）"
+
+// LegacyRulesetSettingKeyReason stable 端不支持该规则集设置键（cfg 无可
+// 无损映射项）。legacy 投放与勾选预演复核共用，两处逐字一致。
+const LegacyRulesetSettingKeyReason = "stable 端不支持该规则集设置键"
+
+// SetLegacyGradeReason 谱面集载荷难度缺 Guid（legacy 端投影）的跳过原因
+// （beatmapSetWriter.exec 的载荷级兜底与勾选预演复核共用）。
+func SetLegacyGradeReason(hash string) string {
+	return fmt.Sprintf("谱面集 %s 载荷难度缺 Guid（legacy 端投影），realm 端不投放", hashPrefix(hash))
+}
+
+// NoCarrierReason 目标端没有该板块的投放载体（ForkProfile.NoDeploy）。
+func NoCarrierReason(targetFork, kind string) string {
+	return fmt.Sprintf("%s 端不支持%s，没有投放载体", targetFork, kindNameForReason(kind))
+}
+
+// kindNameForReason 实体类的中文板块名（跳过原因给人看；术语表
+// GLOSSARY.md 固定名词）。未知类原样回退。
+func kindNameForReason(kind string) string {
+	switch hub.EntityKind(kind) {
+	case hub.KindBeatmapSet:
+		return "谱面集"
+	case hub.KindScore:
+		return "成绩"
+	case hub.KindSkin:
+		return "皮肤"
+	case hub.KindCollection:
+		return "收藏夹"
+	case hub.KindKeyBinding:
+		return "键位"
+	case hub.KindRulesetSetting:
+		return "规则集设置"
+	case hub.KindModPreset:
+		return "模组预设"
+	}
+	return kind
+}
+
+// LegacySkinDirName legacy 端皮肤目录名（皮肤名的文件系统安全形态）。
+func LegacySkinDirName(name string) string { return sanitizeDirComponent(name) }
 
 // adaptScoreForTarget 按目标 fork 的 Profile 白名单适配成绩 JSON：
 // 返回的 hub.Score 已把 Statistics/MaximumStatistics 替换为键过滤后的

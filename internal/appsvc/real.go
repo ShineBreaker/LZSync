@@ -132,9 +132,9 @@ func newRealBackend(deps Deps, prog ProgressSink) (*Backend, error) {
 	if err != nil {
 		return nil, err
 	}
-	// 高级项在装配任何 Runner 之前就位（§6.4）：批大小 map 建一次、
-	// 后续只就地改值，已构造的 Runner 持同一引用即时生效。
-	deps.BatchSizes = map[hub.EntityKind]int{}
+	// 高级项在装配任何 Runner 之前就位（§6.4）：批大小表建一次、后续
+	// 经 Set 更新，已构造的 Runner 持同一引用即时生效。
+	deps.BatchSizes = deploy.NewBatchSizes()
 	applyAdvanced(&deps, cfg.advanced())
 	reg := &registry{byID: map[string]forks.LibraryRef{}}
 	// 配置端清单回注册表（身份取配置；版本重新探测走 Scan）。
@@ -1265,7 +1265,10 @@ func (s *realSync) RestoreBackup(forkID, backupPath string) error {
 	return nil
 }
 
+// cRunner / dRunner 惰性建收集器与投放器（锁内：一轮同步的各端并发取用）。
 func (s *realSync) cRunner() *collect.Runner {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.cRun == nil {
 		s.cRun = collect.NewRunner(collect.Deps{
 			Hub: s.deps.Hub, Files: s.deps.Files,
@@ -1277,6 +1280,8 @@ func (s *realSync) cRunner() *collect.Runner {
 }
 
 func (s *realSync) dRunner() *deploy.Runner {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.dRun == nil {
 		s.dRun = deploy.NewRunner(deploy.Deps{
 			Hub: s.deps.Hub, Files: s.deps.Files,
@@ -1423,25 +1428,22 @@ func applyAdvanced(deps *Deps, a advancedConfig) {
 		deps.Guard.SetExtras(a.GuardExtra)
 	}
 	if deps.Backups != nil {
-		deps.Backups.Keep = a.BackupKeep
+		deps.Backups.SetKeep(a.BackupKeep)
 	}
 	if deps.Files != nil {
 		switch filestore.LinkPolicy(a.LinkMode) {
 		case filestore.PolicyCopy, filestore.PolicyLink:
-			deps.Files.Policy = filestore.LinkPolicy(a.LinkMode)
+			deps.Files.SetPolicy(filestore.LinkPolicy(a.LinkMode))
 		default:
-			deps.Files.Policy = filestore.PolicyAuto
+			deps.Files.SetPolicy(filestore.PolicyAuto)
 		}
 	}
 	if deps.BatchSizes != nil {
-		for k := range deps.BatchSizes {
-			delete(deps.BatchSizes, k)
-		}
+		m := make(map[hub.EntityKind]int, len(a.BatchSizes))
 		for kind, n := range a.BatchSizes {
-			if n > 0 {
-				deps.BatchSizes[hub.EntityKind(kind)] = n
-			}
+			m[hub.EntityKind(kind)] = n
 		}
+		deps.BatchSizes.Set(m)
 	}
 	inisettings.SetUserDisabled(a.IniKeysDisabled)
 	logbuf.SetDebug(a.DebugLog || logbuf.EnvDebug())

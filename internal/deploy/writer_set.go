@@ -228,7 +228,7 @@ func (w *beatmapSetWriter) exec(bs hub.BeatmapSet, oldKey string, scope idScope,
 	// forkOwnSkinHit 的同款泛化）。
 	if externalSetHash(bs.Hash) {
 		return applied{}, skipStat{
-			reason: fmt.Sprintf("谱面集 %s 是外部托管集（Hash 为路径编码而非内容哈希，files/ 无字节），不投放（D5）", hashPrefix(bs.Hash)),
+			reason: ExternalSetReason(bs.Hash),
 			count:  1,
 		}, "", nil
 	}
@@ -237,7 +237,7 @@ func (w *beatmapSetWriter) exec(bs hub.BeatmapSet, oldKey string, scope idScope,
 	// 计数而非上抛，不让一条坏载荷拖垮同批其余项。
 	if SetLegacyGradePayload(bs) {
 		return applied{}, skipStat{
-			reason: fmt.Sprintf("谱面集 %s 载荷难度缺 Guid（legacy 端投影），realm 端不投放", hashPrefix(bs.Hash)),
+			reason: SetLegacyGradeReason(bs.Hash),
 			count:  1,
 		}, "", nil
 	}
