@@ -143,9 +143,22 @@ func TestScoreWriteFaceEqual(t *testing.T) {
 // TestScoreWriteFaceMatchesWriterResumeCheck 对偶性机械核对：目标行（真实
 // realm 读回）与候选载荷的纯函数判定，必须与写入器的重续判定逐字段一致
 // ——纯函数说相等 ⟺ Deploy 按重续跳过。每个变体先复位目标行再验证。
+// 同域目标（delta，账号域 ppy）S8 三列在写面内；异域目标（g0v0，账号域
+// g0v0.top）就地更新既不触碰也不比这三列，两套各核一遍。
 func TestScoreWriteFaceMatchesWriterResumeCheck(t *testing.T) {
+	t.Run("同域 delta", func(t *testing.T) {
+		checkScoreWriteFaceVsWriter(t, fixture.ForkDelta, fixture.VersionDelta)
+	})
+	t.Run("异域 g0v0", func(t *testing.T) {
+		checkScoreWriteFaceVsWriter(t, fixture.ForkG0v0, fixture.VersionG0v0)
+	})
+}
+
+func checkScoreWriteFaceVsWriter(t *testing.T, targetFork string, schemaVersion uint64) {
+	t.Helper()
 	lib := mustLib(t)
 	ctx := context.Background()
+	sameRealm := SameRealm(fixture.ForkLazer, targetFork)
 
 	setFiles := map[string][]byte{}
 	set, err := fixture.MaterializeSet(9251, "Face Artist", "Face Title", "mapperF",
@@ -154,18 +167,18 @@ func TestScoreWriteFaceMatchesWriterResumeCheck(t *testing.T) {
 		t.Fatalf("MaterializeSet: %v", err)
 	}
 	refB, err := fixture.Build(ctx, fixture.Spec{
-		ForkID: fixture.ForkDelta, SchemaVersion: fixture.VersionDelta,
+		ForkID: targetFork, SchemaVersion: schemaVersion,
 		DataDir: t.TempDir(),
 		Seed:    fixture.Seed{BeatmapSets: []hub.BeatmapSet{set}, Files: setFiles},
 	})
 	if err != nil {
-		t.Fatalf("fixture.Build(B): %v", err)
+		t.Fatalf("fixture.Build(%s): %v", targetFork, err)
 	}
 	files := map[string][]byte{}
 	sc := makeScore("d4444444-4444-4444-8444-4444444444f1", set.Beatmaps[0].Hash, "osu",
 		[]byte("face replay bytes"), files)
 	h := openMemHub(t)
-	// canonical 来源 lazer（与目标 delta 同域 ppy → S8 三列在写面内）。
+	// canonical 来源 lazer（账号域 ppy）。
 	applySnap(t, h, hub.Snapshot{ForkID: fixture.ForkLazer, CollectedAt: t0, Scores: []hub.Score{sc}})
 	store, err := filestore.Open(filepath.Join(t.TempDir(), "store"))
 	if err != nil {
@@ -201,37 +214,38 @@ func TestScoreWriteFaceMatchesWriterResumeCheck(t *testing.T) {
 	legacy2 := int64(1)
 	pp2 := 1.5
 	for _, v := range []struct {
-		name   string
-		mutate func(*hub.Score)
-		resume bool // 期望：写入器按重续判定跳过
+		name          string
+		mutate        func(*hub.Score)
+		resume        bool // 期望：写入器按重续判定跳过
+		sameRealmOnly bool // 仅同域时在写面内：异域更新不触碰也不比
 	}{
-		{"原值", func(s *hub.Score) {}, true},
-		{"ClientVersion", func(s *hub.Score) { s.ClientVersion = "lazer 2026.2002.0" }, false},
-		{"TotalScore", func(s *hub.Score) { s.TotalScore++ }, false},
-		{"TotalScoreWithoutMods", func(s *hub.Score) { s.TotalScoreWithoutMods++ }, false},
-		{"TotalScoreVersion", func(s *hub.Score) { s.TotalScoreVersion++ }, false},
-		{"MaxCombo", func(s *hub.Score) { s.MaxCombo-- }, false},
-		{"RankInt", func(s *hub.Score) { s.RankInt = 2 }, false},
-		{"Combo", func(s *hub.Score) { s.Combo-- }, false},
-		{"LegacyTotalScore→nil", func(s *hub.Score) { s.LegacyTotalScore = nil }, false},
-		{"LegacyTotalScore→值", func(s *hub.Score) { s.LegacyTotalScore = &legacy2 }, false},
+		{"原值", func(s *hub.Score) {}, true, false},
+		{"ClientVersion", func(s *hub.Score) { s.ClientVersion = "lazer 2026.2002.0" }, false, false},
+		{"TotalScore", func(s *hub.Score) { s.TotalScore++ }, false, false},
+		{"TotalScoreWithoutMods", func(s *hub.Score) { s.TotalScoreWithoutMods++ }, false, false},
+		{"TotalScoreVersion", func(s *hub.Score) { s.TotalScoreVersion++ }, false, false},
+		{"MaxCombo", func(s *hub.Score) { s.MaxCombo-- }, false, false},
+		{"RankInt", func(s *hub.Score) { s.RankInt = 2 }, false, false},
+		{"Combo", func(s *hub.Score) { s.Combo-- }, false, false},
+		{"LegacyTotalScore→nil", func(s *hub.Score) { s.LegacyTotalScore = nil }, false, false},
+		{"LegacyTotalScore→值", func(s *hub.Score) { s.LegacyTotalScore = &legacy2 }, false, false},
 		// PP 是端本地字段：写入器不比也不写——重续跳过。
-		{"PP（端本地字段）", func(s *hub.Score) { s.PP = &pp2 }, true},
-		{"BackgroundReprocessingFailed", func(s *hub.Score) { s.BackgroundReprocessingFailed = true }, false},
-		{"IsLegacyScore", func(s *hub.Score) { s.IsLegacyScore = true }, false},
-		{"Accuracy", func(s *hub.Score) { s.Accuracy += 0.01 }, false},
-		{"Date", func(s *hub.Score) { s.Date = s.Date.Add(time.Second) }, false},
-		{"OnlineID（同域）", func(s *hub.Score) { s.OnlineID++ }, false},
-		{"LegacyOnlineID（同域）", func(s *hub.Score) { s.LegacyOnlineID = 7 }, false},
-		{"User.OnlineID（同域）", func(s *hub.Score) { s.User.OnlineID++ }, false},
-		{"User.Username", func(s *hub.Score) { s.User.Username = "other" }, false},
-		{"User.CountryString", func(s *hub.Score) { s.User.CountryString = "JP" }, false},
-		{"ModsJson", func(s *hub.Score) { s.ModsJson = `[]` }, false},
-		{"StatisticsJson", func(s *hub.Score) { s.StatisticsJson = `{}` }, false},
-		{"MaximumStatisticsJson", func(s *hub.Score) { s.MaximumStatisticsJson = `{}` }, false},
-		{"Pauses 追加", func(s *hub.Score) { s.Pauses = append(s.Pauses, 9) }, false},
-		{"Pauses 置空", func(s *hub.Score) { s.Pauses = nil }, false},
-		{"RulesetShortName", func(s *hub.Score) { s.RulesetShortName = "fruits" }, false},
+		{"PP（端本地字段）", func(s *hub.Score) { s.PP = &pp2 }, true, false},
+		{"BackgroundReprocessingFailed", func(s *hub.Score) { s.BackgroundReprocessingFailed = true }, false, false},
+		{"IsLegacyScore", func(s *hub.Score) { s.IsLegacyScore = true }, false, false},
+		{"Accuracy", func(s *hub.Score) { s.Accuracy += 0.01 }, false, false},
+		{"Date", func(s *hub.Score) { s.Date = s.Date.Add(time.Second) }, false, false},
+		{"OnlineID", func(s *hub.Score) { s.OnlineID++ }, false, true},
+		{"LegacyOnlineID", func(s *hub.Score) { s.LegacyOnlineID = 7 }, false, true},
+		{"User.OnlineID", func(s *hub.Score) { s.User.OnlineID++ }, false, true},
+		{"User.Username", func(s *hub.Score) { s.User.Username = "other" }, false, false},
+		{"User.CountryString", func(s *hub.Score) { s.User.CountryString = "JP" }, false, false},
+		{"ModsJson", func(s *hub.Score) { s.ModsJson = `[]` }, false, false},
+		{"StatisticsJson", func(s *hub.Score) { s.StatisticsJson = `{}` }, false, false},
+		{"MaximumStatisticsJson", func(s *hub.Score) { s.MaximumStatisticsJson = `{}` }, false, false},
+		{"Pauses 追加", func(s *hub.Score) { s.Pauses = append(s.Pauses, 9) }, false, false},
+		{"Pauses 置空", func(s *hub.Score) { s.Pauses = nil }, false, false},
+		{"RulesetShortName", func(s *hub.Score) { s.RulesetShortName = "fruits" }, false, false},
 	} {
 		// 复位：上一变体可能改写过目标行，先写回原值。
 		deploy(sc)
@@ -241,19 +255,19 @@ func TestScoreWriteFaceMatchesWriterResumeCheck(t *testing.T) {
 		})
 		want := sc
 		v.mutate(&want)
-		adapted, reject := AdaptScoreForIntersection(want, refB.ForkID, nil)
+		adapted, reject := AdaptScoreForIntersection(want, targetFork, nil)
 		if reject != "" {
 			t.Fatalf("%s：交集拒绝 %q", v.name, reject)
 		}
-		faceEqual := ScoreWriteFaceEqual(have, adapted, SameRealm(fixture.ForkLazer, refB.ForkID))
+		faceEqual := ScoreWriteFaceEqual(have, adapted, sameRealm)
 		report := deploy(want)
 		writerResumed := len(report.Applied) == 0 && skipCountOf(report, "重续判定") == 1
 		if faceEqual != writerResumed {
 			t.Errorf("%s：纯函数判「相等=%v」，写入器重续跳过=%v——两处不一致",
 				v.name, faceEqual, writerResumed)
 		}
-		if writerResumed != v.resume {
-			t.Errorf("%s：写入器重续跳过=%v，期望 %v（report=%+v）", v.name, writerResumed, v.resume, report)
+		if wantResume := v.resume || (v.sameRealmOnly && !sameRealm); writerResumed != wantResume {
+			t.Errorf("%s：写入器重续跳过=%v，期望 %v（report=%+v）", v.name, writerResumed, wantResume, report)
 		}
 	}
 }

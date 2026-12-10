@@ -42,7 +42,9 @@ func ScoreWriteFaceEqual(a, b hub.Score, sameRealm bool) bool {
 	if !optInt64Equal(a.LegacyTotalScore, b.LegacyTotalScore) {
 		return false
 	}
-	// PP 是端本地字段（B7）：就地更新不覆写，也不参与重续判定。
+	// PP 是端本地字段（B7，LocalFields 登记）：就地更新不覆写，也不参与
+	// 重续判定。条件与写入器 matchesCanonical 逐字对偶——PP 当前恒为本地
+	// 字段，这一支实际不比较。
 	if !forks.IsLocalField("Score", "PP") && !optFloat64Equal(a.PP, b.PP) {
 		return false
 	}
