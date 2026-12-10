@@ -148,6 +148,35 @@ func (in *decideInput) presenceLocal(fork string, kind hub.EntityKind, key strin
 	return lv
 }
 
+// canonicalSetGuid canonical 谱面集载荷的 Guid：写入器判「同 Guid 就地
+// 刷新」比对的 bs.ID 同源（谱面集投放恒按内容键读 canonical 行）。只有
+// 版本替换项用得到，按需单行读取；读不到返回空。
+func (in *decideInput) canonicalSetGuid(key string) string {
+	if in.hub == nil {
+		return ""
+	}
+	var id string
+	_ = in.hub.DB().QueryRow(
+		`SELECT COALESCE(json_extract(payload, '$.ID'), '') FROM beatmap_set WHERE content_hash=?`,
+		key).Scan(&id)
+	return id
+}
+
+// versionReplacesInPlace 版本替换项在写入器现场是否走「同 Guid 就地
+// 刷新」分支（writer_set.execVersionReplace：新行不在场、旧集行的 Guid
+// 等于决定值集的 Guid）。判不准——目标端无旧集 presence、任一侧缺 Guid、
+// 读不到——一律按否：索引维持写前口径，不同 Guid 分支本就不删难度行。
+func (in *decideInput) versionReplacesInPlace(target string, it deploy.PlanItem) bool {
+	if it.OldContentKey == "" {
+		return false
+	}
+	var old hub.BeatmapSet
+	if json.Unmarshal([]byte(in.presenceLocal(target, hub.KindBeatmapSet, it.OldContentKey)), &old) != nil || old.ID == "" {
+		return false
+	}
+	return strings.EqualFold(old.ID, in.canonicalSetGuid(it.ContentKey))
+}
+
 // absentEq 各类「缺席等价值」判定：实体类 = BaselineAbsent；收藏成员
 // = BaselineAbsent 或 "0"（持有收藏但缺成员——新成员补缺不是冲突）。
 func absentEq(kind string, v string) bool {
@@ -155,6 +184,12 @@ func absentEq(kind string, v string) bool {
 		return true
 	}
 	return kind == string(hub.KindCollection) && v == "0"
+}
+
+// unitValueEq 判定单位取值相等：缺席等价归一（absentEq 的对称版——收藏
+// 成员的 "0" 与 BaselineAbsent 同义）之后比较。
+func unitValueEq(kind, a, b string) bool {
+	return a == b || (absentEq(kind, a) && absentEq(kind, b))
 }
 
 // decideUnit 单单位三方判定（§0.3）。sources/targets 按 ForkID 排序传入
@@ -775,30 +810,13 @@ func assemblePlans(in *decideInput, units map[unitKey]*unitRow,
 	}
 
 	// 成绩的谱面挂接预演（§5.2-3，S7）：目标端本轮投放后须有该难度的
-	// 非隐藏行——写入器的难度索引剔除 Hidden=true 的难度（B7 端本地
-	// 字段），预演同口径：目标端已有的集按该端自己的可见难度清单
-	// （presence_set_meta.vis_hash_list）；本轮给该端投放的集按 canonical
-	// 载荷的可见清单（部署写 Hidden 字段，口径一致）。按目标端惰性构建。
+	// 非隐藏行。索引构造与勾选预演复核、升级通道同源（scoreAnchorIndex：
+	// 写后状态），按目标端惰性构建。
 	diffIndex := map[string]map[string]bool{}
 	haveDifficulty := func(t, hash string) bool {
 		m, ok := diffIndex[t]
 		if !ok {
-			m = map[string]bool{}
-			add := func(list string) {
-				for _, h := range strings.Split(list, ",") {
-					if h != "" {
-						m[h] = true
-					}
-				}
-			}
-			for setHash := range in.presence[t][hub.KindBeatmapSet] {
-				add(in.setVis[t][setHash])
-			}
-			for _, it := range out.plans[t] {
-				if it.Kind == hub.KindBeatmapSet && it.Action != deploy.ActionSkip {
-					add(in.canon.setVisHashes[it.ContentKey])
-				}
-			}
+			m = scoreAnchorIndex(in, t, out.plans[t])
 			diffIndex[t] = m
 		}
 		return m[hash]
@@ -2069,8 +2087,12 @@ func runDecisions(ctx context.Context, deps *Deps, sources, targets []string,
 //
 // freshFor 按 kind 给新鲜端集（game_ini 用 ini 快照面）。resolveOnly =
 // 勾选处置轮（用户拍板即解析，解冻——只看端的新鲜度）。forced = 拍板轮
-// 的胜者判定：可写端基线直接记决定值（cur 是写前快照，拍板后该端持
-// 有的一定是决定值——不记决定值会留假「已改动」态）。
+// 的胜者判定：可写端基线记决定值，但仅当该端实际值确已是决定值（写后
+// 重读的快照；没写入的端是未变的写前值）。装配期已对计划内的 skip 项
+// 收回可写标记（retractForcedWritable）；没有计划项的出口（全局交集不
+// 支持、目标端持多版本、stable 键不可映射）、部分落地、执行期现场改判
+// 同样不能把没落地的决定值记成基线——否则单位下一轮既无计划也不进
+// 待处理（静默消失），或在该端冒出假冲突。
 func baselineRows(units map[unitKey]*unitRow, decs map[unitKey]*unitDecision,
 	forced map[unitKey]*unitDecision,
 	freshFor func(kind string) map[string]bool, resolveOnly bool, at int64) []hub.BaselineRow {
@@ -2092,8 +2114,8 @@ func baselineRows(units map[unitKey]*unitRow, decs map[unitKey]*unitDecision,
 			if uv, ok := row.cur[f]; ok {
 				v = uv.fp
 			}
-			if fd := forced[uk]; fd != nil && fd.decided && fd.writable[f] {
-				v = fd.fp // 拍板：已写端基线记决定值
+			if fd := forced[uk]; fd != nil && fd.decided && fd.writable[f] && unitValueEq(uk.kind, v, fd.fp) {
+				v = fd.fp // 拍板且已落地：基线记决定值
 			}
 			out = append(out, hub.BaselineRow{
 				ForkID: f, Kind: uk.kind, Identity: uk.identity,

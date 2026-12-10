@@ -84,28 +84,12 @@ func preflightPlanItems(ctx context.Context, in *decideInput, target string, ite
 		return sk, true
 	}
 
-	// 成绩的难度挂接索引：目标端已有集的可见难度 ∪ 本轮计划内非 skip 的
-	// 谱面集项的可见难度——与 assemblePlans 的 haveDifficulty 同口径。
+	// 成绩的难度挂接索引（scoreAnchorIndex，与装配、升级通道同源）。
 	// 仅在第三遍构建（谱面集项 skip 态已终态）。
 	var index map[string]bool
 	haveDifficulty := func(hash string) bool {
 		if index == nil {
-			index = map[string]bool{}
-			add := func(list string) {
-				for _, h := range strings.Split(list, ",") {
-					if h != "" {
-						index[h] = true
-					}
-				}
-			}
-			for setHash := range in.presence[target][hub.KindBeatmapSet] {
-				add(in.setVis[target][setHash])
-			}
-			for _, it := range items {
-				if it.Kind == hub.KindBeatmapSet && it.Action != deploy.ActionSkip {
-					add(in.canon.setVisHashes[it.ContentKey])
-				}
-			}
+			index = scoreAnchorIndex(in, target, items)
 		}
 		return index[hash]
 	}
@@ -374,35 +358,63 @@ func forcedUpdateIsNoop(in *decideInput, target, winner string, kind hub.EntityK
 	return false
 }
 
+// scoreAnchorIndex 目标端本轮投放后的非隐藏难度集合：成绩挂接预演的
+// 索引，装配（assemblePlans）、勾选预演复核与升级通道三处共用同一份
+// 构造，口径才不会漂移。与写入器的难度索引（writer_score.ensureBeatmapIndex
+// 只收非隐藏难度）对偶：
+//   - 目标端已有的集：该端自己的可见难度清单（presence_set_meta.
+//     vis_hash_list）——Hidden 是端本地字段（B7）；
+//   - 本轮落地的谱面集项：canonical 载荷的可见清单（投放按 canonical 写
+//     Hidden）。
+//
+// 索引是写后状态而非写前：version-replace 项若走写入器的「同 Guid 就地
+// 刷新」分支，旧难度行被物理删除（writer_set_inplace.replaceContentInPlace），
+// 旧集的可见难度须先移出——否则锚在被替换难度上的成绩会预演 create、
+// 执行期缺锚 skip。不同 Guid 分支只软删旧集、难度行保留，不移出。
+func scoreAnchorIndex(in *decideInput, target string, items []deploy.PlanItem) map[string]bool {
+	index := map[string]bool{}
+	put := func(list string, ok bool) {
+		for _, h := range strings.Split(list, ",") {
+			if h != "" {
+				index[h] = ok
+			}
+		}
+	}
+	for setHash := range in.presence[target][hub.KindBeatmapSet] {
+		put(in.setVis[target][setHash], true)
+	}
+	for _, it := range items {
+		if it.Kind != hub.KindBeatmapSet {
+			continue
+		}
+		switch it.Action {
+		case deploy.ActionCreate, deploy.ActionUpdate:
+		case deploy.ActionVersionReplace:
+			if in.versionReplacesInPlace(target, it) {
+				put(in.setVis[target][it.OldContentKey], false)
+			}
+		default:
+			continue // skip / delete 不落地，不贡献锚点
+		}
+		put(in.canon.setVisHashes[it.ContentKey], true)
+	}
+	return index
+}
+
 // upgradeAnchoredScoreItems 混合批次修正（勾选轮）：Winner 成绩的挂接预演
 // 在 resolveSel 装配时发生，那时计划里只有 Winner 单位的出项——同批勾选
 // 的无 Winner 谱面集（planItemFrom 出项）它看不见，会把锚点其实齐活的
 // 成绩误判缺锚 skip。预演复核之后按**终态**批次重查：同批存在能补上该
 // 难度的非 skip 谱面集项（或目标端已持）→ 升回 create。
 //
-// 不变式：升级索引必须与 preflightPlanItems 的挂接索引同源（目标端已有
-// 集 + 同批非 skip 谱面集项）——预演复核自己判的缺锚不会被升回，只有
+// 不变式：升级索引必须与 preflightPlanItems 的挂接索引同源（同一个
+// scoreAnchorIndex：写后状态）——预演复核自己判的缺锚不会被升回，只有
 // 装配期「看不到同批集」的误判才会被升级。
 func upgradeAnchoredScoreItems(in *decideInput, target string, items []deploy.PlanItem) {
 	if in == nil {
 		return
 	}
-	index := map[string]bool{}
-	add := func(list string) {
-		for _, h := range strings.Split(list, ",") {
-			if h != "" {
-				index[h] = true
-			}
-		}
-	}
-	for setHash := range in.presence[target][hub.KindBeatmapSet] {
-		add(in.setVis[target][setHash])
-	}
-	for i := range items {
-		if items[i].Kind == hub.KindBeatmapSet && items[i].Action != deploy.ActionSkip {
-			add(in.canon.setVisHashes[items[i].ContentKey])
-		}
-	}
+	index := scoreAnchorIndex(in, target, items)
 	for i := range items {
 		it := &items[i]
 		if it.Kind != hub.KindScore || it.Action != deploy.ActionSkip {

@@ -1156,6 +1156,52 @@ func TestAssembleForcedRestoreSkippedKeepsPlanValid(t *testing.T) {
 	}
 }
 
+// TestBaselineForcedRequiresLandedValue 拍板可写端只有实际值确已是决定值
+// 时基线才记决定值。没有计划项的出口不经过计划级收回：这里取「目标端
+// 持多版本且不含胜者版本」——装配记 protected 后直接 continue，writable
+// 仍为真；基线若强记决定值，目标端实际仍是旧多版本，下一轮该单位既无
+// 计划也不进待处理（五审实测静默消失）。对照：实际值已是决定值的端照常
+// 记决定值。
+func TestBaselineForcedRequiresLandedValue(t *testing.T) {
+	in := decideFixture(t)
+	in.kinds[hub.KindBeatmapSet] = true
+	in.sources = []string{"lazer"}
+	in.targets = []string{"lazer", "delta"}
+	in.live = map[string]bool{"lazer": true, "delta": true}
+
+	const want = "w-winner"
+	fpWant := encodeSetFP([]string{want})
+	fpDelta := encodeSetFP([]string{"a-old", "b-old"})
+	uk, row := unit(string(hub.KindBeatmapSet), "set:"+want, "",
+		map[string]unitVal{"lazer": {fp: fpWant}, "delta": {fp: fpDelta}},
+		map[string]string{"lazer": fpWant, "delta": fpWant})
+	units := map[unitKey]*unitRow{uk: row}
+	decs := map[unitKey]*unitDecision{uk: {
+		decided: true, fp: fpWant, winner: "lazer", forced: true,
+		writable:  map[string]bool{"lazer": true, "delta": true},
+		protected: map[string]bool{}, divergent: map[string]bool{},
+	}}
+	out := assemblePlans(in, units, decs)
+	if len(out.plans["delta"]) != 0 {
+		t.Fatalf("delta 计划 = %+v，期望无项（持多版本且不含胜者版本）", out.plans["delta"])
+	}
+	if !decs[uk].writable["delta"] {
+		t.Fatal("前提不成立：本用例要的是没有计划级收回的出口，delta writable 应仍为 true")
+	}
+	// 写后取值面：delta 没被写入，仍是旧多版本。
+	got := map[string]string{}
+	for _, r := range baselineRows(units, decs, decs,
+		func(string) map[string]bool { return map[string]bool{"lazer": true, "delta": true} }, true, 1) {
+		got[r.ForkID] = r.Value
+	}
+	if got["delta"] != fpDelta {
+		t.Errorf("delta 基线 = %q，期望实际值 %q（决定值未落地）", got["delta"], fpDelta)
+	}
+	if got["lazer"] != fpWant {
+		t.Errorf("lazer 基线 = %q，期望决定值 %q（实际值已是决定值）", got["lazer"], fpWant)
+	}
+}
+
 func TestAssembleForcedNoCarrierEmitsSkip(t *testing.T) {
 	// 拍板轮对无载体的端强制推送：不能静默消失——回一条跳过项，
 	// 原因在报告里可见（§1.5-4）。

@@ -1273,6 +1273,101 @@ func TestPrepareSelectedWinnerScoreAnchoredOnNonWinnerSet(t *testing.T) {
 	}
 }
 
+// TestPrepareSelectedVersionReplaceScoreAnchor 同批勾选「谱面集版本替换 +
+// 锚在旧版本难度上的成绩」：成绩能否落地取决于版本替换的写入器分支——
+// 同 Guid 走就地刷新，旧难度行被物理删除，成绩批在其后跑、缺锚必 skip；
+// 不同 Guid 走新建新集 + 软删旧集，旧难度行保留，成绩可落地。挂接索引
+// 必须按写后状态算：否则同 Guid 下「预览 2 项 / 执行 1 写 1 跳」原样复现
+// （五审实测），不同 Guid 下则不能反过来误判 skip。两种勾选组合分别走到
+// 装配的挂接预演（集与成绩同批装配）与勾选预演复核（成绩无 Winner 时
+// 逐条装配，看不到同批的集项），升级通道在其后按同一份索引不升回。
+func TestPrepareSelectedVersionReplaceScoreAnchor(t *testing.T) {
+	cases := []struct {
+		name      string
+		sameGuid  bool
+		scoreSnap bool // 成绩无 Winner：planItemFrom 出项，不经装配的挂接预演
+		wantItems int
+	}{
+		{"同 Guid：集与成绩都拍板", true, false, 1},
+		{"同 Guid：仅集拍板", true, true, 1},
+		{"不同 Guid：集与成绩都拍板", false, false, 2},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			seedV1, seedV2, err := fixture.VersionChangeSeeds()
+			if err != nil {
+				t.Fatalf("VersionChangeSeeds: %v", err)
+			}
+			v1, v2 := seedV1.BeatmapSets[0], seedV2.BeatmapSets[0]
+			v1.ID = "79111111-2222-4333-8444-555555555558"
+			v2.ID = "79222222-3333-4333-8444-555555555558"
+			if tc.sameGuid {
+				v2.ID = v1.ID // 同一集对象：写入器就地刷新
+			}
+			for i := range v2.Beatmaps {
+				v2.Beatmaps[i].ID = fmt.Sprintf("79333333-3333-4333-8333-3333333333%02d", i)
+			}
+			oldDiff := v1.Beatmaps[0].Hash
+			// 来源端持两个版本 + 锚在旧版本难度上的成绩；目标端持旧版本、
+			// 没有这条成绩。新版本不含该难度。
+			files := map[string][]byte{}
+			for k, v := range seedV1.Files {
+				files[k] = v
+			}
+			for k, v := range seedV2.Files {
+				files[k] = v
+			}
+			lazerSeed := fixture.Seed{
+				BeatmapSets: []hub.BeatmapSet{v1, v2},
+				Scores: []fixture.SeedScore{{
+					BeatmapHash: oldDiff, Hash: "score-old-anchor", RulesetShortName: "osu", RankInt: 3,
+				}},
+				Files: files,
+			}
+			b, _, _, _ := newRunBackend(t, lazerSeed,
+				fixture.Seed{BeatmapSets: []hub.BeatmapSet{v1}, Files: seedV1.Files})
+
+			setSel := Selection{Kind: hub.KindBeatmapSet, ContentKey: v2.Hash, Winner: "lazer"}
+			scoreSel := Selection{Kind: hub.KindScore, ContentKey: hub.ScoreContentKey(oldDiff, "score-old-anchor")}
+			if !tc.scoreSnap {
+				scoreSel.Winner = "lazer"
+			}
+			preview, err := b.Sync.PrepareSelected([]Selection{setSel, scoreSel})
+			if err != nil {
+				t.Fatalf("PrepareSelected: %v", err)
+			}
+			var delta RunTargetPreview
+			for _, tp := range preview.Targets {
+				if tp.ForkID == "delta" {
+					delta = tp
+				}
+			}
+			if delta.Items != tc.wantItems {
+				t.Fatalf("delta 可写入 = %d，期望 %d breakdown=%v", delta.Items, tc.wantItems, delta.Breakdown)
+			}
+			skipKey := string(hub.KindScore) + "|skip"
+			if wantSkip := 2 - tc.wantItems; delta.Breakdown[skipKey] != wantSkip {
+				t.Fatalf("delta 成绩 skip 计数 = %v，期望 %d breakdown=%v",
+					delta.Breakdown[skipKey], wantSkip, delta.Breakdown)
+			}
+
+			report, err := b.Sync.CommitRun(preview.RunID)
+			if err != nil {
+				t.Fatalf("CommitRun: %v", err)
+			}
+			for _, fr := range report.Forks {
+				if fr.ForkID != "delta" || fr.Deploy == nil {
+					continue
+				}
+				if len(fr.Deploy.Applied) != tc.wantItems {
+					t.Errorf("delta 执行写入 = %d，期望 %d（预演可写入数须等于执行写入数）breakdown=%v",
+						len(fr.Deploy.Applied), tc.wantItems, delta.Breakdown)
+				}
+			}
+		})
+	}
+}
+
 // TestPrepareRunScoreHiddenOnTargetIsSkipped 端到端验证按端可见难度口径，
 // hub v9，全量轮——走 assemblePlans 主路径，不经勾选预演复核兜底：同一
 // 谱面集两端都持有，lazer 端难度可见、delta 端 Hidden=true。成绩的锚在
