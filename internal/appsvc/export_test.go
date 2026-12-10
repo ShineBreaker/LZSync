@@ -94,10 +94,13 @@ func toHubScores(scores []fixture.SeedScore) []hub.Score {
 	return out
 }
 
-// newExportForTest 手工装配 realExport（拉起 stub 化）。
+// newExportForTest 手工装配 realExport（拉起 stub 化）。导出容器的临时目录
+// 落在本测试的 TempDir 下（os.MkdirTemp 取 $TMPDIR）——不设的话每跑一次
+// 测试就在系统临时目录留下一个 lzsync-export-*。
 func newExportForTest(t *testing.T, launch func(string) error) (*realExport, fixture.Seed, string) {
 	t.Helper()
 	dir := t.TempDir()
+	t.Setenv("TMPDIR", dir)
 	h, engine, seed := seedForExport(t, dir)
 	reg := &registry{byID: map[string]forks.LibraryRef{}}
 	reg.put(forks.LibraryRef{ForkID: "lazer"})
