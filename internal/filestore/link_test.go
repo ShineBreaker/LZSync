@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -511,5 +512,64 @@ func TestEnginePolicy(t *testing.T) {
 	mode, err = e.EnsureLinked(h, game2)
 	if err != nil || mode != LinkCopy {
 		t.Fatalf("auto 兜底 mode = %q err=%v, want copy/nil", mode, err)
+	}
+}
+
+// 一轮同步的各端并发收仓/建链：Probe 写能力缓存、设置页改策略、
+// placeLinked 读二者，不能交错（竞态检测下可检出）。策略只在自动与
+// 复制之间切换，两种策略落地的内容都须与仓内一致。
+func TestEngineConcurrentProbePolicyAndLink(t *testing.T) {
+	s := newStore(t)
+	src := filepath.Join(t.TempDir(), "blob")
+	writeFile(t, src, "blob-bytes")
+	if err := s.Put(src); err != nil {
+		t.Fatal(err)
+	}
+	h := mustHash(t, src)
+	e := NewEngine(s)
+	if _, err := e.Probe(); err != nil {
+		t.Fatal(err)
+	}
+	filesDir := filepath.Join(t.TempDir(), "files")
+	var wg sync.WaitGroup
+	errs := make(chan error, 8*20)
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			for j := 0; j < 20; j++ {
+				var err error
+				switch i % 3 {
+				case 0:
+					_, err = e.Probe()
+				case 1:
+					if j%2 == 0 {
+						e.SetPolicy(PolicyCopy)
+					} else {
+						e.SetPolicy(PolicyAuto)
+					}
+				default:
+					_, err = e.EnsureLinked(h, filepath.Join(filesDir, string(rune('a'+i)), string(rune('a'+j))))
+				}
+				if err != nil {
+					errs <- err
+				}
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+	for i := 0; i < 8; i++ {
+		if i%3 == 2 {
+			for j := 0; j < 20; j++ {
+				got, err := os.ReadFile(filepath.Join(filesDir, string(rune('a'+i)), string(rune('a'+j))))
+				if err != nil || string(got) != "blob-bytes" {
+					t.Fatalf("落地的项读回不符: %q, %v", string(got), err)
+				}
+			}
+		}
 	}
 }

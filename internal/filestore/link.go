@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 )
 
 // LinkMode 链接分级形态（§5.3 投放链接分级策略）。
@@ -38,11 +39,28 @@ type Engine struct {
 	Caps  Capabilities // Probe 后填充
 	// Policy 用户链接策略偏好（§6.4）；零值/未知按 auto。
 	Policy LinkPolicy
+	// Caps/Policy 的读写锁：一轮同步的各端并发收仓/建链，Probe 写 Caps
+	// 与 placeLinked 读 Caps/Policy 不能交错。
+	mu sync.RWMutex
 }
 
 // NewEngine 创建引擎；使用前须先 Probe。
 func NewEngine(s *Store) *Engine {
 	return &Engine{Store: s}
+}
+
+// SetPolicy 更新链接策略偏好（设置页即时生效）。
+func (e *Engine) SetPolicy(p LinkPolicy) {
+	e.mu.Lock()
+	e.Policy = p
+	e.mu.Unlock()
+}
+
+// settings 取 Caps 与 Policy 的一致快照。
+func (e *Engine) settings() (Capabilities, LinkPolicy) {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.Caps, e.Policy
 }
 
 // Probe 探测当前环境的链接能力（符号链接试建 + 仓/目标卷号比对）。
@@ -69,7 +87,9 @@ func (e *Engine) Probe() (Capabilities, error) {
 	if err := fsHardlink(target, filepath.Join(dir, "h")); err == nil {
 		caps.Hardlink = true
 	}
+	e.mu.Lock()
 	e.Caps = caps
+	e.mu.Unlock()
 	return caps, nil
 }
 
@@ -88,10 +108,11 @@ func (e *Engine) placeLinked(hash, finalPath string) (LinkMode, error) {
 		return "", err
 	}
 	var mode LinkMode
+	caps, policy := e.settings()
 	// 分级降级：符号 → 硬 → 副本。Caps 跳过已知不可用的级别；试建失败
 	// （如跨卷 EXDEV）继续降级，全失败才算步骤③ 失败。用户策略（§6.4）
 	// 在分级之前生效：copy 直接副本；link 不允许副本兜底。
-	switch e.Policy {
+	switch policy {
 	case PolicyCopy:
 		if err := fsCopy(tmp, storePath); err != nil {
 			os.Remove(tmp)
@@ -100,9 +121,9 @@ func (e *Engine) placeLinked(hash, finalPath string) (LinkMode, error) {
 		mode = LinkCopy
 	case PolicyLink:
 		switch {
-		case e.Caps.Symlink && fsSymlink(storePath, tmp) == nil:
+		case caps.Symlink && fsSymlink(storePath, tmp) == nil:
 			mode = LinkSymlink
-		case e.Caps.Hardlink && fsHardlink(storePath, tmp) == nil:
+		case caps.Hardlink && fsHardlink(storePath, tmp) == nil:
 			mode = LinkHardlink
 		default:
 			os.Remove(tmp)
@@ -110,9 +131,9 @@ func (e *Engine) placeLinked(hash, finalPath string) (LinkMode, error) {
 		}
 	default:
 		switch {
-		case e.Caps.Symlink && fsSymlink(storePath, tmp) == nil:
+		case caps.Symlink && fsSymlink(storePath, tmp) == nil:
 			mode = LinkSymlink
-		case e.Caps.Hardlink && fsHardlink(storePath, tmp) == nil:
+		case caps.Hardlink && fsHardlink(storePath, tmp) == nil:
 			mode = LinkHardlink
 		default:
 			if err := fsCopy(tmp, storePath); err != nil {
