@@ -2,7 +2,7 @@ package hub
 
 // SchemaVersion 当前 hub.db schema 版本（版本化迁移自管，§3.4；hub 是
 // LZSync 自有格式，与游戏库 schema 完全无关，S3 不受影响）。
-const SchemaVersion = 9
+const SchemaVersion = 8
 
 // ddl 是 schema v1 全部建表语句（§4.4 表族）。时间戳一律 Unix 毫秒。
 // 契约要点：
@@ -334,63 +334,16 @@ CREATE TRIGGER IF NOT EXISTS trg_presence_set_meta_ad AFTER DELETE ON presence W
 END;
 `
 
-// ddlV8 是 schema v8 增量：beatmap_set_meta 加 hash_list（集内全部难度的
-// 内容哈希，逗号分隔，与 md5_list 同构）。一轮同步的预演据此判定成绩能否
-// 挂到目标端（§5.2-3 S7：目标缺谱面即跳过）——beatmap 表的 set_hash 是
-// 首见归属，反查不出「谱面更新后难度未变」的新版本集，只能读集载荷。
-// 触发器重建为八列版：v7 的 INSERT OR REPLACE 只列七列，会把新列重置为
-// 默认值，故 DROP 旧触发器后以同名重建（迁移事务内恰好执行一次）。
-const ddlV8 = `
-ALTER TABLE beatmap_set_meta ADD COLUMN hash_list TEXT NOT NULL DEFAULT '';
-
-UPDATE beatmap_set_meta SET hash_list = COALESCE((SELECT group_concat(json_extract(b.value, '$.Hash'), ',')
-              FROM json_each(json_extract((SELECT s.payload FROM beatmap_set s
-                WHERE s.content_hash = beatmap_set_meta.content_hash), '$.Beatmaps')) b), '');
-
-DROP TRIGGER IF EXISTS trg_beatmap_set_meta_ai;
-DROP TRIGGER IF EXISTS trg_beatmap_set_meta_au;
-
-CREATE TRIGGER trg_beatmap_set_meta_ai AFTER INSERT ON beatmap_set BEGIN
-  INSERT OR REPLACE INTO beatmap_set_meta(content_hash, artist, title, author, date_submitted, date_ranked, md5_list, hash_list)
-  VALUES (
-    NEW.content_hash,
-    COALESCE(json_extract(NEW.payload, '$.Artist'), ''),
-    COALESCE(json_extract(NEW.payload, '$.Title'), ''),
-    COALESCE(json_extract(NEW.payload, '$.AuthorUsername'), ''),
-    COALESCE(json_extract(NEW.payload, '$.DateSubmitted'), ''),
-    COALESCE(json_extract(NEW.payload, '$.DateRanked'), ''),
-    COALESCE((SELECT group_concat(json_extract(b.value, '$.MD5Hash'), ',')
-                FROM json_each(json_extract(NEW.payload, '$.Beatmaps')) b), ''),
-    COALESCE((SELECT group_concat(json_extract(b.value, '$.Hash'), ',')
-                FROM json_each(json_extract(NEW.payload, '$.Beatmaps')) b), '')
-  );
-END;
-
-CREATE TRIGGER trg_beatmap_set_meta_au AFTER UPDATE OF payload ON beatmap_set BEGIN
-  INSERT OR REPLACE INTO beatmap_set_meta(content_hash, artist, title, author, date_submitted, date_ranked, md5_list, hash_list)
-  VALUES (
-    NEW.content_hash,
-    COALESCE(json_extract(NEW.payload, '$.Artist'), ''),
-    COALESCE(json_extract(NEW.payload, '$.Title'), ''),
-    COALESCE(json_extract(NEW.payload, '$.AuthorUsername'), ''),
-    COALESCE(json_extract(NEW.payload, '$.DateSubmitted'), ''),
-    COALESCE(json_extract(NEW.payload, '$.DateRanked'), ''),
-    COALESCE((SELECT group_concat(json_extract(b.value, '$.MD5Hash'), ',')
-                FROM json_each(json_extract(NEW.payload, '$.Beatmaps')) b), ''),
-    COALESCE((SELECT group_concat(json_extract(b.value, '$.Hash'), ',')
-                FROM json_each(json_extract(NEW.payload, '$.Beatmaps')) b), '')
-  );
-END;
-`
-
-// ddlV9 是 schema v9 增量：meta 表加「非隐藏难度清单」列 vis_hash_list。
+// ddlV8 是 schema v8 增量：meta 表加「非隐藏难度清单」列 vis_hash_list。
 // 成绩的谱面挂接判定以写入器的难度索引为准：writer_score.ensureBeatmapIndex
 // 只收非隐藏难度。Hidden 是端本地字段（B7），预演必须用各端自己的非隐藏
 // 难度清单，否则隐藏难度上锚着的成绩预演 create、执行期恒 skip，永不
 // 收敛。canonical 侧同列：本轮投放的集按 canonical 载荷写 Hidden，预演
 // 对偶同口径；行缺 Hidden 键时按非隐藏计（与写入器缺列降级一致）。
-// presence 侧不设「全部难度」列：全部口径没有消费端（YAGNI）。
-const ddlV9 = `
+// 不设「全部难度」列：全部口径没有消费端（YAGNI）。
+// 触发器重建为带 vis_hash_list 的版本：v7 的 INSERT OR REPLACE 不列新列，
+// 会把它重置为默认值，故 DROP 旧触发器后以同名重建（迁移事务内恰好一次）。
+const ddlV8 = `
 ALTER TABLE beatmap_set_meta ADD COLUMN vis_hash_list TEXT NOT NULL DEFAULT '';
 ALTER TABLE presence_set_meta ADD COLUMN vis_hash_list TEXT NOT NULL DEFAULT '';
 
@@ -412,7 +365,7 @@ DROP TRIGGER IF EXISTS trg_presence_set_meta_ai;
 DROP TRIGGER IF EXISTS trg_presence_set_meta_au;
 
 CREATE TRIGGER trg_beatmap_set_meta_ai AFTER INSERT ON beatmap_set BEGIN
-  INSERT OR REPLACE INTO beatmap_set_meta(content_hash, artist, title, author, date_submitted, date_ranked, md5_list, hash_list, vis_hash_list)
+  INSERT OR REPLACE INTO beatmap_set_meta(content_hash, artist, title, author, date_submitted, date_ranked, md5_list, vis_hash_list)
   VALUES (
     NEW.content_hash,
     COALESCE(json_extract(NEW.payload, '$.Artist'), ''),
@@ -421,8 +374,6 @@ CREATE TRIGGER trg_beatmap_set_meta_ai AFTER INSERT ON beatmap_set BEGIN
     COALESCE(json_extract(NEW.payload, '$.DateSubmitted'), ''),
     COALESCE(json_extract(NEW.payload, '$.DateRanked'), ''),
     COALESCE((SELECT group_concat(json_extract(b.value, '$.MD5Hash'), ',')
-                FROM json_each(json_extract(NEW.payload, '$.Beatmaps')) b), ''),
-    COALESCE((SELECT group_concat(json_extract(b.value, '$.Hash'), ',')
                 FROM json_each(json_extract(NEW.payload, '$.Beatmaps')) b), ''),
     COALESCE((SELECT group_concat(json_extract(b.value, '$.Hash'), ',')
                 FROM json_each(json_extract(NEW.payload, '$.Beatmaps')) b
@@ -431,7 +382,7 @@ CREATE TRIGGER trg_beatmap_set_meta_ai AFTER INSERT ON beatmap_set BEGIN
 END;
 
 CREATE TRIGGER trg_beatmap_set_meta_au AFTER UPDATE OF payload ON beatmap_set BEGIN
-  INSERT OR REPLACE INTO beatmap_set_meta(content_hash, artist, title, author, date_submitted, date_ranked, md5_list, hash_list, vis_hash_list)
+  INSERT OR REPLACE INTO beatmap_set_meta(content_hash, artist, title, author, date_submitted, date_ranked, md5_list, vis_hash_list)
   VALUES (
     NEW.content_hash,
     COALESCE(json_extract(NEW.payload, '$.Artist'), ''),
@@ -440,8 +391,6 @@ CREATE TRIGGER trg_beatmap_set_meta_au AFTER UPDATE OF payload ON beatmap_set BE
     COALESCE(json_extract(NEW.payload, '$.DateSubmitted'), ''),
     COALESCE(json_extract(NEW.payload, '$.DateRanked'), ''),
     COALESCE((SELECT group_concat(json_extract(b.value, '$.MD5Hash'), ',')
-                FROM json_each(json_extract(NEW.payload, '$.Beatmaps')) b), ''),
-    COALESCE((SELECT group_concat(json_extract(b.value, '$.Hash'), ',')
                 FROM json_each(json_extract(NEW.payload, '$.Beatmaps')) b), ''),
     COALESCE((SELECT group_concat(json_extract(b.value, '$.Hash'), ',')
                 FROM json_each(json_extract(NEW.payload, '$.Beatmaps')) b
@@ -476,4 +425,4 @@ CREATE TRIGGER trg_presence_set_meta_au AFTER UPDATE OF local_values ON presence
 END;
 `
 
-var migrations = []string{ddlV2, ddlV3, ddlV4, ddlV5, ddlV6, ddlV7, ddlV8, ddlV9}
+var migrations = []string{ddlV2, ddlV3, ddlV4, ddlV5, ddlV6, ddlV7, ddlV8}

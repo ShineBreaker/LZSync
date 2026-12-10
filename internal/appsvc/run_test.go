@@ -1370,7 +1370,7 @@ func TestPrepareSelectedVersionReplaceScoreAnchor(t *testing.T) {
 }
 
 // TestPrepareRunScoreHiddenOnTargetIsSkipped 端到端验证按端可见难度口径，
-// hub v9，全量轮——走 assemblePlans 主路径，不经勾选预演复核兜底：同一
+// hub v8，全量轮——走 assemblePlans 主路径，不经勾选预演复核兜底：同一
 // 谱面集两端都持有，lazer 端难度可见、delta 端 Hidden=true。成绩的锚在
 // delta 不可见——写入器的难度索引剔除 Hidden，装配预演必须用 delta 自己
 // 的可见清单判 skip（canonical 载荷里该难度可见不构成赦免）。

@@ -1565,8 +1565,8 @@ VALUES(?,?,?,?,?,?)`, row.hash, row.payload, "g", "lazer", 1, 1); err != nil {
 			t.Fatalf("播 v7 谱面集 %s: %v", row.hash, err)
 		}
 	}
-	// 存量 presence 行（载荷含隐藏难度）：v8/v9 迁移链的回填输入——按端
-	// 口径的两个清单必须从 pre-migration 数据里重建出来。
+	// 存量 presence 行（载荷含隐藏难度）：v8 迁移的回填输入——按端口径的
+	// 非隐藏清单必须从 pre-migration 数据里重建出来。
 	if _, err := db.ExecContext(ctx, `
 INSERT INTO presence(fork_id,kind,content_key,local_values,collected_at)
 VALUES('lazer','beatmap_set','s1',?,1)`,
@@ -1575,10 +1575,10 @@ VALUES('lazer','beatmap_set','s1',?,1)`,
 	}
 }
 
-func TestMigrateToV9VisibleDifficultyLists(t *testing.T) {
+func TestMigrateToV8VisibleDifficultyLists(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "hub.db")
 	buildV7DB(t, path)
-	// 迁移链应回填两个口径（全部/非隐藏）。
+	// 迁移应回填按端口径的非隐藏清单。
 	s, err := Open(path)
 	if err != nil {
 		t.Fatalf("打开触发迁移: %v", err)
@@ -1600,21 +1600,20 @@ func TestMigrateToV9VisibleDifficultyLists(t *testing.T) {
 		}
 		return got
 	}
-	// canonical：全部口径含隐藏，可见口径剔除 Hidden=true（缺键按非隐藏）。
-	if got := q(`SELECT hash_list FROM beatmap_set_meta WHERE content_hash='s1'`); got != "d1,d2,d3" {
-		t.Errorf("s1 hash_list = %q，期望 d1,d2,d3", got)
-	}
+	// canonical：可见口径剔除 Hidden=true（缺键按非隐藏）。
 	if got := q(`SELECT vis_hash_list FROM beatmap_set_meta WHERE content_hash='s1'`); got != "d2,d3" {
 		t.Errorf("s1 vis_hash_list = %q，期望 d2,d3（剔除隐藏）", got)
 	}
-	// presence：v9 迁移对**存量行**按端载荷回填非隐藏清单（行在迁移前
-	// 就存在，d1 带 Hidden=true、d5 非隐藏）。presence 侧不设「全部
-	// 难度」列（无消费端）。
+	// presence：v8 迁移对**存量行**按端载荷回填非隐藏清单（行在迁移前
+	// 就存在，d1 带 Hidden=true、d5 非隐藏）。
 	if got := q(`SELECT vis_hash_list FROM presence_set_meta WHERE fork_id='lazer' AND content_key='s1'`); got != "d5" {
 		t.Errorf("存量 presence vis_hash_list = %q，期望 d5（剔除隐藏）", got)
 	}
-	if has := countRows(t, s, `SELECT COUNT(*) FROM pragma_table_info('presence_set_meta') WHERE name='hash_list'`); has != 0 {
-		t.Errorf("presence_set_meta 不应有 hash_list 列（无消费端），实际存在")
+	// 「全部难度」口径没有消费端（YAGNI）：两张 meta 表都不设 hash_list 列。
+	for _, table := range []string{"beatmap_set_meta", "presence_set_meta"} {
+		if has := countRows(t, s, `SELECT COUNT(*) FROM pragma_table_info('`+table+`') WHERE name='hash_list'`); has != 0 {
+			t.Errorf("%s 不应有 hash_list 列（无消费端），实际存在", table)
+		}
 	}
 	// INSERT 触发器同口径（迁移后新行）。
 	if _, err := s.DB().Exec(`
@@ -1642,7 +1641,7 @@ VALUES('delta','beatmap_set','s2',?,1)`,
 	}
 }
 
-func TestMigrateV7BackfillsDifficultyHashes(t *testing.T) {
+func TestMigrateV7BackfillsVisibleDifficultyHashes(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "hub.db")
 	buildV7DB(t, path)
 	s, err := Open(path)
@@ -1653,29 +1652,29 @@ func TestMigrateV7BackfillsDifficultyHashes(t *testing.T) {
 	if v, err := s.SchemaVersion(); err != nil || v != SchemaVersion {
 		t.Fatalf("迁移后 schema 版本 = (%d,%v)，期望 (%d,nil)", v, err, SchemaVersion)
 	}
-	hashList := func(hash string) string {
+	visList := func(hash string) string {
 		t.Helper()
 		var got string
-		if err := s.DB().QueryRow(`SELECT hash_list FROM beatmap_set_meta WHERE content_hash=?`, hash).Scan(&got); err != nil {
-			t.Fatalf("读 %s 的 hash_list: %v", hash, err)
+		if err := s.DB().QueryRow(`SELECT vis_hash_list FROM beatmap_set_meta WHERE content_hash=?`, hash).Scan(&got); err != nil {
+			t.Fatalf("读 %s 的 vis_hash_list: %v", hash, err)
 		}
 		return got
 	}
-	// 存量集回填。
-	if got := hashList("s1"); got != "d1,d2" {
-		t.Errorf("s1 hash_list = %q，期望 d1,d2", got)
+	// 存量集回填（载荷无 Hidden 键 → 全部按非隐藏计）。
+	if got := visList("s1"); got != "d1,d2" {
+		t.Errorf("s1 vis_hash_list = %q，期望 d1,d2", got)
 	}
-	if got := hashList("s2"); got != "" {
-		t.Errorf("s2 hash_list = %q，期望空", got)
+	if got := visList("s2"); got != "" {
+		t.Errorf("s2 vis_hash_list = %q，期望空", got)
 	}
-	// 触发器已重建为八列版：改载荷后 hash_list 随之更新（v7 的七列版
-	// INSERT OR REPLACE 会把新列重置为默认值）。
+	// 触发器已重建为带 vis_hash_list 的版本：改载荷后随之更新，且剔除
+	// 隐藏难度（v7 的 INSERT OR REPLACE 不列新列，会把它重置为默认值）。
 	if _, err := s.DB().Exec(`UPDATE beatmap_set SET payload=? WHERE content_hash='s1'`,
-		`{"Artist":"a2","Title":"t","Beatmaps":[{"Hash":"d9","MD5Hash":"m9"}]}`); err != nil {
+		`{"Artist":"a2","Title":"t","Beatmaps":[{"Hash":"d9","MD5Hash":"m9"},{"Hash":"d10","Hidden":true}]}`); err != nil {
 		t.Fatalf("改 s1 载荷: %v", err)
 	}
-	if got := hashList("s1"); got != "d9" {
-		t.Errorf("改载荷后 s1 hash_list = %q，期望 d9", got)
+	if got := visList("s1"); got != "d9" {
+		t.Errorf("改载荷后 s1 vis_hash_list = %q，期望 d9（隐藏难度不进清单）", got)
 	}
 	// 新插集照常维护。
 	if _, err := s.DB().Exec(`
@@ -1683,8 +1682,8 @@ INSERT INTO beatmap_set(content_hash,payload,origin_guid,origin_fork,first_seen,
 VALUES('s3',?, 'g', 'stable', 2, 2)`, `{"Beatmaps":[{"Hash":"d3"}]}`); err != nil {
 		t.Fatalf("插 s3: %v", err)
 	}
-	if got := hashList("s3"); got != "d3" {
-		t.Errorf("s3 hash_list = %q，期望 d3", got)
+	if got := visList("s3"); got != "d3" {
+		t.Errorf("s3 vis_hash_list = %q，期望 d3", got)
 	}
 	if n := countRows(t, s, `SELECT COUNT(*) FROM beatmap_set_meta WHERE content_hash='s3' AND md5_list=''`); n != 1 {
 		t.Errorf("s3 的 md5_list 应为空（无 MD5 的难度不进列表），命中行数 = %d", n)
