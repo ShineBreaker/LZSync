@@ -119,6 +119,21 @@ type ForkProfile struct {
 	IniFileNames []string
 	// IniKeys game.ini 键策略。
 	IniKeys IniKeyPolicy
+	// NoDeploy 本端没有投放载体的实体类（取值 = hub.EntityKind 字面量；
+	// 空 = 全部支持）。判定面据此在装配时裁掉这些板块的计划项——否则
+	// 文件系统端在这些单位上恒缺席，每轮都被 gap 补齐出计划项、执行期又
+	// 整批跳过，预览永远虚高且不收敛。执行期的「不支持该板块」计数只作兜底。
+	NoDeploy []string
+}
+
+// DeploysKind 端是否能承载某实体类的投放。
+func (p ForkProfile) DeploysKind(kind string) bool {
+	for _, k := range p.NoDeploy {
+		if k == kind {
+			return false
+		}
+	}
+	return true
 }
 
 // G0v0MarketRulesetMinOnlineID 是 g0v0 规则集市场行的 OnlineID 下界：
@@ -365,9 +380,11 @@ var profiles = []ForkProfile{
 		ProcessNames: []string{"osu!.exe"},
 		ServerRealm:  "ppy", // 连官方服，S8 同域可携 OnlineID（stable-legacy §4）
 		// 同步板块（谱面/收藏/皮肤）全部官方基线语义，无 fork 专有面。
+		// 成绩/键位/Mod 预设在文件系统端没有载体（stable-legacy §5）。
 		ModAcronyms:    officialModAcronyms,
 		StatisticsKeys: officialStatisticsKeys,
 		IniKeys:        IniKeyPolicy{Locked: lockedIniKeys},
+		NoDeploy:       []string{"score", "key_binding", "mod_preset"},
 	},
 	{
 		// g0v0!：Realm schema 与官方 52 完全一致（零结构改动），差异全在
