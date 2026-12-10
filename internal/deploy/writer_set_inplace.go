@@ -32,6 +32,18 @@ func (w *beatmapSetWriter) sameGuidSet(obj realmObjectPtr, bs hub.BeatmapSet) (b
 	return got == want, nil
 }
 
+// SameSetGuid 两个谱面集 Guid 字符串是否同一对象：与写入器判「同 Guid
+// 就地刷新」（sameGuidSet）同一套解析，任一侧缺 Guid 或为零 UUID 即不同。
+// 供预演按 presence 与 canonical 的 Guid 判写入器走哪个分支。
+func SameSetGuid(a, b string) bool {
+	ga, err := parseGuid(a)
+	if err != nil || ga == ([16]byte{}) {
+		return false
+	}
+	gb, err := parseGuid(b)
+	return err == nil && gb != ([16]byte{}) && ga == gb
+}
+
 // unlinkScoresForBeatmapHash 解绑 BeatmapInfo 关系指向指定难度 Hash 的本地
 // 成绩（关系列置 null，BeatmapHash 字符串列保留作历史锚点——与
 // softDeleteAndUnlink 同一保守子集，但按单难度收敛：被保留的难度成绩不动）。
