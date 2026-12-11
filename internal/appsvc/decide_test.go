@@ -311,6 +311,47 @@ func TestAssembleCollectionPerMember(t *testing.T) {
 	}
 }
 
+// TestAssembleCollectionMemberDeletePropagates B6/B3：成员增删是取值变化——
+// 来源端删成员（基线有、现值缺席）应传播：目标端未改动时出整夹 update，
+// 决定成员集去掉该成员（与加成员同径）；目标端自行改动时受保护不出项。
+func TestAssembleCollectionMemberDeletePropagates(t *testing.T) {
+	in := decideFixture(t)
+	in.kinds[hub.KindCollection] = true
+	in.sources = []string{"A"}
+	in.targets = []string{"A", "B"}
+	in.live = map[string]bool{"A": true, "B": true}
+	in.canon.collections["夹"] = `{"ID":"id-1","Name":"夹","BeatmapMD5Hashes":["m1"],"LastModified":"2024-01-01T00:00:00Z"}`
+
+	units := map[unitKey]*unitRow{}
+	units[unitKey{string(hub.KindCollection), "夹", ""}] = &unitRow{
+		cur:  map[string]unitVal{"A": {fp: "held"}, "B": {fp: "held"}},
+		base: map[string]string{"A": "held", "B": "held"},
+	}
+	units[unitKey{string(hub.KindCollection), "夹", "m1"}] = &unitRow{
+		cur:  map[string]unitVal{"A": {fp: "0"}, "B": {fp: "1"}}, // A 已删 m1
+		base: map[string]string{"A": "1", "B": "1"},
+	}
+	decs := decideAll(units, in.sources, in.targets)
+	out := assemblePlans(in, units, decs)
+	if out.pending.Conflicts != 0 {
+		t.Fatalf("不应有冲突: %+v", out.pending)
+	}
+	items := out.plans["B"]
+	if len(items) != 1 || items[0].Action != deploy.ActionUpdate {
+		t.Fatalf("B 计划 = %+v，期望 1 条 update（移出 m1）", items)
+	}
+	var c hub.Collection
+	if err := jsonUnmarshal(items[0].PayloadJSON, &c); err != nil {
+		t.Fatalf("载荷解码: %v", err)
+	}
+	if len(c.BeatmapMD5Hashes) != 0 {
+		t.Errorf("决定成员集 = %v，期望空集（m1 已传播删除）", c.BeatmapMD5Hashes)
+	}
+	if len(out.plans["A"]) != 0 {
+		t.Errorf("A 不应有计划项: %+v", out.plans["A"])
+	}
+}
+
 func TestAssembleKeyBindingSetCreateDelete(t *testing.T) {
 	// 三端：基线 lazer/delta={c1}、g0v0={c1,c3}；lazer 改成 {c1,c2}
 	//（唯一变更来源）→ 决定集 {c1,c2}。delta 未变 → 只补 create c2；
@@ -913,6 +954,7 @@ func TestAssembleScoreWithoutDifficultyIsSkipped(t *testing.T) {
 	in := decideFixture(t)
 	in.kinds[hub.KindScore] = true
 	in.kinds[hub.KindBeatmapSet] = true
+	in.evidence["online:7"] = true // 强键身份：证据已确认，补缺不受门控（B5）
 	in.sources = []string{"lazer"}
 	in.targets = []string{"lazer", "delta"}
 	in.live = map[string]bool{"lazer": true, "delta": true}
@@ -1145,18 +1187,20 @@ func TestReloadUnitValuesAdvancesBaselineToWrittenValue(t *testing.T) {
 		}
 	}
 
-	// 第二轮：lazer 从收藏里移除 m1（删除不传播，各端应无动作）。基线取
-	// 写后值 → delta 未改动、无候选；基线停在写前的缺席 → delta 被当成
-	// 变更来源，lazer 的移除反被误判为「目标端自行改动」而计冲突。
+	// 第二轮：lazer 从收藏里移除 m1。成员增删是取值变化（B6）：基线取
+	// 写后值 → delta 未改动、lazer 的删除是唯一变更 → decided（fp="0"），
+	// delta 可写删除、lazer 自行改动受保护；基线停在写前的缺席 → delta
+	// 新增与 lazer 删除两边皆变 → 冲突（旧口径「删除不传播」已废止）。
 	m1 := unitKey{string(hub.KindCollection), "夹", "m1"}
 	for _, tc := range []struct {
 		name          string
 		base          []hub.BaselineRow
 		wantDecided   bool
+		wantConflict  bool
 		wantProtected bool
 	}{
-		{"写后基线", written, false, false},
-		{"写前基线", stale, true, true},
+		{"写后基线", written, true, false, true},
+		{"写前基线", stale, false, true, false},
 	} {
 		if err := h.AdvanceBaselines(ctx, tc.base); err != nil {
 			t.Fatal(err)
@@ -1164,9 +1208,9 @@ func TestReloadUnitValuesAdvancesBaselineToWrittenValue(t *testing.T) {
 		collect("lazer", "m2")
 		next, _, _ := decide()
 		d := next[m1]
-		if d == nil || d.decided != tc.wantDecided || d.protected["lazer"] != tc.wantProtected {
-			t.Errorf("%s：成员 m1 判定 = %+v，期望 decided=%v、lazer 受保护=%v",
-				tc.name, d, tc.wantDecided, tc.wantProtected)
+		if d == nil || d.decided != tc.wantDecided || d.conflict != tc.wantConflict || d.protected["lazer"] != tc.wantProtected {
+			t.Errorf("%s：成员 m1 判定 = %+v，期望 decided=%v conflict=%v、lazer 受保护=%v",
+				tc.name, d, tc.wantDecided, tc.wantConflict, tc.wantProtected)
 		}
 	}
 }
@@ -1364,5 +1408,49 @@ func TestAssembleScoreAnchoredOnHiddenDifficultyIsSkipped(t *testing.T) {
 	}
 	if it := got["d5|r5"]; it.Action != deploy.ActionCreate {
 		t.Errorf("锚在可见难度上的成绩 = %s（%q），期望 create", it.Action, it.SkipReason)
+	}
+}
+
+// TestAssembleWeakKeyGapFillNeedsConfirm B5（§0.3 谱面集补充）：弱键疑似
+// 配对用户确认前，缺席目标的自动补缺同样受门控——列入待处理，不 create
+//（否则与持有另一版本的端造出同谱面双版本）。确认（evidence 置位）后
+// 补缺照常；否决分裂单位（"set:<hash>"）是用户处置后的独立补缺，不受门控。
+func TestAssembleWeakKeyGapFillNeedsConfirm(t *testing.T) {
+	assembled := func(evidence bool) (*decideOutcome, []deploy.PlanItem) {
+		in := decideFixture(t)
+		in.kinds[hub.KindBeatmapSet] = true
+		if evidence {
+			in.evidence["meta:x"] = true
+		}
+		in.sources = []string{"lazer"}
+		in.targets = []string{"lazer", "delta"}
+		in.live = map[string]bool{"lazer": true, "delta": true}
+		in.canon.sets["w1"] = true
+		units := map[unitKey]*unitRow{
+			{string(hub.KindBeatmapSet), "meta:x", ""}: {
+				cur: map[string]unitVal{"lazer": {fp: `["w1"]`}},
+			},
+		}
+		out := assemblePlans(in, units, decideAll(units, in.sources, in.targets))
+		return out, out.plans["delta"]
+	}
+	out, items := assembled(false)
+	for _, it := range items {
+		if it.Kind == hub.KindBeatmapSet {
+			t.Fatalf("弱键未确认不应给 delta 出谱面集计划项: %+v", it)
+		}
+	}
+	if out.pending.NeedsConfirm == 0 {
+		t.Errorf("弱键未确认补缺应计待确认，pending=%+v", out.pending)
+	}
+	_, items = assembled(true)
+	found := false
+	for _, it := range items {
+		if it.Kind == hub.KindBeatmapSet && it.Action == deploy.ActionCreate {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("evidence 确认后应给 delta 出 create，items=%+v", items)
 	}
 }

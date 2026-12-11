@@ -238,6 +238,9 @@ func decideUnitWithTombs(key unitKey, row *unitRow, sources, targets []string, f
 	// 出现且与既有端的非缺席基线不同，属 §0.3 规则 5「新端带着自有设置出现」：
 	// 绝不把新端旧配置当成「最新改动」静默覆盖既有端，而是交冲突收件箱拍板。
 	isSettingKind := key.kind == hub.BaselineKindGameIni || key.kind == string(hub.KindRulesetSetting)
+	// 收藏成员单位（B6）：成员从持有变缺席是取值变化（成员增删走 B4），
+	// 不是整条删除——缺席值可入候选；整值单位缺席仍是删除走 tombstone。
+	isMember := key.kind == string(hub.KindCollection) && key.member != ""
 	hasOtherNonAbsentBase := func(self, val string) bool {
 		for other, ob := range row.base {
 			if other != self && !absentEq(key.kind, ob) && ob != val {
@@ -255,13 +258,19 @@ func decideUnitWithTombs(key unitKey, row *unitRow, sources, targets []string, f
 		for _, f := range sources { // 变更来源 Δ
 			b, hasB := row.base[f]
 			v := cur(f)
-			if hasB && !eq(v, b) && !absentEq(key.kind, v) {
+			if hasB && !eq(v, b) && (!absentEq(key.kind, v) || isMember) {
 				if isSettingKind && absentEq(key.kind, b) && hasOtherNonAbsentBase(f, v) {
 					newlyDivergentSetting = true
 					continue
 				}
-				if _, ok := cands[v]; !ok {
-					cands[v] = f
+				// 成员缺席归一为 "0"（"0" 与 BaselineAbsent 等价，
+				// 多端同删须合并为一候选）。
+				cv := v
+				if isMember && absentEq(key.kind, v) {
+					cv = "0"
+				}
+				if _, ok := cands[cv]; !ok {
+					cands[cv] = f
 				}
 			}
 		}
@@ -284,7 +293,7 @@ func decideUnitWithTombs(key unitKey, row *unitRow, sources, targets []string, f
 		for _, f := range sources {
 			b, hasB := row.base[f]
 			v := cur(f)
-			if hasB && !eq(v, b) && !absentEq(key.kind, v) {
+			if hasB && !eq(v, b) && (!absentEq(key.kind, v) || isMember) {
 				if isSettingKind && absentEq(key.kind, b) && hasOtherNonAbsentBase(f, v) {
 					continue
 				}
@@ -802,12 +811,10 @@ func assemblePlans(in *decideInput, units map[unitKey]*unitRow,
 				a.heldNow = true
 			}
 			want := curHas // 默认保留目标端现状
-			if dec.decided && dec.writable[t] && dec.fp == "1" {
-				want = true
-			}
-			// 拍板成员（forced）：胜者端不持有 → 决定值「无」显式移除
-			// （正常轮无「决定缺席」——删除不传播，保留差异）。
-			if dec.decided && dec.writable[t] && dec.forced {
+			// 决定值统一口径（B6）：成员增删同为取值变化——决定「有」入集、
+			// 决定缺席移除，正常轮与拍板轮同径（删除传播，整夹删除仍走
+			// tombstone，成员级 tombstoneForUnit 恒 false）。
+			if dec.decided && dec.writable[t] {
 				want = dec.fp == "1"
 			}
 			a.final[uk.member] = want
@@ -1017,6 +1024,14 @@ func assemblePlans(in *decideInput, units map[unitKey]*unitRow,
 							Restore: true,
 							Summary: in.sum.summary(hub.KindBeatmapSet, want),
 						})
+						continue
+					}
+					// 弱键疑似配对未确认 → 补缺同样受门控（§0.3 谱面集补充：
+					// 不补缺、不替换，列入待处理），与版本替换分支同口径。
+					// 被否决的分裂单位（"set:<hash>"）是用户处置后的独立
+					// 补缺，不受门控（unitIdentityOf）。
+					if !in.evidence[uk.identity] && !strings.HasPrefix(uk.identity, "set:") && !dec.forced {
+						out.pending.NeedsConfirm++
 						continue
 					}
 					if !in.live[t] {
