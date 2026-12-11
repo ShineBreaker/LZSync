@@ -4,7 +4,7 @@ go 1.27.3
 
 require (
 	github.com/ebitengine/purego v0.11.1
-	github.com/egoist/mygo v1.0.0-beta.4
+	github.com/egoist/mygo v1.0.0-beta.11
 	golang.org/x/sys v0.49.0
 	modernc.org/sqlite v1.61.0
 )
