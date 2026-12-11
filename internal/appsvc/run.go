@@ -182,6 +182,14 @@ func (t applyTicket) Leave() {
 	}
 }
 
+// newApplyGate 造一个从 0 号位开始放行的闸门。cond 必须随实例建好：零值
+// applyGate 上 Enter/Leave 会对着 nil 调 Wait。
+func newApplyGate() *applyGate {
+	g := &applyGate{}
+	g.cond = sync.NewCond(&g.mu)
+	return g
+}
+
 // PrepareRun 准备一轮同步（§0.4 步骤 1-4）：参与端 = 已注册且 Source||Target；
 // 逐端守卫（运行中 → 跳过，本轮不读不写）；按角色选 Mode、按开启板块圈定
 // Kinds 逐端收集；对每个未跳过的目标端预演 —— 只取 create 且非恢复组的项
@@ -271,8 +279,7 @@ func (s *realSync) prepareRun(ctx context.Context, sel []Selection) (RunPreview,
 		report collect.Report
 	}
 	outcomes := make([]collectOutcome, len(parts))
-	gate := &applyGate{}
-	gate.cond = sync.NewCond(&gate.mu)
+	gate := newApplyGate()
 	var wg sync.WaitGroup
 	for i, p := range parts {
 		run.roles[p.ref.ForkID] = p.role
@@ -610,9 +617,15 @@ func (s *realSync) CommitRun(runID string) (RunReport, error) {
 		wg.Wait()
 	}
 	parallel(func(i int, fid string) { outcomes[i] = s.deployFork(ctx, run, fid) })
+	// 写后重收集同样经排序闸门入 hub（与首轮收集同一条不变式）：重收集
+	// 读的是写后的整库，投放后新出现的实体也可能在这里首见——闸门保证
+	// 这些首见同样按端序确定，不随 goroutine 调度漂移。只有写入成功的端
+	// 参与，票号在它们之间连续分配。
+	tickets := recollectTickets(run.order, outcomes)
+	rerun := newApplyGate()
 	parallel(func(i int, fid string) {
 		if outcomes[i].recollect {
-			s.recollectFork(ctx, run, fid, &outcomes[i])
+			s.recollectFork(ctx, run, fid, &outcomes[i], applyTicket{rerun, tickets[fid]})
 		}
 	})
 
@@ -852,12 +865,27 @@ func (s *realSync) deployFork(ctx context.Context, run *preparedRun, fid string)
 	return oc
 }
 
+// recollectTickets 写后重收集的闸门票号：只有写入成功、要重收集的端
+// 参与，票号在它们之间按端序连续分配——闸门里没有空槽，不参与的端无需
+// 放行（首轮收集每个端都会放行，重收集不是）。
+func recollectTickets(order []string, outcomes []forkOutcome) map[string]int {
+	tickets := map[string]int{}
+	for i, fid := range order {
+		if i < len(outcomes) && outcomes[i].recollect {
+			tickets[fid] = len(tickets)
+		}
+	}
+	return tickets
+}
+
 // recollectFork 对写入成功的端按原 Mode 重收集，刷新快照与 presence。
-func (s *realSync) recollectFork(ctx context.Context, run *preparedRun, fid string, oc *forkOutcome) {
+// 各端并行投影，入 hub 经闸门按端序放行。
+func (s *realSync) recollectFork(ctx context.Context, run *preparedRun, fid string, oc *forkOutcome, gate collect.ApplyGate) {
 	opts := collect.Options{
-		Mode:    run.modes[fid],
-		Kinds:   run.kinds,
-		GameIni: run.gameIni,
+		Mode:      run.modes[fid],
+		Kinds:     run.kinds,
+		GameIni:   run.gameIni,
+		ApplyGate: gate,
 	}
 	cr, cerr := s.cRunner().CollectWith(ctx, run.refs[fid], opts, nil)
 	if cerr != nil {

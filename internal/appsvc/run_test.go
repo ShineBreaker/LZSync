@@ -1721,3 +1721,58 @@ func TestPrepareRunGuardBlockedForkReleasesCollectGate(t *testing.T) {
 		t.Errorf("被拦截的 delta 不应留下 presence，实际 %d 行", n)
 	}
 }
+
+// TestCommitRunRecollectGateSkipsForksWithoutWrites 写后重收集经排序闸门：
+// 没有写入、不重收集的端不占闸门槽位，否则按端名排在它后面的端会在
+// 闸门上永久等待，整轮写入卡死。delta 按端名排在 lazer 之前且本轮无
+// 写入；lazer 补缺一条收藏夹后要重收集。
+func TestCommitRunRecollectGateSkipsForksWithoutWrites(t *testing.T) {
+	b, h, _, _ := newRunBackend(t, fixture.Seed{},
+		fixture.Seed{Collections: []hub.Collection{{Name: "仅 delta 持有"}}})
+	preview, err := b.Sync.PrepareRun()
+	if err != nil {
+		t.Fatalf("PrepareRun: %v", err)
+	}
+	for _, tp := range preview.Targets {
+		want := 1
+		if tp.ForkID == "delta" {
+			want = 0
+		}
+		if tp.Items != want {
+			t.Fatalf("%s 可写入 = %d，期望 %d（夹具前提不成立）breakdown=%v", tp.ForkID, tp.Items, want, tp.Breakdown)
+		}
+	}
+	type outcome struct {
+		report RunReport
+		err    error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		report, err := b.Sync.CommitRun(preview.RunID)
+		done <- outcome{report, err}
+	}()
+	var res outcome
+	select {
+	case <-time.After(10 * time.Second):
+		t.Fatal("CommitRun 10 秒未返回：无写入的端占了重收集闸门槽位（死锁）")
+	case res = <-done:
+	}
+	if res.err != nil {
+		t.Fatalf("CommitRun: %v", res.err)
+	}
+	for _, fr := range res.report.Forks {
+		if fr.ForkID != "lazer" || fr.Deploy == nil {
+			continue
+		}
+		if len(fr.Deploy.Applied) != 1 {
+			t.Errorf("lazer 写入 = %d，期望 1", len(fr.Deploy.Applied))
+		}
+	}
+	// lazer 的重收集确实发生：首轮它是空库，这条收藏夹只可能由写后重
+	// 收集带回 presence。
+	var n int
+	if err := h.DB().QueryRow(
+		`SELECT COUNT(*) FROM presence WHERE fork_id='lazer' AND kind='collection' AND content_key='仅 delta 持有'`).Scan(&n); err != nil || n != 1 {
+		t.Errorf("lazer presence(仅 delta 持有) = %d（err %v），期望 1——写后重收集未发生", n, err)
+	}
+}

@@ -5,7 +5,6 @@ package appsvc
 // 确定性构造（逆序到达 + 按序放行），不靠 sleep 碰运气。
 
 import (
-	"sync"
 	"testing"
 	"time"
 )
@@ -31,8 +30,7 @@ func gateNext(g *applyGate) int {
 
 // newTestGate 造一个 n 端位的闸门与每端的放行信号。
 func newTestGate(n int) (*applyGate, []chan struct{}) {
-	gate := &applyGate{}
-	gate.cond = sync.NewCond(&gate.mu)
+	gate := newApplyGate()
 	release := make([]chan struct{}, n)
 	for i := range release {
 		release[i] = make(chan struct{})
@@ -124,4 +122,21 @@ func TestApplyGateLeaveIsIdempotent(t *testing.T) {
 		t.Fatalf("端 1 未能进入（被跳过），实际进入端 %d", got)
 	}
 	close(release[1])
+}
+
+// TestRecollectTicketsOnlyParticipants 写后重收集的票号只发给真正要重
+// 收集的端，并在它们之间连续编号：不重收集的端不会放行，闸门里留空槽
+// 会让后序端永久等待。
+func TestRecollectTicketsOnlyParticipants(t *testing.T) {
+	tickets := recollectTickets([]string{"delta", "lazer", "g0v0"},
+		[]forkOutcome{{recollect: false}, {recollect: true}, {recollect: true}})
+	if len(tickets) != 2 || tickets["lazer"] != 0 || tickets["g0v0"] != 1 {
+		t.Fatalf("票号 = %v，期望只有 lazer:0、g0v0:1", tickets)
+	}
+	if _, ok := tickets["delta"]; ok {
+		t.Errorf("不重收集的 delta 不应占票号：%v", tickets)
+	}
+	if got := recollectTickets([]string{"delta"}, nil); len(got) != 0 {
+		t.Errorf("无人重收集时票号应为空，实际 %v", got)
+	}
 }
