@@ -31,6 +31,9 @@ type Library struct {
 	realmConfigSetSchemaVersion func(unsafe.Pointer, uint64)         // realm.h:655
 	realmConfigSetSchemaMode    func(unsafe.Pointer, SchemaMode)     // realm.h:669
 	realmConfigSetScheduler     func(unsafe.Pointer, unsafe.Pointer) // realm.h:770
+	// realm_config_set_disable_format_upgrade（realm.h:747）：S5a 防线——
+	// 打开时禁止把文件格式自动升级（不可逆），格式不符直接报错。
+	realmConfigSetDisableFormatUpgrade func(unsafe.Pointer, bool)
 
 	// realm_scheduler_new（realm.h:838）。函数指针一律 uintptr 传递；
 	// 仅 is_on_thread 需要真回调（恒真），其余传 0（NULL）。
@@ -220,6 +223,7 @@ func (l *Library) bind() {
 	r(&l.realmConfigSetSchemaVersion, l.handle, "realm_config_set_schema_version")
 	r(&l.realmConfigSetSchemaMode, l.handle, "realm_config_set_schema_mode")
 	r(&l.realmConfigSetScheduler, l.handle, "realm_config_set_scheduler")
+	r(&l.realmConfigSetDisableFormatUpgrade, l.handle, "realm_config_set_disable_format_upgrade")
 	r(&l.realmSchedulerNew, l.handle, "realm_scheduler_new")
 
 	r(&l.realmSchemaNew, l.handle, "realm_schema_new")

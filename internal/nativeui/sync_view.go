@@ -831,6 +831,10 @@ func runSummary(a *AppState) {
 					ui.Text(func() string { return T(a.Lang.Get(), "run.updated", updated) }).Style(syncCountStyle)
 					ui.Text(func() string { return T(a.Lang.Get(), "run.skipped", skipped) }).Style(syncCountStyle)
 				})
+				// R6 告警（delta gimmick 谱面流出等）：琥珀色小字显著呈现。
+				for _, w := range t.Warnings {
+					ui.Text(w).Style(s.FontSize(11), s.TextColor(ColorWarn))
+				}
 			})
 		})
 		syncSummaryNote(a, "run.pending", func(p *appsvc.RunPreview) int {

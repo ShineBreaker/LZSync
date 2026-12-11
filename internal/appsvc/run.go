@@ -34,10 +34,13 @@ type PendingSummary struct {
 // RunTargetPreview 单个目标端的预览（将写入的动作项数，不含 skip）。
 // Breakdown 是 kind|action → 项数的聚合诊断面（realdbtool 与执行页可
 // 复核计划构成；键序按字典序序列化为 "kind|action" 形式）。
+// Warnings 是计划项告警文案的去重视图（R6 delta gimmick 流出告警等，
+// 预演期呈现给用户，默认仍可同步）。
 type RunTargetPreview struct {
 	ForkID    string
 	Items     int
 	Breakdown map[string]int
+	Warnings  []string
 }
 
 // RunSkippedFork 本轮被跳过的端（运行中/收集失败等），携原因。
@@ -364,6 +367,11 @@ func (s *realSync) prepareRun(ctx context.Context, sel []Selection) (RunPreview,
 			}
 			plan.Target = p.ref
 			plan.Intersection = intersection
+			// R6 gimmick 预演告警（与 BuildPlan 同口径，appsvc 装配面补扫）。
+			if err := deploy.MarkGimmickWarnings(ctx, s.deps.Hub, s.deps.Files.Store, plan.Items); err != nil {
+				run.skipped[p.ref.ForkID] = err.Error()
+				continue
+			}
 			run.plans[p.ref.ForkID] = &plan
 		}
 		run.ini = outcome.ini
@@ -468,6 +476,11 @@ func (s *realSync) prepareRun(ctx context.Context, sel []Selection) (RunPreview,
 			}
 			plan.Target = p.ref
 			plan.Intersection = intersection
+			// R6 gimmick 预演告警（与 BuildPlan 同口径，appsvc 装配面补扫）。
+			if err := deploy.MarkGimmickWarnings(ctx, s.deps.Hub, s.deps.Files.Store, plan.Items); err != nil {
+				run.skipped[p.ref.ForkID] = err.Error()
+				continue
+			}
 			run.plans[p.ref.ForkID] = &plan
 		}
 	}
@@ -482,11 +495,17 @@ func (s *realSync) prepareRun(ctx context.Context, sel []Selection) (RunPreview,
 		}
 		n := 0
 		bd := map[string]int{}
+		var warnings []string
 		if ok {
+			seenWarn := map[string]bool{}
 			for _, it := range plan.Items {
 				bd[string(it.Kind)+"|"+string(it.Action)]++
 				if it.Action != deploy.ActionSkip {
 					n++
+				}
+				if it.Warning != "" && !seenWarn[it.Warning] {
+					seenWarn[it.Warning] = true
+					warnings = append(warnings, it.Warning)
 				}
 			}
 		}
@@ -494,7 +513,7 @@ func (s *realSync) prepareRun(ctx context.Context, sel []Selection) (RunPreview,
 			bd[hub.BaselineKindGameIni+"|update"] += iniCount
 			n += iniCount
 		}
-		targets = append(targets, RunTargetPreview{ForkID: fid, Items: n, Breakdown: bd})
+		targets = append(targets, RunTargetPreview{ForkID: fid, Items: n, Breakdown: bd, Warnings: warnings})
 	}
 	skipped := []RunSkippedFork{}
 	for fid, reason := range run.skipped {

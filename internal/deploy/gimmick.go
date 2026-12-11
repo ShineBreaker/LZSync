@@ -44,14 +44,15 @@ func gimmickSectionHeaders() []string {
 // 呈现）。
 const gimmickWarningText = "此谱面含 delta gimmick section，经非 delta 端编辑保存会静默丢失 gimmick 数据（R6）；默认仍可同步——官方端只读不编辑则安全，双向回传链路（delta→官方→编辑→回 delta）由本告警阻断"
 
-// markGimmickWarnings 对计划内谱面集动作项做 gimmick 头扫描（BuildPlan
-// 期预演，§6.2 adapter 规则在预览期即跑）：hub 读集 payload 取 .osu
+// MarkGimmickWarnings 对计划内谱面集动作项做 gimmick 头扫描（预演期
+// 显式调用：BuildPlan 与 appsvc 装配后各走一次，§6.2 adapter 规则在
+// 预览期即跑）：hub 读集 payload 取 .osu
 // 文件哈希 → filestore 仓内副本头扫描 → 命中项填 Warning。skip 项不
 // 投放不检测；hub 无该集行时如实放行（执行期现场按「计划与真相源
 // 不符」计数）。仓内缺 .osu 副本时跳过该文件检测——无法检测 ≠ 无
 // gimmick，不产生告警也不阻断预演；缺文件的集在投放期 CopyMissing
 // 自然失败并给全链错误，此处不重复设卡。
-func markGimmickWarnings(ctx context.Context, h *hub.Store, files *filestore.Store, items []PlanItem) error {
+func MarkGimmickWarnings(ctx context.Context, h *hub.Store, files *filestore.Store, items []PlanItem) error {
 	setIdx := map[string][]*PlanItem{}
 	for i := range items {
 		it := &items[i]

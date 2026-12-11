@@ -1041,3 +1041,23 @@ func TestTransactionLifecycle(t *testing.T) {
 		t.Fatalf("关闭失败: %v", err)
 	}
 }
+
+// TestIsFileFormatError S5a 分类回归：格式版本类错误原文命中才归类，
+// 其他打开错误不误判。
+func TestIsFileFormatError(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"格式过新", errors.New(`realmc: Unsupported file format version: 25 (errno=9 path="x")`), true},
+		{"大写 File Format", errors.New("File format mismatch"), true},
+		{"不存在", errors.New("realmc: Unable to open file: no such file"), false},
+		{"权限", errors.New("Permission denied"), false},
+		{"nil", nil, false},
+	} {
+		if got := isFileFormatError(tc.err); got != tc.want {
+			t.Errorf("%s: isFileFormatError(%v) = %v，期望 %v", tc.name, tc.err, got, tc.want)
+		}
+	}
+}

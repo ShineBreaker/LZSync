@@ -430,7 +430,7 @@ func BuildPlan(ctx context.Context, h *hub.Store, target forks.LibraryRef, opts 
 		if opts.Files == nil {
 			return Plan{}, errors.New("deploy: BuildOptions.Files 未配置（谱面集计划需要仓做 gimmick 头扫描，R6）")
 		}
-		if err := markGimmickWarnings(ctx, h, opts.Files, planItems); err != nil {
+		if err := MarkGimmickWarnings(ctx, h, opts.Files, planItems); err != nil {
 			return Plan{}, err
 		}
 	}

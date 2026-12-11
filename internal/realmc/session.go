@@ -4,12 +4,23 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"strings"
 	"unsafe"
 )
 
 // ErrNotFound 表示按名称查找的 class 或 property 不存在。调用方可以把
 // 它与底层读失败区分开，只有明确缺列时才允许自然降级。
 var ErrNotFound = errors.New("realmc: 未找到")
+
+// ErrFileFormatTooNew 表示库文件格式比自带 realm-core 支持的更新（S5a）：
+// 拒绝读写并提示升级 LZSync，绝不用更高版本 core 触碰用户库。
+var ErrFileFormatTooNew = errors.New("realmc: 文件格式版本过新，请先升级 LZSync 后再读写（S5a）")
+
+// isFileFormatError 判定 realm_open 错误是否为文件格式版本类（S5a 分类）。
+// 格式错误原文含 "file format"（禁用自动升级后打开直接以此失败）。
+func isFileFormatError(err error) bool {
+	return err != nil && strings.Contains(strings.ToLower(err.Error()), "file format")
+}
 
 // Realm 是一次 realm_open 的动态会话（realm_t*）。句柄纪律（design §2）：
 // Close = realm_close + realm_release；所有中间句柄（schema/results/object）
@@ -69,6 +80,9 @@ func (l *Library) open(path string, schema unsafe.Pointer, version uint64, mode 
 	}
 	defer l.realmRelease(cfg)
 	l.realmConfigSetPath(cfg, path)
+	// S5a：禁止打开时自动升级文件格式（不可逆）——格式不符直接报错，
+	// 由下方分类提示用户升级 LZSync。
+	l.realmConfigSetDisableFormatUpgrade(cfg, true)
 	l.realmConfigSetSchemaMode(cfg, mode)
 	if schema != nil {
 		// realm.h:641：config 不接管 schema 所有权，open 后仍需我们 release。
@@ -84,7 +98,13 @@ func (l *Library) open(path string, schema unsafe.Pointer, version uint64, mode 
 	l.realmConfigSetScheduler(cfg, sched)
 	h := l.realmOpen(cfg)
 	if h == nil {
-		return nil, fmt.Errorf("realm_open(%s): %w", path, l.lastError())
+		oe := l.lastError()
+		// S5a：文件格式版本过新（禁用自动升级后打开直接失败）——分类为
+		// ErrFileFormatTooNew 并提示升级，原始 realm 错误保留在链上。
+		if isFileFormatError(oe) {
+			return nil, fmt.Errorf("realm_open(%s): %w（%w）", path, oe, ErrFileFormatTooNew)
+		}
+		return nil, fmt.Errorf("realm_open(%s): %w", path, oe)
 	}
 	return &Realm{lib: l, h: h}, nil
 }
