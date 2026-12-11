@@ -389,8 +389,9 @@ func BuildPlan(ctx context.Context, h *hub.Store, target forks.LibraryRef, opts 
 			}
 		case hub.KindScore, hub.KindKeyBinding, hub.KindRulesetSetting, hub.KindModPreset:
 			// 无版本链实体：create（恢复组勾选即拍板）/ conflict（skip，§0-B4）。
-			// D20/D7/规则集可解析性不预演——执行期现场复核是唯一防线（域数据
-			// 待激活态 + 目标库现场才可判定的规则集行）。
+			// D20/D7/规则集可解析性不在这里预演——appsvc 预检与装配已复核
+			// （D20/D7 与执行期共用 compat 的实现），执行期现场复核再兜底
+			// （市场规则集名录动态，只有目标库现场才能判定）。
 			summary := ri.Summary
 			if summary == "" {
 				summary = hashPrefix(ri.ContentKey) + "…"

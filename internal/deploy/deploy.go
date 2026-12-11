@@ -595,7 +595,7 @@ func (r *Runner) runBatch(ctx context.Context, realm *realmc.Realm, targetFork s
 					return nil, nil, nil, fmt.Errorf("批内项 %s: 决定值载荷解码: %w", item.ContentKey, err)
 				}
 			} else {
-				// D20 枚举域交集需要源端身份：origin_fork 随 Load 返回。
+				// D20 动作号判定需要源端身份：origin_fork 随 Load 返回。
 				var origin hub.Origin
 				var ok bool
 				var err error

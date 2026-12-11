@@ -150,7 +150,7 @@ func TestM3CombinedRoundtrip(t *testing.T) {
 		appliedKinds[ap.Kind]++
 	}
 	// 键位 4 行落地：SettingsSeed 的全局 ActionInt=100 越源端 delta 枚举
-	// 域 [0,99) 被 D20 拒（官方代新增、delta 基线无此枚举，域数据见
+	// 域 [0,99) 被 D20 拒（官方代新增、delta 基线无此成员，枚举表见
 	// ForkProfile.KeyBindingAction）。
 	for kind, want := range map[hub.EntityKind]int{
 		hub.KindBeatmapSet: 2, hub.KindCollection: 1,
@@ -169,8 +169,8 @@ func TestM3CombinedRoundtrip(t *testing.T) {
 	if got := deploySkip(report, "含目标端不认识的 mod \"EZX\""); got != 1 {
 		t.Errorf("D7 名录外 mod 预设跳过 = %d，期望 1", got)
 	}
-	// 键位 D20（ActionInt 枚举域交集过滤，§7-M3-3）：全局 ActionInt=100
-	// 超出源端 delta 枚举域——越域跳过且不落地。
+	// 键位 D20（动作号两端同值同名判定，§7-M3-3）：全局 ActionInt=100
+	// 超出源端 delta 的枚举域——越域跳过且不落地。
 	if got := deploySkip(report, "D20 越域跳过"); got != 1 {
 		t.Errorf("键位 D20 越域跳过 = %d，期望 1（Skipped=%+v）", got, report.Skipped)
 	}

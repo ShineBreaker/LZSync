@@ -43,16 +43,15 @@ type apiMod struct {
 	Acronym string `json:"acronym"`
 }
 
-// ---- 键位 ActionInt 枚举域（D20，§5.4） ----
+// ---- 键位动作号两端同值同名判定（D20，§5.4） ----
 
-// keyBindingActionAllowed D20：键位行投放前按源端（origin_fork）与目标
-// 端的枚举域交集过滤，越域跳过（宁少勿错——高版本端的新增动作在低版本
-// 端可能指向错误动作或越界，fork-comparison D20：官方 2026-07/08 后新增
-// 22 个尾部键位〔含 EditorSelectTool 等 13 编辑器键位〕、delta 基线全缺）。
-// 域数据落 ForkProfile.KeyBindingAction（四端 2026-10-25 实测取样，见该
-// 字段注释）；任一端域未取样（0）或 fork 未注册 → 放行（交集不可判定；
-// 结构一致（C10）下放行不产生坏库，仅语义可能错位）。ActionInt 为负
-// 恒拒（枚举值域非负，负值是坏数据）。
+// keyBindingActionAllowed D20：键位行投放前核对 ActionInt 在源端与目标端
+// 是不是同一个动作——两端枚举在该值上的成员名相同才放行。成员总数相同
+// 不代表编号对应（g0v0 的 GlobalAction 自值 13 起整体比官方大 1；delta 是
+// 官方的前缀子集，尾部新增全缺，fork-comparison D20）。
+// 枚举成员名表落 ForkProfile.KeyBindingAction（四端 2026-12-11 逐成员核对，
+// 见该字段注释）；任一端未取样或 fork 未注册 → 放行（不可判定）。
+// ActionInt 为负恒拒（枚举值域非负，负值是坏数据）。
 func keyBindingActionAllowed(originFork, targetFork string, kb hub.KeyBinding) (bool, string) {
 	if kb.ActionInt < 0 {
 		return false, fmt.Sprintf("键位 ActionInt=%d 为负（枚举值域非负，坏数据）", kb.ActionInt)
@@ -62,19 +61,18 @@ func keyBindingActionAllowed(originFork, targetFork string, kb hub.KeyBinding) (
 	if !srcOK || !dstOK {
 		return true, ""
 	}
-	domainMax := func(d forks.KeyBindingActionDomain) int {
-		if kb.RulesetName == nil {
-			return d.GlobalMax
-		}
-		return d.RulesetMax
-	}
-	if m := domainMax(src.KeyBindingAction); m > 0 && kb.ActionInt >= m {
-		return false, fmt.Sprintf("键位 ActionInt=%d 超出源端 %s 枚举域 [0,%d)（D20 越域跳过）",
-			kb.ActionInt, originFork, m)
-	}
-	if m := domainMax(dst.KeyBindingAction); m > 0 && kb.ActionInt >= m {
-		return false, fmt.Sprintf("键位 ActionInt=%d 超出目标端 %s 枚举域 [0,%d)（D20 越域跳过）",
-			kb.ActionInt, targetFork, m)
+	srcName, srcSampled := src.KeyBindingActionName(kb.RulesetName, kb.ActionInt)
+	dstName, dstSampled := dst.KeyBindingActionName(kb.RulesetName, kb.ActionInt)
+	switch {
+	case srcSampled && srcName == "":
+		return false, fmt.Sprintf("键位 ActionInt=%d 超出源端 %s 枚举域（D20 越域跳过）",
+			kb.ActionInt, originFork)
+	case dstSampled && dstName == "":
+		return false, fmt.Sprintf("键位 ActionInt=%d 超出目标端 %s 枚举域（D20 越域跳过）",
+			kb.ActionInt, targetFork)
+	case srcSampled && dstSampled && srcName != dstName:
+		return false, fmt.Sprintf("键位 ActionInt=%d 在 %s 是 %s、在 %s 是 %s，不是同一动作（D20 编号错位跳过）",
+			kb.ActionInt, originFork, srcName, targetFork, dstName)
 	}
 	return true, ""
 }
@@ -298,9 +296,9 @@ func adaptModPresetForIntersection(mp hub.ModPreset, targetFork string, peers []
 	return ""
 }
 
-// keyBindingActionAllowedIntersection 键位的交集判定：源端×目标端枚举域
-// 交集之外，再逐 peer 检查其枚举域（D20 域数据的交集面）；任一端越域 →
-// 跳过（peer 拒绝加前缀）。
+// keyBindingActionAllowedIntersection 键位的交集判定：源端×目标端之外，再
+// 逐 peer 检查（D20 同值同名判定的交集面）；任一端不接受 → 跳过（peer
+// 拒绝加前缀）。
 func keyBindingActionAllowedIntersection(originFork, targetFork string, peers []string, kb hub.KeyBinding) (bool, string) {
 	if ok, reject := keyBindingActionAllowed(originFork, targetFork, kb); !ok {
 		return false, reject
@@ -398,8 +396,9 @@ func ModPresetIntersectionReject(mp hub.ModPreset, peers []string) string {
 	return ""
 }
 
-// KeyBindingIntersectionReject 键位对全部目标端的枚举域预检（D20）：
-// originFork 是裁决决定值的来源端；ActionInt 为负恒拒（坏数据不加前缀）。
+// KeyBindingIntersectionReject 键位对全部目标端的动作号预检（D20：每个
+// 目标端上都必须与来源端是同一个动作）：originFork 是裁决决定值的来源端；
+// ActionInt 为负恒拒（坏数据不加前缀）。
 func KeyBindingIntersectionReject(originFork string, peers []string, kb hub.KeyBinding) string {
 	if kb.ActionInt < 0 {
 		return fmt.Sprintf("键位 ActionInt=%d 为负（枚举值域非负，坏数据）", kb.ActionInt)

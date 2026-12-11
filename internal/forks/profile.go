@@ -94,9 +94,9 @@ type ForkProfile struct {
 	// fork-delta §5.1）。非空 = 含该头的谱面集流出本端生态时逐集告警
 	//（R6：官方编辑器重新保存会静默丢弃该节）。空 = 无此机制。
 	GimmickSectionHeaders []string
-	// KeyBindingAction 键位 ActionInt 枚举域上界（D20：高版本端新增键位
-	// 的 ActionInt 在低版本端可能指向错误动作——投放按两端枚举域交集
-	// 过滤，compat.keyBindingActionAllowed 消费）。
+	// KeyBindingAction 键位 ActionInt 枚举的逐值成员名（D20：各端枚举随
+	// 版本演进，成员总数相同也不保证编号对应——投放只在两端同值同名时
+	// 放行，compat.keyBindingActionAllowed 消费）。
 	KeyBindingAction KeyBindingActionDomain
 	// MarketRulesetMinOnlineID 规则集市场的 OnlineID 下界（g0v0：服务端
 	// 市场第三方规则集 OnlineID >= 10 落库，fork-g0v0 §2.1）。> 0 时指向
@@ -218,27 +218,127 @@ var officialStatisticsKeys = []string{
 	"ignore_hit", "ignore_miss",
 }
 
-// KeyBindingActionDomain 键位 ActionInt 枚举域上界（D20 数据面，deploy
-// 侧 compat 消费）：GlobalAction 与各规则集 Action 枚举的值域上界
-// （开区间 [0, max)）。枚举值域非负；官方 2026 编辑器重构给规则集
-// Action 枚举加了 Editor*=10000 起的显式段（Osu/Taiko/Catch/Mania
-// Action 均含），上界取两段总最大值+1——段间空隙值两端均无对应动作，
-// 放行无害。各端数值 2026-10-25 实测取样（上游源码枚举成员计数，含
-// 显式赋值段；GlobalActionContainer.cs + 各规则集 *InputManager.cs，
-// Ez 另有 BMSAction.cs 16 成员不达上界）：
-//   - lazer master c752ffb（2026-10-24）/ g0v0 v2@691c28e（2026-10-22）/
-//     ez2lazer tag 2026.1023.0-ez2lazer@9190e03（2026-10-23）：三端键位
-//     枚举完全一致——GlobalAction 121 成员（0..120）；规则集 Action
-//     最大 OsuAction 10005（EditorToggleDistanceSnap）。
-//   - delta master b50ac1d（2026-10-03，基线 Framework 2026.731.0，
-//     fork-delta §5.5）：GlobalAction 99 成员（0..98——官方尾部 22 个
-//     新增〔EditorSelectTool 等 13 编辑器键位 + EditorSeek 系列〕全
-//     缺，纯前缀子集）；规则集 Action 无 Editor* 段（最大 ManiaAction 19）。
+// officialGlobalActions 官方 GlobalAction 成员名（lazer master c752ffb，
+// 下标即枚举值，0..120）。
+var officialGlobalActions = []string{
+	"ToggleChat", "ToggleSocial", "ResetInputSettings", "ToggleToolbar", "ToggleSettings", "ToggleBeatmapListing",
+	"IncreaseVolume", "DecreaseVolume", "ToggleMute", "SkipCutscene", "QuickRetry", "TakeScreenshot",
+	"ToggleGameplayMouseButtons", "Back", "IncreaseScrollSpeed", "DecreaseScrollSpeed", "Select", "QuickExit",
+	"MusicNext", "MusicPrev", "MusicPlay", "ToggleNowPlaying", "SelectPrevious", "SelectNext",
+	"Home", "ToggleNotifications", "PauseGameplay", "EditorSetupMode", "EditorComposeMode", "EditorDesignMode",
+	"EditorTimingMode", "HoldForHUD", "RandomSkin", "TogglePauseReplay", "ToggleInGameInterface", "ToggleModSelection",
+	"SelectNextRandom", "SelectPreviousRandom", "ToggleBeatmapOptions", "EditorVerifyMode", "EditorNudgeLeft", "EditorNudgeRight",
+	"ToggleSkinEditor", "PreviousVolumeMeter", "NextVolumeMeter", "SeekReplayForward", "SeekReplayBackward", "ToggleChatFocus",
+	"EditorCycleGridSpacing", "EditorTestGameplay", "EditorFlipHorizontally", "EditorFlipVertically", "EditorIncreaseDistanceSpacing", "EditorDecreaseDistanceSpacing",
+	"ActivatePreviousSet", "ActivateNextSet", "DeselectAllMods", "EditorTapForBPM", "ToggleFPSDisplay", "ToggleProfile",
+	"EditorCloneSelection", "EditorCyclePreviousBeatSnapDivisor", "EditorCycleNextBeatSnapDivisor", "SaveReplay", "ExportReplay", "ToggleReplaySettings",
+	"ToggleInGameLeaderboard", "EditorToggleRotateControl", "IncreaseOffset", "DecreaseOffset", "StepReplayForward", "StepReplayBackward",
+	"IncreaseModSpeed", "DecreaseModSpeed", "EditorToggleScaleControl", "EditorTestPlayToggleAutoplay", "EditorTestPlayToggleQuickPause", "EditorTestPlayQuickExitToInitialTime",
+	"EditorTestPlayQuickExitToCurrentTime", "EditorSeekToPreviousHitObject", "EditorSeekToNextHitObject", "EditorSeekToPreviousSamplePoint", "EditorSeekToNextSamplePoint", "EditorCycleGridType",
+	"EditorAddBookmark", "EditorRemoveClosestBookmark", "EditorSeekToPreviousBookmark", "EditorSeekToNextBookmark", "AbsoluteScrollSongList", "EditorToggleMoveControl",
+	"EditorDiscardUnsavedChanges", "ExpandPreviousGroup", "ExpandNextGroup", "ToggleCurrentGroup", "PreviousSkin", "NextSkin",
+	"EditorSubmitBeatmap", "EditorEditExternally", "FastForwardReplay", "EditorSelectTool", "EditorToggleNewCombo", "EditorToggleWhistleSound",
+	"EditorToggleFinishSound", "EditorToggleClapSound", "EditorToggleNormalAutoBank", "EditorToggleNormalNormalBank", "EditorToggleNormalSoftBank", "EditorToggleNormalDrumBank",
+	"EditorToggleAdditionAutoBank", "EditorToggleAdditionNormalBank", "EditorToggleAdditionSoftBank", "EditorToggleAdditionDrumBank", "EditorSeekBackwards", "EditorSeekForwards",
+	"EditorSeekToPreviousTimingPoint", "EditorSeekToNextTimingPoint", "EditorSeekToStart", "EditorPlayFromStart", "EditorTogglePause", "EditorSeekToEnd",
+	"TakeAndUploadScreeshot",
+}
+
+// officialRulesetActions 官方各规则集 Action 枚举成员名（键 = 枚举值）。外层
+// 键即 realm KeyBinding.RulesetName 列的值。官方 2026 编辑器重构给四个规则
+// 集加了 Editor*=10000 起的显式段，其前的空隙没有成员。
+var officialRulesetActions = map[string]map[int]string{
+	"osu": {
+		0: "LeftButton", 1: "RightButton", 2: "Smoke", 10000: "EditorHitCircleTool",
+		10001: "EditorSliderTool", 10002: "EditorSpinnerTool", 10003: "EditorGridFromPointsTool", 10004: "EditorToggleGridSnap",
+		10005: "EditorToggleDistanceSnap",
+	},
+	"taiko": {
+		0: "LeftRim", 1: "LeftCentre", 2: "RightCentre", 3: "RightRim",
+		10000: "EditorHitTool", 10001: "EditorDrumRollTool", 10002: "EditorSwellTool",
+	},
+	"fruits": {
+		0: "MoveLeft", 1: "MoveRight", 2: "Dash", 10000: "EditorFruitTool",
+		10001: "EditorJuiceStreamTool", 10002: "EditorBananaShowerTool", 10003: "EditorToggleDistanceSnap",
+	},
+	"mania": {
+		0: "Key1", 1: "Key2", 2: "Key3", 3: "Key4",
+		4: "Key5", 5: "Key6", 6: "Key7", 7: "Key8",
+		8: "Key9", 9: "Key10", 10: "Key11", 11: "Key12",
+		12: "Key13", 13: "Key14", 14: "Key15", 15: "Key16",
+		16: "Key17", 17: "Key18", 18: "Key19", 19: "Key20",
+		10000: "EditorNoteTool", 10001: "EditorHoldNoteTool",
+	},
+}
+
+// g0v0GlobalActions g0v0 的 GlobalAction：TakeAndUploadScreeshot 插在
+// TakeScreenshot 之后（值 12），官方的 12..119 因此顺延到 13..120（官方把
+// 它放在末尾 120）。末尾另有 g0v0 独有的 ToggleVideoRecording 与
+// ToggleLiveStreaming。
+var g0v0GlobalActions = func() []string {
+	out := append(append([]string(nil), officialGlobalActions[:12]...), "TakeAndUploadScreeshot")
+	out = append(out, officialGlobalActions[12:120]...)
+	return append(out, "ToggleVideoRecording", "ToggleLiveStreaming")
+}()
+
+// deltaRulesetActions delta 的规则集 Action 枚举：官方去掉 Editor* 显式段。
+var deltaRulesetActions = func() map[string]map[int]string {
+	out := make(map[string]map[int]string, len(officialRulesetActions))
+	for name, actions := range officialRulesetActions {
+		sub := make(map[int]string, len(actions))
+		for v, n := range actions {
+			if v < 10000 {
+				sub[v] = n
+			}
+		}
+		out[name] = sub
+	}
+	return out
+}()
+
+// KeyBindingActionDomain 键位 ActionInt 枚举的逐值成员名（D20 数据面，
+// deploy 侧 compat.keyBindingActionAllowed 消费）。跨端同步只放行两端同值
+// 同名的动作——成员总数相同不代表编号对应：g0v0 的 GlobalAction 在值 12 处
+// 多一个成员，13 起整体比官方大 1。此前按「成员计数」登记值域上界并认定
+// 三端一致，2026-12-08 因此把 lazer 的全局键位按编号原样写进 g0v0，93 个
+// 全局动作挂到了相邻的功能上。
 //
-// 0 = 该端未取样（交集不可判定，投放侧放行）。
+// 各端数值 2026-12-11 逐成员核对（上游源码 GlobalActionContainer.cs 与各
+// 规则集 *InputManager.cs，摘录见 fork-comparison D20）。枚举表是静态数据：
+// 上游在枚举中间增删成员后须按同样的方法重新对照，否则同值异名会重新放行。
+//   - lazer master c752ffb（2026-10-24，与 2026-12-11 master 一致）与
+//     ez2lazer 2026.1023.0-ez2lazer@9190e03（与 2026-12-11 master 一致）：
+//     全局与四个规则集逐值同名。
+//   - g0v0 v2@500a0cf（2026-12-11；调研基线 691c28e 的前 121 个成员与之相同）：
+//     规则集与官方逐值同名，全局见 g0v0GlobalActions。
+//   - delta master b50ac1d（2026-10-03，基线 Framework 2026.731.0）：全局是
+//     官方前缀 0..98（尾部 22 个新增全缺，fork-delta §5.5），规则集无
+//     Editor* 段——都是真前缀子集，域内同值同名。
 type KeyBindingActionDomain struct {
-	GlobalMax  int // 全局键位（RulesetName=null）的 GlobalAction 值域上界
-	RulesetMax int // 规则集键位 Action 值域上界（各规则集共享一个保守上界）
+	Global   []string                  // GlobalAction 成员名，下标即枚举值（RulesetName 为空的全局键位）
+	Rulesets map[string]map[int]string // 规则集名 → Action 枚举成员名（键 = 枚举值）
+}
+
+// KeyBindingActionName 该端 ActionInt 对应的枚举成员名。全局键位的
+// RulesetName 是 null，空串同样按全局查表（不当作未取样放行）。sampled =
+// false 表示该端这类键位未取样（表为空，或规则集名不在表里——如 fork 专有
+// 规则集），交集不可判定；sampled = true 而 name 为空表示该值在枚举里没有
+// 成员（越域，或显式段之间的空隙）。
+func (p ForkProfile) KeyBindingActionName(rulesetName *string, actionInt int) (name string, sampled bool) {
+	if rulesetName == nil || *rulesetName == "" {
+		if len(p.KeyBindingAction.Global) == 0 {
+			return "", false
+		}
+		if actionInt < 0 || actionInt >= len(p.KeyBindingAction.Global) {
+			return "", true
+		}
+		return p.KeyBindingAction.Global[actionInt], true
+	}
+	actions := p.KeyBindingAction.Rulesets[*rulesetName]
+	if len(actions) == 0 {
+		return "", false
+	}
+	return actions[actionInt], true
 }
 
 var profiles = []ForkProfile{
@@ -254,10 +354,9 @@ var profiles = []ForkProfile{
 		// 目标端兼容基线（§5.4 adapter 输入）：官方 mod/HitResult 名录。
 		ModAcronyms:    officialModAcronyms,
 		StatisticsKeys: officialStatisticsKeys,
-		// 键位枚举域（D20，2026-10-25 实测取样，见 KeyBindingActionDomain）：
-		// GlobalAction 121 成员（0..120）；规则集 Action 含 Editor*=10000
-		// 显式段（最大 OsuAction 10005）。
-		KeyBindingAction: KeyBindingActionDomain{GlobalMax: 121, RulesetMax: 10006},
+		// 键位动作枚举（D20，2026-12-11 逐成员核对，见 KeyBindingActionDomain）：
+		// 与官方基线逐值同名。
+		KeyBindingAction: KeyBindingActionDomain{Global: officialGlobalActions, Rulesets: officialRulesetActions},
 		IniFileNames:     []string{"game.ini"},
 		IniKeys:          IniKeyPolicy{Locked: lockedIniKeys},
 	},
@@ -276,11 +375,10 @@ var profiles = []ForkProfile{
 		StatisticsKeys: officialStatisticsKeys,
 		// 专有 .osu section 头（fork-delta §5.1）：R6 告警的数据锚。
 		GimmickSectionHeaders: []string{"[BeatmapSectionGimmicks]", "[BeatmapHitObjectGimmicks]"},
-		// 键位枚举域（D20，2026-10-25 实测取样，见 KeyBindingActionDomain）：
-		// 基线 Framework 2026.731.0——GlobalAction 99 成员（0..98，官方
-		// 尾部 22 个新增全缺，§5.5）；规则集 Action 无 Editor* 段（最大
-		// ManiaAction 19）。
-		KeyBindingAction: KeyBindingActionDomain{GlobalMax: 99, RulesetMax: 20},
+		// 键位动作枚举（D20，2026-12-11 逐成员核对，见 KeyBindingActionDomain）：
+		// 基线 Framework 2026.731.0——全局是官方前缀 0..98（尾部 22 个新增
+		// 全缺，§5.5），规则集无 Editor* 段。
+		KeyBindingAction: KeyBindingActionDomain{Global: officialGlobalActions[:99], Rulesets: deltaRulesetActions},
 		IniFileNames:     []string{"game.ini", "game.dev.ini"},
 		IniKeys: IniKeyPolicy{
 			Own: []string{ // fork 新增 6 键（fork-delta §3.1，官方不识别）
@@ -357,10 +455,8 @@ var profiles = []ForkProfile{
 		// Ez 继承官方 mod 体系（专有 mod acronym 未取得调研数据）。
 		ModAcronyms:    officialModAcronyms,
 		StatisticsKeys: officialStatisticsKeys,
-		// 键位枚举域（D20，2026-10-25 实测取样，见 KeyBindingActionDomain）：
-		// tag 2026.1023.0 与官方代完全一致——GlobalAction 121 成员
-		//（0..120）；规则集 Action 含 Editor* 段（最大 10005）。
-		KeyBindingAction: KeyBindingActionDomain{GlobalMax: 121, RulesetMax: 10006},
+		// 键位动作枚举（D20，2026-12-11 逐成员核对）：与官方逐值同名。
+		KeyBindingAction: KeyBindingActionDomain{Global: officialGlobalActions, Rulesets: officialRulesetActions},
 		IniFileNames:     []string{"Ez2game.ini", "game.ini"},
 		IniKeys:          IniKeyPolicy{Locked: lockedIniKeys}, // OsuSetting 枚举与官方一致（fork-ez2lazer §3.1）
 	},
@@ -407,10 +503,9 @@ var profiles = []ForkProfile{
 		//（RX/AP 是内存概念不落库——APIMods 为 [Ignored] 属性，D9）。
 		ModAcronyms:    officialModAcronyms,
 		StatisticsKeys: officialStatisticsKeys,
-		// 键位枚举域（D20，2026-10-25 实测取样，见 KeyBindingActionDomain）：
-		// v2@691c28e 与官方代完全一致——GlobalAction 121 成员（0..120）；
-		// 规则集 Action 含 Editor* 段（最大 10005）。
-		KeyBindingAction: KeyBindingActionDomain{GlobalMax: 121, RulesetMax: 10006},
+		// 键位动作枚举（D20，2026-12-11 逐成员核对，见 g0v0GlobalActions）：
+		// 规则集与官方逐值同名；GlobalAction 自值 12 起与官方编号错位一格。
+		KeyBindingAction: KeyBindingActionDomain{Global: g0v0GlobalActions, Rulesets: officialRulesetActions},
 		IniFileNames:     []string{"game.ini"},
 		IniKeys: IniKeyPolicy{
 			Own: []string{ // fork 新增 11 键（fork-g0v0 §3）
@@ -428,7 +523,7 @@ var profiles = []ForkProfile{
 	},
 }
 
-// All 返回全部已注册 Profile（四端：lazer / delta / ez2lazer / g0v0）。
+// All 返回全部已注册 Profile（四个 lazer fork + stable 旧版端）。
 // 返回切片是注册表的拷贝，调用方改写不影响注册表。
 func All() []ForkProfile {
 	out := make([]ForkProfile, len(profiles))

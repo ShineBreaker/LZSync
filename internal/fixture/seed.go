@@ -497,7 +497,7 @@ func SettingsSeed() (Seed, error) {
 			{Guid: "3f8b7a10-0001-4a01-9001-000000000001", RulesetName: "", Variant: nil,
 				ActionInt: 100, KeyCombination: "Ctrl,Shift+Z"}, // 全局键位（null 键段）
 			{Guid: "3f8b7a10-0002-4a01-9001-000000000002", RulesetName: "osu", Variant: nil,
-				ActionInt: 7, KeyCombination: "Z"},
+				ActionInt: 2, KeyCombination: "Z"}, // Smoke：四端同号同名的规则集动作
 			{Guid: "3f8b7a10-0003-4a01-9001-000000000003", RulesetName: "mania", Variant: &mania4,
 				ActionInt: 12, KeyCombination: "F"},
 			{Guid: "3f8b7a10-0004-4a01-9001-000000000004", RulesetName: "mania", Variant: &mania7,

@@ -399,8 +399,8 @@ func TestCollectM3SettingsEntities(t *testing.T) {
 	wantKB := map[string]hub.KeyBinding{
 		hub.KeyBindingContentKey(nil, nil, 100, "Ctrl,Shift+Z"): {
 			ID: guidNorm(seed.KeyBindings[0].Guid), ActionInt: 100, KeyCombination: "Ctrl,Shift+Z"},
-		hub.KeyBindingContentKey(&osuName, nil, 7, "Z"): {
-			ID: guidNorm(seed.KeyBindings[1].Guid), RulesetName: &osuName, ActionInt: 7, KeyCombination: "Z"},
+		hub.KeyBindingContentKey(&osuName, nil, 2, "Z"): {
+			ID: guidNorm(seed.KeyBindings[1].Guid), RulesetName: &osuName, ActionInt: 2, KeyCombination: "Z"},
 		hub.KeyBindingContentKey(&maniaName, &mania4, 12, "F"): {
 			ID: guidNorm(seed.KeyBindings[2].Guid), RulesetName: &maniaName, Variant: &mania4,
 			ActionInt: 12, KeyCombination: "F"},

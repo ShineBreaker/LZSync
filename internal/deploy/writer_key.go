@@ -8,9 +8,9 @@ package deploy
 //     全局键位/无变体），null 值无法走 FindFirstByString 的单列查询——
 //     全表扫定位首键匹配行，匹配行的全部处理在 ForEach 回调内完成
 //     （realmc 契约：句柄仅回调内有效，session.go），哨兵错误中断迭代；
-//   - D20：ActionInt 按源端（origin_fork）与目标端枚举域交集过滤，越域
-//     跳过计数（compat.keyBindingActionAllowed）；RulesetName 是字符串列
-//     无需解析（§4.2），fork 专有规则集的键位行随行带走；
+//   - D20：ActionInt 须在源端（origin_fork）与目标端是同一个动作（枚举
+//     成员同名），否则跳过计数（compat.keyBindingActionAllowed）；RulesetName
+//     是字符串列无需解析（§4.2），fork 专有规则集的键位行随行带走；
 //   - 键位表无软删列（lazer-baseline §2.12），无 HB2 复活防线面；
 //     KeyCombination 入身份后非 Guid 列全部是身份段，就地更新无写面
 //     （同键行 = 内容完全确定的行）。
@@ -64,8 +64,8 @@ func prepareKeyBindingWriter(r *realmc.Realm) (*keyBindingWriter, error) {
 }
 
 // exec 执行单个键位计划项（§3.3 执行期现场复核 + D20 过滤 + 写入）。
-// originFork/ targetFork 驱动枚举域交集判定（origin_fork 面与目标端）；
-// peers 是全局交集端清单（§0-B3/G6：任一目标端的枚举域越界即不落地）。
+// originFork/ targetFork 驱动同号同名判定（origin_fork 面与目标端）；
+// peers 是全局交集端清单（§0-B3/G6：任一目标端不认这个动作号即不落地）。
 func (w *keyBindingWriter) exec(kb hub.KeyBinding, originFork, targetFork string, peers []string, action Action) (applied, skipStat, string, error) {
 	if w.absent {
 		return applied{}, skipStat{reason: w.absentWhy, count: 1}, "", nil

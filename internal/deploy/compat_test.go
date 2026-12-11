@@ -383,8 +383,8 @@ func TestAdaptModPresetForIntersection(t *testing.T) {
 	}
 }
 
-// TestKeyBindingActionAllowedIntersection 键位交集：ActionInt 超出任一
-// 目标端枚举域即拒。delta 的 GlobalAction 值域上界 99（D20 实测）——
+// TestKeyBindingActionAllowedIntersection 键位交集：ActionInt 被任一目标端
+// 拒绝即拒。delta 的 GlobalAction 是官方前缀 0..98（D20 逐成员核对）——
 // ActionInt=100 的全局键位过 lazer 目标端、被 delta peer 拒。
 func TestKeyBindingActionAllowedIntersection(t *testing.T) {
 	kb := hub.KeyBinding{ActionInt: 100, KeyCombination: "Ctrl+K"} // 全局键位
@@ -393,12 +393,12 @@ func TestKeyBindingActionAllowedIntersection(t *testing.T) {
 	}
 	ok, reason := keyBindingActionAllowedIntersection("lazer", "lazer", []string{"lazer", "delta"}, kb)
 	if ok {
-		t.Fatal("ActionInt=100 越出 delta 枚举域（GlobalMax=99），应被交集拒绝")
+		t.Fatal("ActionInt=100 越出 delta 枚举域（全局只有 0..98），应被交集拒绝")
 	}
 	if !strings.HasPrefix(reason, IntersectionRejectPrefix) || !strings.Contains(reason, "delta") {
 		t.Errorf("交集拒绝原因 = %q，期望前缀 + 点名 delta", reason)
 	}
-	// 目标端自身域内但源端域外（ActionInt=200 超 lazer GlobalMax=121）→
+	// 目标端自身域内但源端域外（ActionInt=200 越出 lazer GlobalAction 0..120）→
 	// 不加前缀（源端/目标端判定走原原因文本）。
 	kb2 := hub.KeyBinding{ActionInt: 200, KeyCombination: "Ctrl+K"}
 	if ok, r := keyBindingActionAllowedIntersection("lazer", "lazer", []string{"lazer", "delta"}, kb2); ok {

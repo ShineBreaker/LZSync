@@ -967,11 +967,11 @@ func TestAssembleLegacyForkGetsNoPlanWithoutCarrier(t *testing.T) {
 	}
 	rn := "osu"
 	variant := 0
-	kbPayload := `{"ID":"g","RulesetName":"osu","Variant":0,"ActionInt":10,"KeyCombination":"A"}`
+	kbPayload := `{"ID":"g","RulesetName":"osu","Variant":0,"ActionInt":0,"KeyCombination":"A"}`
 	mpPayload := `{"ID":"m","RulesetShortName":"osu","Name":"P","Description":"d","ModsJson":""}`
 	units := map[unitKey]*unitRow{
 		{string(hub.KindScore), "d1|r1", ""}: {cur: map[string]unitVal{"lazer": {fp: "held"}}},
-		{string(hub.KindKeyBinding), hub.KeyBindingIdentityKey(&rn, &variant, 10), ""}: {
+		{string(hub.KindKeyBinding), hub.KeyBindingIdentityKey(&rn, &variant, 0), ""}: {
 			cur: map[string]unitVal{"lazer": {fp: `["A"]`, payload: kbPayload}},
 		},
 		{string(hub.KindModPreset), `["osu","P"]`, ""}: {

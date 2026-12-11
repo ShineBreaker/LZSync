@@ -1,7 +1,7 @@
 package deploy
 
 // M3 设置类投放验收（design.md §5.1-M3 / §5.4 / §7-M3-3）：键位（D20
-// 枚举域交集过滤的注入态分支 + 可空键段全形态落地 + 重续）、规则集设置
+// 同值同名判定的注入态分支 + 可空键段全形态落地 + 重续）、规则集设置
 //（fork 专有规则集不可解析跳过）、ModPreset（Ruleset 三态解析 + D7 mod
 // 白名单 + 软删防复活）逐分支断言计数与人话原因；批模型三类并组。
 // librealm 缺失时显式 SKIP（§8.1 补充门：不得静默绿）。
@@ -238,12 +238,12 @@ func TestDeploySettingsFullChain(t *testing.T) {
 	_ = ctx
 }
 
-// TestDeployKeyBindingActionDomainFilter D20 枚举域交集过滤（四端真数据：
-// ForkProfile.KeyBindingAction，2026-10-25 上游实测取样——lazer/g0v0/
-// ez2lazer 键位枚举完全一致〔GlobalAction 0..120；规则集 Action 含
-// Editor*=10000 显式段，最大 OsuAction 10005〕，delta 基线〔Framework
-// 2026.731.0〕全面落后〔GlobalAction 0..98、规则集无 Editor* 段〕），
-// 交集过滤以 delta↔官方代双向验证。
+// TestDeployKeyBindingActionDomainFilter D20 动作号跨端语义核对（四端真
+// 数据：ForkProfile.KeyBindingAction，2026-12-11 上游逐成员核对——键位
+// 只在两端同值同名时放行）：delta 是官方的前缀子集〔全局 0..98，规则集无
+// Editor* 段〕；Ez2Lazer 与官方逐值同名；g0v0 的规则集与官方逐值同名，
+// GlobalAction 自值 12 起编号错位〔12 是 TakeAndUploadScreeshot、官方在
+// 末尾 120；13 起整体大 1〕。
 func TestDeployKeyBindingActionDomainFilter(t *testing.T) {
 	kbOf := func(action int, ruleset string) hub.KeyBinding {
 		out := hub.KeyBinding{ActionInt: action, KeyCombination: "Z"}
@@ -259,20 +259,30 @@ func TestDeployKeyBindingActionDomainFilter(t *testing.T) {
 		target string
 		kb     hub.KeyBinding
 		want   bool
+		reject string // 拒绝时应含的原因片段（want=true 时忽略）
 	}{
-		// delta→官方代：delta 是官方的前缀子集，域内值全部放行。
-		{"delta 全局边界 98 放行", "delta", "lazer", kbOf(98, ""), true},
-		{"delta 规则集边界 19 放行", "delta", "lazer", kbOf(19, "mania"), true},
-		// 官方代→delta：官方尾部新增（delta 无此枚举）越目标域拒。
-		{"官方全局 99 越目标端 delta 域拒", "lazer", "delta", kbOf(99, ""), false},
-		{"官方全局 120 越目标端 delta 域拒", "lazer", "delta", kbOf(120, ""), false},
-		{"官方规则集 Editor 段 10000 越 delta 域拒", "lazer", "delta", kbOf(10000, "osu"), false},
-		// 官方代同代（lazer/g0v0/ez 互投）：全域放行（含 Editor* 段）。
-		{"官方代全局 120 同代放行", "lazer", "g0v0", kbOf(120, ""), true},
-		{"官方代 Editor 段 10005 同代放行", "ez2lazer", "lazer", kbOf(10005, "osu"), true},
+		// delta→官方：delta 是官方的前缀子集，域内值同值同名，全部放行。
+		{"delta 全局边界 98 放行", "delta", "lazer", kbOf(98, ""), true, ""},
+		{"delta 规则集边界 19 放行", "delta", "lazer", kbOf(19, "mania"), true, ""},
+		// 官方→delta：官方尾部新增（delta 无此枚举）越目标端域拒。
+		{"官方全局 99 越目标端 delta 域拒", "lazer", "delta", kbOf(99, ""), false, "越域"},
+		{"官方全局 120 越目标端 delta 域拒", "lazer", "delta", kbOf(120, ""), false, "越域"},
+		{"官方规则集 Editor 段 10000 越 delta 域拒", "lazer", "delta", kbOf(10000, "osu"), false, "越域"},
+		// 官方 ↔ Ez2Lazer：全局与规则集逐值同名，全域放行（含 Editor* 段）。
+		{"官方全局 120 到 ez2lazer 同名放行", "lazer", "ez2lazer", kbOf(120, ""), true, ""},
+		{"官方 Editor 段 10005 到 ez2lazer 同名放行", "ez2lazer", "lazer", kbOf(10005, "osu"), true, ""},
+		// 官方 ↔ g0v0：规则集逐值同名放行；GlobalAction 只有 0..11 同值同名，
+		// 成员总数相同（121）不代表编号对应。
+		{"官方到 g0v0 全局 11 同名放行", "lazer", "g0v0", kbOf(11, ""), true, ""},
+		{"官方到 g0v0 全局 12 编号错位拒", "lazer", "g0v0", kbOf(12, ""), false, "不是同一动作"},
+		{"官方到 g0v0 全局 13 编号错位拒", "lazer", "g0v0", kbOf(13, ""), false, "不是同一动作"},
+		{"官方到 g0v0 全局 120 编号错位拒", "lazer", "g0v0", kbOf(120, ""), false, "不是同一动作"},
+		{"g0v0 到官方 全局 13 编号错位拒", "g0v0", "lazer", kbOf(13, ""), false, "不是同一动作"},
+		{"g0v0 独有全局 122 到官方越域拒", "g0v0", "lazer", kbOf(122, ""), false, "越域"},
+		{"官方到 g0v0 Editor 段 10005 同名放行", "lazer", "g0v0", kbOf(10005, "osu"), true, ""},
 		// 负值坏数据恒拒；未注册 fork 交集不可判定放行。
-		{"负值坏数据拒", "lazer", "delta", kbOf(-1, ""), false},
-		{"未注册 fork 放行", "ghost", "lazer", kbOf(99999, ""), true},
+		{"负值坏数据拒", "lazer", "delta", kbOf(-1, ""), false, "非负"},
+		{"未注册 fork 放行", "ghost", "lazer", kbOf(99999, ""), true, ""},
 	} {
 		ok, reason := keyBindingActionAllowed(c.origin, c.target, c.kb)
 		if ok != c.want {
@@ -280,6 +290,9 @@ func TestDeployKeyBindingActionDomainFilter(t *testing.T) {
 		}
 		if !ok && reason == "" {
 			t.Errorf("%s: 拒绝必须带人话原因（D20）", c.name)
+		}
+		if !ok && !strings.Contains(reason, c.reject) {
+			t.Errorf("%s: 拒绝原因 = %q，期望含 %q", c.name, reason, c.reject)
 		}
 	}
 

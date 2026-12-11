@@ -235,7 +235,7 @@ func project(r *realmc.Realm, target forks.LibraryRef, prog ProgressFunc) (hub.S
 	}
 
 	// 设置类三面（§5.1-M3）：键位/规则集设置全收（hub 保留原文——D20 键位
-	// 枚举域、fork 专有规则集可解析性、D7 mod 名录全部在投放侧按目标端
+	// 动作号、fork 专有规则集可解析性、D7 mod 名录全部在投放侧按目标端
 	// 过滤，与成绩 mods/Statistics 的哲学一致）；ModPreset 软删行跳过
 	//（S4：软删行在读取投影中当作不存在，§5.4）。
 	if kbKey, ok := rd.class("KeyBinding"); ok {

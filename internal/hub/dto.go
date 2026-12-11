@@ -186,10 +186,11 @@ type SkipStat struct {
 }
 
 // KeyBinding 键位中立 DTO（§5.1-M3，lazer-baseline §2.12；表名 KeyBinding）。
-// 内容键 = (RulesetName, Variant, ActionInt) 组合键（§4.2 第一层）。
+// 内容键 = (RulesetName, Variant, ActionInt, KeyCombination)——一动作多键是真库
+// 常态，三段键会吞掉副键位行；同步身份是前三段（§0.3）。
 // 可空列用指针承载保真：RulesetName null = 全局键位，Variant null = 无
 // 变体（mania 键数等）。RulesetName 是字符串列非关系列（§4.2），投放侧
-// 无需目标端行解析，仅 ActionInt 过两端枚举域交集（D20，§5.4）。
+// 无需目标端行解析，仅 ActionInt 过两端同号同名判定（D20，§5.4）。
 type KeyBinding struct {
 	ID             string  // 源 fork 侧 Guid（落库 origin_guid）
 	RulesetName    *string // nil = 全局键位
