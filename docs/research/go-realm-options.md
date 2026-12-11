@@ -332,7 +332,7 @@ flowchart LR
 1. **librealm 各平台二进制的精确体积与符号导出面**——未下载构建产物实测（本调研不安装软件）。
 2. **.realm 文件头裸读**（magic/格式版本号的字节布局）能否支撑一个零依赖的轻量探测——无公开规范佐证；EzRealmSync 的探测走开库读 handle，无裸读先例。
 3. **mygo 对 sidecar 共享库的正式支持方式**（embed 与 Dlopen 路径解析在 mygo 打包流程中的安排）——需查 mygo 文档或实验。
-4. **DeltaLazer / g0v0 的 Realm 包版本与 schema 分叉细节**（是否也用 20.1.0、ez 修订如何编码、进程名是什么）——reference/ 里有源码但本调研未逐一核对。
+4. **DeltaLazer / g0v0 的 Realm 包版本与 schema 分叉细节**（是否也用 20.1.0、ez 修订如何编码、进程名是什么）——本调研未逐一核对。（2026-12-12 复核：两端的 Realm 包引用均为 20.1.0，见 fork-delta §2.1、fork-g0v0 §2。）
 5. **realm-core C API 对第三方的兼容性政策边界**——官方警告「not stable or supported」具体执行到什么程度（major 之间是否保符号兼容）无公开承诺；缓解方式是钉死版本。
 6. **purego 长跑 realm C API 的生产稳定性**——无已知先例项目，需 PoC 验证。
 7. **lazer 官方对 Realm 停摆的长期态度**（是否迁库）——ppy 侧无公开迁移计划被检索到；若 lazer 未来换数据库，全部碰库路线作废，此为生态级风险。

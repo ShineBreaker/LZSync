@@ -8,7 +8,7 @@
 
 **librealm 钉死 realm-core 20.1.x（当前 20.1.1），绝不浮动**。依据 `docs/design.md` §1.1 S5a（file format 版本防线）：
 
-- 四端 Realm NuGet 全部 20.1.0（`reference/{lazer,delta,Ez2Lazer,g0v0}/osu.Game/osu.Game.csproj` 核验，内置 core 20.1.1，file format v24）；
+- 四端 `osu.Game/osu.Game.csproj` 的 Realm 包引用均为 20.1.0（2026-12-12 经 GitHub API 复核：官方 `c752ffb` :40、delta `b50ac1d` :42、Ez2Lazer `9190e03` :44、g0v0 `691c28e` :66），内置 core 20.1.1，file format v24；
 - realm 文件格式 v10+ 的自动升级**不可逆**（旧 SDK 无法再打开），携带高版本 core 触碰用户库等于替用户做不可逆决定；
 - 对打开失败的库（文件格式比 20.1.x 更新，未来某端升级 SDK 后的场景）一律拒绝读写并提示升级 LZSync（S5a 原文）。
 
@@ -95,7 +95,8 @@ realm_get_last_error  realm_release
 `release.yml` 三 runner 调用；产物同时落 `build/native/<target>/` 与
 `resources/<平台目录>/`，后者随 `mygo build` 进应用包）：
 
-- **windows-x64** → `realm-ffi.dll`：windows-latest + MSVC（VS2022 生成器）；
+- **windows-x64** → `realm-ffi.dll`：windows-latest + MSVC（不指定生成器，
+  CMake 经 vswhere 自动选最高版本 VS）；
   VC++ 运行库 dll 随包分发（/MD 动态链接）；
 - **macos-universal** → `librealm-ffi.dylib`：macos-latest +
   `-DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"`，`resources/darwin/` 对所有

@@ -6,6 +6,12 @@ LZSync 打开任何 .realm 都以动态模式钉死磁盘版本号，该值只�
 
 ## Consequences
 
-- 跨版本库（如 delta 的 51 与官方 52）天然可读可写：写入集取三方交集（官方基线 ∩ 源列 ∩ 目标列），缺列自然降级。
+- 跨版本库（如 delta 的 51 与官方 52）天然可读可写：写入集取官方基线列 ∩ 目标库实际列，源库缺列的值在载荷里是零值，缺列自然降级。
 - 把 Ez 的版本编码（52011）误写进官方库会导致官方客户端立即 SchemaMismatch——Ez 方向的投放永远写 Ez 自己的版本化库文件。
 - 测试体系的构造库走显式 schema 建库（C API 实测可用），与产品路径的"钉死动态打开"是两条通道，测试不破例。
+
+## 实现例外：物理删行
+
+代码里有两处物理删行（`realmc.Realm.DeleteObject`）：版本替换走「同 Guid 就地刷新」分支时，旧难度行先解绑成绩再删行后重建（`deploy/writer_set_inplace.go`）；键位按集合值同步，决定值之外的多余键位行按键位内容键删除（`deploy/writer_key.go` 的 `execDelete`，键位表没有软删列）。
+
+`BeatmapCollection` 也没有软删列，但没有任何投放路径移除收藏：realm 端与旧版端都只新建收藏或整表重写成员列表（`deploy/writer.go`、`deploy/legacy.go`），删除整条收藏不传播（B6）。

@@ -27,11 +27,10 @@
 #      产物无 realm_sync_*/realm_app_* 协议符号，实测 0 个）。保留此参数是为
 #      对齐已实测的参数组合；LZSync 只走本地动态模式（design.md §2），无 sync 需求
 #
-# 其他平台（待 CI 扩展，本脚本不实现，见 docs/dev-native.md）：
-#   - windows-x64     → build/native/windows-x64/realm.dll（需 MSVC，Guix 无此工具链）
+# 其他平台（本脚本不构建，由 CI 经 scripts/build-librealm.sh 产出，见 docs/dev-native.md）：
+#   - windows-x64     → build/native/windows-x64/realm-ffi.dll（需 MSVC，Guix 无此工具链）
 #   - macos-universal → build/native/macos-universal/librealm-ffi.dylib
-#                       （-DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"，需 macOS 构建机，
-#                        design.md §8.3 T9 待定项）
+#                       （-DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"，需 macOS 构建机）
 
 set -euo pipefail
 
