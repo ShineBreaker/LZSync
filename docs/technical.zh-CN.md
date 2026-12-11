@@ -22,12 +22,12 @@ flowchart LR
         Store[("store/ SHA-256 文件仓")]
     end
     Clients -- "1. 拉取：读取元数据 + 文件收仓" --> Hub
-    Hub -- "2. 写入：建立链接 + 批量写库" --> Clients
+    Hub -- "2. 写入：落文件 + 批量写库" --> Clients
 ```
 
-**拉取阶段。** LZSync 按只增不改原则将开启「拉取」的客户端数据读入 `hub.db`。中枢已有的规范记录不会被覆盖，各客户端在同一条目上的不同取值会作为端变体分别保存。音频、背景图、`.osu` 谱面、皮肤与 `.osr` 回放文件会按两级 SHA-256 前缀路径归入 `store/`，并在游戏原路径替换为符号链接或硬链接。仅开启「拉取」而未开启「写入」的客户端只做读取与复制入仓，不改动其原有磁盘文件。
+**拉取阶段。** LZSync 按只增不改原则将开启「拉取」的客户端数据读入 `hub.db`。中枢已有的规范记录不会被覆盖，各客户端在同一条目上的不同取值会作为端变体分别保存。音频、背景图、`.osu` 谱面、皮肤与 `.osr` 回放文件会按两级 SHA-256 前缀路径归入 `store/`。同时开启「拉取」与「写入」的客户端，文件随后在游戏原路径以链接回填：优先符号链接，同卷时用硬链接，两者都不可用或选择复制策略时退回复制副本。仅开启「拉取」而未开启「写入」的客户端只做读取与复制入仓，不改动其原有磁盘文件。
 
-**写入阶段。** 向目标客户端写入时，LZSync 将 `store/` 中的文件以链接方式挂载到目标端的 `files/` 或 `Songs/` 目录，并按批次写入数据库记录，使多个客户端共享同一份物理文件。
+**写入阶段。** 向 lazer 客户端写入时，LZSync 先把本轮涉及的文件从 `store/` 复制进该端的 `files/`（已有同一文件则跳过），再按批次写入数据库记录。向 osu!stable 写入时，文件按符号链接、硬链接、复制的次序落到 `Songs/` 与 `Skins/`。同时开启「拉取」与「写入」的客户端在写后重收集时，这些副本会被换成指向 `store/` 的链接；只开「写入」的 lazer 客户端保留副本。
 
 ## 基线三方判定与全局交集
 
@@ -44,19 +44,21 @@ LZSync 将条目的「同步身份」与「当前取值」分离，并记录每�
 1. **单方改动传播。** 若仅有一个来源客户端相对基线发生了改动，且目标客户端未自行修改该条目，LZSync 会将新值写入目标客户端。
 2. **冲突保留。** 若多个客户端将同一条目改成了不同值，或新接入的客户端持有与既有同步历史不同的值，LZSync 不会覆盖任何一端，而是将该条目列入「待处理」。用户可以点选某一客户端的取值推向全部客户端，或点击「保留差异」将各端当前值确认为新基线。
 3. **删除不复活。** 在任一客户端内删除条目会在 `hub.db` 中记录该客户端的删除标记。删除操作不会传染给其他客户端，后续同步也不会把已删条目重新写回，除非用户在资料库的「已删除」筛选下主动恢复。
-4. **全局交集导出。** 一轮同步只导出当前开启「写入」的全部目标客户端都能接受的数据。写入列、键位 `ActionInt` 枚举域、`StatisticsJson` 判定键与 `game.ini` 键均取全部目标客户端的交集。
+4. **全局交集导出。** 一轮同步只导出当前开启「写入」的全部目标客户端都能接受的数据。键位 `ActionInt`（须两端同号同名）、`StatisticsJson` 判定键与 `game.ini` 键均取全部目标客户端的交集。写入列不做跨端求交：每个目标端只写官方基线列与它自身实际列的交集，目标库缺的列不写并计数。
 
 ## 跨客户端兼容规则
 
-所有客户端差异均以声明式 `ForkProfile` 数据定义在 `internal/forks` 包内，同步内核不包含硬编码的客户端分支：
+LZSync 支持五个客户端：四个 osu!lazer fork（官方 osu!lazer、DeltaLazer、Ez2Lazer 与 g0v0）以及旧版 osu!stable——后者以文件而非 Realm 数据库保存数据。
+
+客户端差异以声明式 `ForkProfile` 数据定义在 `internal/forks` 包内，同步内核不包含硬编码的客户端分支。官方上游列白名单位于 `internal/deploy` 的写入器，osu!stable 的旧版二进制格式与 `osu!.<user>.cfg` 映射则由 `internal/legacydb`、`internal/deploy` 与 `internal/inisettings` 专门实现。各端档案如下：
 
 | 客户端 | 默认数据目录 | 存储载体 | 磁盘版本 | 兼容与过滤规则 |
 |---|---|---|---|---|
 | **osu!lazer** | `osu` | `client.realm`、`files/` | `52` | 官方上游基线，连接 Bancho 服务器。 |
-| **DeltaLazer** | `deltalazer` | `client.realm`、`files/` | `51` | 检测 `.osu` 中的 `[BeatmapSectionGimmicks]` 与 `[BeatmapHitObjectGimmicks]` 段落，流向非 Delta 客户端时发出提醒，避免其他客户端编辑器保存时丢失 Gimmick 数据。按全局 `0..98` 与规则集 `0..19` 的范围过滤键位枚举。 |
+| **DeltaLazer** | `deltalazer` | `client.realm`、`files/` | `51` | 检测 `.osu` 中的 `[BeatmapSectionGimmicks]` 与 `[BeatmapHitObjectGimmicks]` 段落，流向非 Delta 客户端时发出提醒，避免其他客户端编辑器保存时丢失 Gimmick 数据。键位只在两端同号同名时同步：全局动作 `0..98`，规则集动作不含编辑器段。 |
 | **Ez2Lazer** | `osu-Ez2Lazer` | `client_52012.realm`、`files/` | `52012` | 将版本号 `52012` 解码为官方版本 `52` 加 Ez 修订号 `12`（任一 Ez 修订号都能识别）。原位更新时保留 `Beatmap`、`Score`、`BeatmapSet` 上的 7 个扩展列，新建难度行携带 `EzRatingData` embedded 记录；向其他客户端导出时跳过 `bms` 规则集、`ext:set:` 外部托管谱面集以及非零 `JudgeMode`/`HealthMode` 成绩。 |
-| **g0v0** | `g0v0` | `client.realm`、`files/` | `52` | 保留官方谱面 `OnlineID`：g0v0-server 使用 Bancho 的谱面 id，客户端缺少该 id 时不会加载排行榜，也不会提交成绩。成绩 id 与账号 id 仍与 `g0v0.top` 隔离。跳过 `OnlineID >= 10` 的市场规则集及其成绩。 |
-| **osu!stable** | 自定义安装目录 | `osu!.db`、`collection.db`、`Songs/`、`Skins/` | 旧版二进制 | 支持谱面集、收藏夹与皮肤双向同步。直接扫描 `Songs/` 目录并从 `osu!.db` 补充难度 MD5 与星级；以链接方式生成 `Songs/<setID> <artist> - <title>/` 目录并原子重写 `collection.db`。永不写入 `osu!.db`，新增曲目由游戏启动时自动索引。 |
+| **g0v0** | `g0v0` | `client.realm`、`files/` | `52` | 保留官方谱面 `OnlineID`：g0v0-server 使用 Bancho 的谱面 id，客户端缺少该 id 时不会加载排行榜，也不会提交成绩。成绩 id 与账号 id 仍与 `g0v0.top` 隔离。跳过 `OnlineID >= 10` 的市场规则集及其成绩。全局键位只有前 12 个动作参与同步：g0v0 的全局动作编号自 12 起与官方错位。 |
+| **osu!stable** | 自定义安装目录 | `osu!.db`、`collection.db`、`Songs/`、`Skins/`、`osu!.<user>.cfg` | 旧版二进制 | 支持谱面集、收藏夹、皮肤、规则集设置，以及可无损映射到 `osu!.<user>.cfg` 的 `game.ini` 选项双向同步。直接扫描 `Songs/` 目录并从 `osu!.db` 补充难度 MD5 与星级；以链接方式生成 `Songs/<setID> <artist> - <title>/` 与 `Skins/<名称>/` 目录（不可建链时复制），并原子重写 `collection.db`。永不写入 `osu!.db`，新增曲目由游戏启动时自动索引。 |
 
 lazer、DeltaLazer、Ez2Lazer 与 osu!stable 的谱面 id 都属于 Bancho，彼此同步不会把 `Beatmap.OnlineID` 清成 `-1`。会清掉的只有 g0v0 那条独立的账号域。Ez2Lazer 的 `ServerPreset`（`EzSkinSettings.ini` 里的官方 / 手动 / g0v0）和 g0v0 的 `CustomApiUrl` 是单机安装设置，不是额外的客户端档案。之后再同步一次会修已经损坏的谱面：缺失的谱面 id 从同一谱面域的其他客户端，或从本库旧行（含已软删的版本）补回；排行榜状态只从本库旧行恢复，不会按官方端的状态凭空标成 Ranked/Approved。成绩 id 和账号 id 不在修复范围内。
 
