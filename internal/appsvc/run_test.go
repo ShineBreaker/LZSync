@@ -35,20 +35,31 @@ func newRunBackend(t testing.TB, aSeed, bSeed fixture.Seed) (*Backend, *hub.Stor
 // newRunBackendWithGuard 同 newRunBackend，进程守卫由调用方提供。
 func newRunBackendWithGuard(t testing.TB, aSeed, bSeed fixture.Seed, g *guard.Guard) (*Backend, *hub.Store, forks.LibraryRef, forks.LibraryRef) {
 	t.Helper()
+	return newRunBackendPair(t, g,
+		fixture.ForkLazer, fixture.VersionLazer, aSeed,
+		fixture.ForkDelta, fixture.VersionDelta, bSeed)
+}
+
+// newRunBackendPair newRunBackendWithGuard 的通用形态：两端各指定 fork 与
+// schema 版本，aSeed / bSeed 各自播入 forkA / forkB 库。
+func newRunBackendPair(t testing.TB, g *guard.Guard,
+	forkA string, verA uint64, aSeed fixture.Seed,
+	forkB string, verB uint64, bSeed fixture.Seed) (*Backend, *hub.Store, forks.LibraryRef, forks.LibraryRef) {
+	t.Helper()
 	if _, err := realmc.Load(); err != nil {
 		t.Skipf("native 库不可用，跳过编排集成测试: %v", err)
 	}
 	ctx := context.Background()
 	dataRoot := t.TempDir()
 	refA, err := fixture.Build(ctx, fixture.Spec{
-		ForkID: fixture.ForkLazer, SchemaVersion: fixture.VersionLazer,
+		ForkID: forkA, SchemaVersion: verA,
 		DataDir: t.TempDir(), Seed: aSeed,
 	})
 	if err != nil {
 		t.Fatalf("fixture.Build(A): %v", err)
 	}
 	refB, err := fixture.Build(ctx, fixture.Spec{
-		ForkID: fixture.ForkDelta, SchemaVersion: fixture.VersionDelta,
+		ForkID: forkB, SchemaVersion: verB,
 		DataDir: t.TempDir(), Seed: bSeed,
 	})
 	if err != nil {
@@ -84,10 +95,10 @@ func newRunBackendWithGuard(t testing.TB, aSeed, bSeed fixture.Seed, g *guard.Gu
 	}
 	// fixture 库无 fork 指纹结构差异（版本 51/52 与指纹不能唯一指认
 	// delta/lazer）→ 走用户指认路径 AssignFork。
-	if _, err := b.Library.AssignFork(refA.RealmPath, "lazer"); err != nil {
+	if _, err := b.Library.AssignFork(refA.RealmPath, forkA); err != nil {
 		t.Fatalf("AssignFork(A): %v", err)
 	}
-	if _, err := b.Library.AssignFork(refB.RealmPath, "delta"); err != nil {
+	if _, err := b.Library.AssignFork(refB.RealmPath, forkB); err != nil {
 		t.Fatalf("AssignFork(B): %v", err)
 	}
 	return b, h, refA, refB

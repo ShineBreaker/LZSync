@@ -938,6 +938,13 @@ func assemblePlans(in *decideInput, units map[unitKey]*unitRow,
 	for uk, dec := range decs {
 		row := units[uk]
 		if dec.conflict || len(dec.protected) > 0 || len(dec.divergent) > 0 {
+			if row != nil && conflictUnsupported(uk, row, in) {
+				// 全局交集不接受的冲突单位无处可拍板，冲突页也不列：计不
+				// 支持、不计待处理，待处理数才对得上清单（ui-spec §3.5）。
+				// 它下面的分类分支同样会拒，这里计过就不再装配，免得计两次。
+				out.pending.Unsupported++
+				continue
+			}
 			out.pending.Conflicts++
 			out.pending.ByKind[uk.kind]++
 		}
@@ -1160,15 +1167,9 @@ func assemblePlans(in *decideInput, units map[unitKey]*unitRow,
 				out.pending.Unsupported++
 				continue
 			}
-			if r := deploy.KeyBindingIntersectionReject(decisionSource(dec), in.targets, tmpl); r != "" {
+			if keyBindingReject(decisionSource(dec), in.targets, tmpl) != "" {
 				out.pending.Unsupported++
 				continue
-			}
-			if tmpl.RulesetName != nil {
-				if r := deploy.RulesetIntersectionReject(*tmpl.RulesetName, in.targets); r != "" {
-					out.pending.Unsupported++
-					continue
-				}
 			}
 			for _, t := range in.targets {
 				if !dec.writable[t] || !in.live[t] {

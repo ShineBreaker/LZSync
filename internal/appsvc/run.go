@@ -27,7 +27,7 @@ type PendingSummary struct {
 	Conflicts    int            // 冲突：多端取值不同（B5 无歧义检查拦下的 create 也在此计）
 	NeedsConfirm int            // 需确认：版本更新（P1 一律不自动执行）
 	Restore      int            // 恢复组（tombstone 命中的已删除项）
-	Unsupported  int            // 不支持：全局交集排除等兼容跳过（CommitRun 后累加）
+	Unsupported  int            // 不支持：全局交集排除等兼容跳过（预演即计，含无处拍板的冲突单位；CommitRun 后加上写入器的实际跳过数）
 	ByKind       map[string]int // 冲突按 kind 分解（数据页未展示的类仍可处置——经服务面 Selection 拍板）
 }
 
@@ -539,7 +539,7 @@ type forkOutcome struct {
 	fr          ForkRunReport
 	fresh       bool      // presence 快照可信（无写入，或写入并重收集成功）
 	freshIni    bool      // ini 快照可信
-	unsupported int       // 全局交集排除计数（Pending.Unsupported 的输入）
+	unsupported int       // 执行期现场新判定的全局交集跳过数（预演已计的不重复）
 	recollect   bool      // 待重收集（realm 写入成功）
 	reloaded    bool      // 已重收集：取值面须按写后快照重读
 	iniReloaded bool      // ini 写入成功且快照已重读
@@ -756,11 +756,17 @@ func (s *realSync) deployFork(ctx context.Context, run *preparedRun, fid string)
 		return oc
 	}
 	plan, hasPlan := run.plans[fid]
-	actionable := 0
+	actionable, previewed := 0, 0
 	if hasPlan {
 		for _, it := range plan.Items {
 			if it.Action != deploy.ActionSkip {
 				actionable++
+				continue
+			}
+			// 预演复核已判定的交集跳过：Deploy 只会把它们原样汇总进 Skipped，
+			// 而所属单位的「不支持」预演里已经计过。
+			if strings.HasPrefix(it.SkipReason, deploy.IntersectionRejectPrefix) {
+				previewed++
 			}
 		}
 	}
@@ -803,7 +809,8 @@ func (s *realSync) deployFork(ctx context.Context, run *preparedRun, fid string)
 				fid, len(rep.Applied), len(rep.Skipped), len(rep.FailedBatches), rep.BackupPath)
 			realmOK = true
 		}
-		oc.unsupported = intersectionSkipCount(rep)
+		// 只有执行期现场才判定的交集跳过是预演没计过的不支持。
+		oc.unsupported = max(0, intersectionSkipCount(rep)-previewed)
 	}
 	// game.ini 逐键决定值写入（§0.3/G8：板块开 + 未跳过 Target 且
 	// 有决定键值即跑——「只有 ini 不同」必须能同步）。

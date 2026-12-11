@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -765,6 +766,76 @@ func TestAssembleLegacySkinIsUnsupported(t *testing.T) {
 	}
 	if out.pending.Unsupported != 1 {
 		t.Errorf("Unsupported = %d，期望 1", out.pending.Unsupported)
+	}
+}
+
+// TestAssembleUnpickableConflictIsUnsupported：全局交集不接受的冲突单位
+// 无处可拍板，冲突页也不列——计不支持、不计待处理，待处理数才对得上清单
+// （ui-spec §3.5），且每个单位只计一次。现场对应：lazer 与 g0v0 的全局键位
+// 动作 12 同号异名，两端各执一词。可拍板 = 某端的取值能推向全部目标端，
+// 且至少一个目标端需要写。
+func TestAssembleUnpickableConflictIsUnsupported(t *testing.T) {
+	kb := func(ruleset *string, action int, combo string) unitVal {
+		name := "null"
+		if ruleset != nil {
+			name = `"` + *ruleset + `"`
+		}
+		return unitVal{fp: `["` + combo + `"]`,
+			payload: `{"ID":"g","RulesetName":` + name + `,"Variant":null,"ActionInt":` +
+				strconv.Itoa(action) + `,"KeyCombination":"` + combo + `"}`}
+	}
+	bms := "bms"
+	lz, gz := kb(nil, 12, "19"), kb(nil, 12, "99")
+	for _, tc := range []struct {
+		name                   string
+		ruleset                *string
+		sources, targets       []string
+		cur                    map[string]unitVal
+		base                   map[string]string
+		conflicts, unsupported int
+	}{
+		{name: "两端都是目标：互相推不过去", sources: []string{"lazer", "g0v0"}, targets: []string{"lazer", "g0v0"},
+			cur: map[string]unitVal{"lazer": lz, "g0v0": gz}, unsupported: 1},
+		{name: "g0v0 仅作来源：lazer 的取值推得动", sources: []string{"lazer", "g0v0"}, targets: []string{"lazer", "delta"},
+			cur: map[string]unitVal{"lazer": lz, "g0v0": gz}, conflicts: 1},
+		{name: "决定值唯一、目标端已持异值：只计一次", sources: []string{"lazer"}, targets: []string{"g0v0", "delta"},
+			cur: map[string]unitVal{"lazer": lz, "g0v0": gz, "delta": lz}, unsupported: 1},
+		{name: "来源端改动、目标端自行改动：只计一次", sources: []string{"lazer"}, targets: []string{"g0v0", "delta"},
+			cur:  map[string]unitVal{"lazer": lz, "g0v0": gz},
+			base: map[string]string{"lazer": `["X"]`, "g0v0": `["19"]`}, unsupported: 1},
+		{name: "只有 g0v0 一个目标端：拍板是空操作", sources: []string{"lazer", "g0v0"}, targets: []string{"g0v0"},
+			cur: map[string]unitVal{"lazer": lz, "g0v0": gz}, unsupported: 1},
+		{name: "规则集在目标端不可解析", ruleset: &bms, sources: []string{"lazer", "ez2lazer"},
+			targets:     []string{"lazer", "ez2lazer"},
+			cur:         map[string]unitVal{"lazer": kb(&bms, 3, "A"), "ez2lazer": kb(&bms, 3, "B")},
+			unsupported: 1},
+	} {
+		in := decideFixture(t)
+		in.kinds[hub.KindKeyBinding] = true
+		in.sources, in.targets = tc.sources, tc.targets
+		in.live = map[string]bool{}
+		for _, f := range append(append([]string{}, tc.sources...), tc.targets...) {
+			in.live[f] = true
+		}
+		action := 12
+		if tc.ruleset != nil {
+			action = 3
+		}
+		uk := unitKey{string(hub.KindKeyBinding), hub.KeyBindingIdentityKey(tc.ruleset, nil, action), ""}
+		units := map[unitKey]*unitRow{uk: {cur: tc.cur, base: tc.base}}
+		// 持有端的遍历顺序每次不同：重复跑，断言不依赖先试算哪一端。
+		for i := 0; i < 32; i++ {
+			out := assemblePlans(in, units, decideAll(units, in.sources, tc.targets))
+			if out.pending.Conflicts != tc.conflicts || out.pending.Unsupported != tc.unsupported {
+				t.Fatalf("%s：待处理 = 冲突 %d / 不支持 %d，期望 %d / %d", tc.name,
+					out.pending.Conflicts, out.pending.Unsupported, tc.conflicts, tc.unsupported)
+			}
+			for _, plan := range out.plans {
+				if len(plan) != 0 {
+					t.Fatalf("%s：不应有计划项: %+v", tc.name, plan)
+				}
+			}
+		}
 	}
 }
 

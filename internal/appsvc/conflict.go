@@ -583,20 +583,45 @@ func comboSummary(set map[string]bool) string {
 // 冲突清单（ListConflicts）与 game.ini 冲突明细
 // ---------------------------------------------------------------------------
 
-// conflictUnsupported 该单位是否「全局交集不接受」而根本无法投放（无端可
-// 拍板）：键位按持有端投影试算 KeyBindingIntersectionReject（端专有动作号/
-// 端不具备键位表都会命中），规则集类按规则集名录（官方四集恒可解析）。
-// 这类单位只应出现在连线悬浮的不支持计数里，不进待处理（ui-spec §3.5）。
+// keyBindingReject 一条键位从 originFork 推向全部目标端前要过的两道闸：
+// 动作号须两端同值同名（D20），规则集须每端可解析。可推返回空串。冲突
+// 清单的可处置判定与计划装配共用它，两处口径才不会漂移。
+func keyBindingReject(originFork string, targets []string, kb hub.KeyBinding) string {
+	if r := deploy.KeyBindingIntersectionReject(originFork, targets, kb); r != "" {
+		return r
+	}
+	if kb.RulesetName != nil {
+		return deploy.RulesetIntersectionReject(*kb.RulesetName, targets)
+	}
+	return ""
+}
+
+// conflictUnsupported 该单位是否「全局交集不接受」而根本无处处置：规则集
+// 设置 / Mod 预设按规则集名录（官方四集恒可解析）；键位要没有任何一个持
+// 有端的取值可拍板——取值须能推向全部目标端（keyBindingReject），且至少
+// 一个目标端需要写，否则拍板是空操作。这类单位不进待处理清单，只计不支
+// 持（ui-spec §3.5）。
 func conflictUnsupported(uk unitKey, row *unitRow, in *decideInput) bool {
 	switch uk.kind {
 	case string(hub.KindKeyBinding):
+		if len(row.cur) == 0 {
+			return false
+		}
 		for f, v := range row.cur {
 			var kb hub.KeyBinding
 			if json.Unmarshal([]byte(v.payload), &kb) != nil {
 				continue
 			}
-			return deploy.KeyBindingIntersectionReject(f, in.targets, kb) != ""
+			if keyBindingReject(f, in.targets, kb) != "" {
+				continue
+			}
+			for _, t := range in.targets {
+				if cur, held := row.cur[t]; !held || cur.fp != v.fp {
+					return false
+				}
+			}
 		}
+		return true
 	case string(hub.KindRulesetSetting):
 		if rn, _, _, err := decodeSettingKey(uk.identity); err == nil {
 			return deploy.RulesetIntersectionReject(rn, in.targets) != ""
