@@ -168,6 +168,16 @@ type Score struct {
 	Combo                        int
 	IsLegacyScore                bool
 	Files                        []NamedFile
+	// RulesetOnlineID 成绩行 Ruleset 关系指向的规则集行 OnlineID（投影侧读
+	// 链接；无关系或源端无此面时 0）。市场规则集成绩的出口判定（D8）据此：
+	// 投影侧不再跳过市场成绩（§0.2-B1 收全），是否可导出在出口判。
+	RulesetOnlineID int64
+	// JudgeMode/HealthMode 是 Ez 专有判定语义列（fork-comparison R7：非 0
+	// 成绩在无判定语义的端重算会错）。列缺失的端投影自然 0。出口判定档闸
+	// （§5.4 非 Ez 端规则）据此；Ez→Ez 时随行带走（writer_score 白名单含
+	// 此两列，目标库无列时自然不写）。
+	JudgeMode  int
+	HealthMode int
 	// BeatmapInfoHash 成绩行 BeatmapInfo 关系当前指向的难度 Hash——投影侧
 	// 信息，描述该端这一行的挂接状态。三态：非空 = 已挂接；空串 = 关系
 	// 为空（断链，如版本替换解绑后的历史成绩）；nil = 投影不带关系信息

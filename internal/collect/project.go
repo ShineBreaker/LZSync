@@ -21,10 +21,10 @@ import (
 )
 
 // 投影跳过原因（稳定字符串，进 hub.SkipStat 与 collect_log）。
-// §0.2-B1/G11 收全修订：Protected 皮肤/谱面集、Hidden 难度、fork 专有
-// 皮肤与专有规则集内容一律投影进 hub——导出端的全局交集负责拦住它们，
-// 收集侧只拦「语义上无法忠实跨端表示」的行（软删走 tombstone 流、市场
-// 行/判定档成绩的含义在导出面无法判读、外部托管集 files/ 无字节）。
+// §0.2-B1 收全：收集侧只拦「语义上无法忠实表示」的行（软删走 tombstone
+// 流、无内容/无锚点、外部托管集 files/ 无字节）；Protected/Hidden、fork
+// 专有皮肤与专有规则集、市场行与判定档成绩一律投影进 hub，是否可导出由
+// 出口全局交集判定（D8 市场行、R7 判定档均在投放侧拦截）。
 const (
 	skipSoftDeleted    = "软删谱面集（DeletePending）"
 	skipExternalSet    = "Ez 外部托管谱面集"
@@ -32,8 +32,6 @@ const (
 	skipSkinNoHash     = "皮肤 Hash 为空（无法判定身份）"
 	skipScoreSoftDel   = "软删成绩（DeletePending）"
 	skipScoreNoBeatmap = "成绩 BeatmapHash 为空（无谱面锚点）"
-	skipMarketRuleset  = "规则集市场行成绩（OnlineID 超内置域，服务器市场产物不跨端）"
-	skipJudgedScore    = "fork 专有判定档成绩（判定语义列非 0，官方端重算会错）"
 	skipPresetSoftDel  = "软删模组预设（DeletePending）"
 )
 
@@ -217,15 +215,15 @@ func project(r *realmc.Realm, target forks.LibraryRef, prog ProgressFunc) (hub.S
 		}
 	}
 
-	// 成绩（跳过规则 §4.1 + §5.4 兼容过滤：软删 / 空 BeatmapHash /
-	// 市场规则集行（D8）/ 判定档（R7）；User embedded、
-	// Mods/Statistics 原样字符串、Files=.osr usage——mods/Statistics 的
-	// 目标端白名单过滤在投放侧转换（D7，hub 保留原文）。
+	// 成绩（跳过规则 §4.1：软删 / 空 BeatmapHash；市场行 D8 与判定档 R7
+	// 照收全入 hub，出口拦截；User embedded、Mods/Statistics 原样字符串、
+	// Files=.osr usage——mods/Statistics 的目标端白名单过滤在投放侧转换
+	//（D7，hub 保留原文）。
 	if scoreKey, ok := rd.class("Score"); ok {
 		if err := r.ForEach(scoreKey, func(obj unsafe.Pointer) error {
 			defer func() { current++; report() }()
 			if err := projectScore(rd, obj, &snap, count,
-				prof.MarketRulesetMinOnlineID, prof.ScoreJudgeColumns); err != nil {
+				prof.ScoreJudgeColumns); err != nil {
 				return err
 			}
 			return rd.failure()
@@ -369,11 +367,15 @@ func projectSkin(rd *reader, obj unsafe.Pointer, snap *hub.Snapshot, count func(
 	return nil
 }
 
-// projectScore 投影单个成绩行（跳过规则前置 + §5.4 兼容过滤；全列含
-// User embedded、Pauses 列表、Files=.osr usage 与 nullable 的
+// projectScore 投影单个成绩行（跳过规则前置：软删 / 空 BeatmapHash；全列
+// 含 User embedded、Pauses 列表、Files=.osr usage 与 nullable 的
 // LegacyTotalScore/PP）。
+//
+// §0.2-B1 收全：fork 专有规则集（OwnRulesets）、市场行（D8）、判定档
+//（R7）成绩一律入 hub；市场 OnlineID 与判定列原样带进 DTO
+//（RulesetOnlineID/JudgeMode/HealthMode），是否可导出在出口全局交集判定。
 func projectScore(rd *reader, obj unsafe.Pointer, snap *hub.Snapshot, count func(string),
-	marketRulesetMin int64, judgeCols []string) error {
+	judgeCols []string) error {
 	const cls = "Score"
 	classKey, _ := rd.class(cls)
 	if rd.boolOrFalse(obj, cls, classKey, "DeletePending") {
@@ -386,24 +388,7 @@ func projectScore(rd *reader, obj unsafe.Pointer, snap *hub.Snapshot, count func
 		return nil
 	}
 	rulesetName := rd.linkedShortName(obj, cls, "Ruleset")
-	// §0.2-B1：fork 专有规则集（OwnRulesets）的成绩照常入 hub——目标端
-	// 无 InstantiationInfo 可解析的问题由导出交集拦截
-	//（RulesetIntersectionReject），不再是丢数据的理由。
-	// §5.4 D8：指向规则集市场行（OnlineID ≥ 注册下界）的成绩——市场
-	// 产物属宿主服务器，跨端无意义。下界 0 = 本 fork 无市场机制。
-	if marketRulesetMin > 0 &&
-		rd.linkedRulesetOnlineID(obj, cls, "Ruleset") >= marketRulesetMin {
-		count(skipMarketRuleset)
-		return nil
-	}
-	// §5.4 R7：判定档成绩（判定语义列任一非 0）——官方端重算会错，
-	//「能少不能错」。列缺省自然 0（非宿主 fork 不触发）。
-	for _, col := range judgeCols {
-		if rd.intOrZero(obj, cls, classKey, col) != 0 {
-			count(skipJudgedScore)
-			return nil
-		}
-	}
+	rulesetOnlineID := rd.linkedRulesetOnlineID(obj, cls, "Ruleset")
 	date := time.Time{}
 	if k, ok := rd.prop(cls, classKey, "Date"); ok {
 		if null, err := rd.r.IsNull(obj, k); err != nil {
@@ -439,6 +424,17 @@ func projectScore(rd *reader, obj unsafe.Pointer, snap *hub.Snapshot, count func
 		Combo:                        int(rd.intOrZero(obj, cls, classKey, "Combo")),
 		IsLegacyScore:                rd.boolOrFalse(obj, cls, classKey, "IsLegacyScore"),
 		Files:                        readNamedFiles(rd, obj, cls),
+		RulesetOnlineID:              rulesetOnlineID,
+	}
+	// 判定语义列（Ez JudgeMode/HealthMode，Profile 数据面给出列名；列缺失
+	// 自然 0）：出口 R7 判定档拦截据此，Ez→Ez 时随行带走。
+	for _, col := range judgeCols {
+		switch col {
+		case "JudgeMode":
+			sc.JudgeMode = int(rd.intOrZero(obj, cls, classKey, col))
+		case "HealthMode":
+			sc.HealthMode = int(rd.intOrZero(obj, cls, classKey, col))
+		}
 	}
 	if v := rd.objInt64Ptr(obj, cls, "LegacyTotalScore"); v != nil {
 		sc.LegacyTotalScore = v

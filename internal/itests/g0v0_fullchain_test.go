@@ -40,13 +40,14 @@ func TestG0v0CompatFullChain(t *testing.T) {
 	refA := buildLib(t, fixture.ForkG0v0, fixture.VersionG0v0, seedA)
 
 	repA := e.collectInto(refA)
-	if got := collectSkip(repA, "规则集市场行成绩"); got != 1 {
-		t.Errorf("市场规则集成绩跳过 = %d，期望 1（Skips=%+v）", got, repA.Skips)
+	// B1 收全：市场成绩不再被收集侧丢弃（出口拦截，见 ②a）。
+	if got := collectSkip(repA, "规则集市场行成绩"); got > 0 {
+		t.Errorf("市场规则集成绩跳过 = %d，期望 0（B1 收全，Skips=%+v）", got, repA.Skips)
 	}
-	assertHubCount(t, e, `SELECT COUNT(*) FROM score`, 1, "score（仅标准成绩，市场行被 D8 丢弃）")
-	assertHubCount(t, e, `SELECT COUNT(*) FROM score WHERE content_hash=?`, 0,
-		"市场成绩行（D8 收集侧应拦）", marketScore.Hash)
-	// 市场行与成绩留现场：丢弃语义 = 不入 hub，收集是只读投影，绝不删游戏侧。
+	assertHubCount(t, e, `SELECT COUNT(*) FROM score`, 2, "score（标准 + 市场行收全，D8 出口拦截）")
+	assertHubCount(t, e, `SELECT COUNT(*) FROM score WHERE content_hash=?`, 1,
+		"市场成绩行已入 hub（B1）", marketScore.Hash)
+	// 市场行与成绩留现场：收全只读投影，收集绝不删游戏侧。
 	withRO(t, lib, refA.RealmPath, func(r *realmc.Realm) {
 		rsObj := findRowByString(t, r, "Ruleset", "ShortName", "g0v0-custom")
 		defer r.ReleaseObject(rsObj)
@@ -75,8 +76,10 @@ func TestG0v0CompatFullChain(t *testing.T) {
 			t.Fatalf("计划 B 意外项 %+v", it)
 		}
 	}
-	if setCreates != 1 || colCreates != 1 || scoreCreates != 1 {
-		t.Fatalf("计划 B = 集 create %d / 收藏 create %d / 成绩 create %d（期望 1/1/1）: %+v",
+	// 计划 B 含标准 + 市场两条成绩 create（BuildPlan 不预演成绩出口拦截，
+	// D8 在执行期拦截）——期望成绩 create 2。
+	if setCreates != 1 || colCreates != 1 || scoreCreates != 2 {
+		t.Fatalf("计划 B = 集 create %d / 收藏 create %d / 成绩 create %d（期望 1/1/2）: %+v",
 			setCreates, colCreates, scoreCreates, planB.Items)
 	}
 	reportB, err := runner.Deploy(ctx, planB, nil)
@@ -85,6 +88,18 @@ func TestG0v0CompatFullChain(t *testing.T) {
 	}
 	if len(reportB.FailedBatches) != 0 || len(reportB.NotRun) != 0 {
 		t.Fatalf("B 投放失败/未执行段非空: %+v / %+v", reportB.FailedBatches, reportB.NotRun)
+	}
+	// 市场成绩到 lazer 被出口拦截（规则集不可解析 / D8），标准成绩落地。
+	if got := deploySkip(reportB, "在目标不可解析"); got != 1 {
+		t.Fatalf("B 市场成绩跳过未命中（Skipped=%+v）", reportB.Skipped)
+	}
+	if got := deploySkip(reportB, "Score.JudgeMode"); got > 0 {
+		t.Fatalf("判定列不应报缺列（Skipped=%+v）", reportB.Skipped)
+	}
+	for _, ap := range reportB.Applied {
+		if ap.Kind == hub.KindScore && ap.ContentKey == hub.ScoreContentKey(marketScore.BeatmapHash, marketScore.Hash) {
+			t.Fatalf("市场成绩不应落地到 lazer: %+v", ap)
+		}
 	}
 	withRO(t, lib, refB.RealmPath, func(r *realmc.Realm) {
 		setObj := findRowByString(t, r, "BeatmapSet", "Hash", stdSetA.Hash)

@@ -119,13 +119,12 @@ func TestEzCompatFullChain(t *testing.T) {
 	refEz := buildLib(t, fixture.ForkEz2Lazer, fixture.VersionEzDisk, seed)
 	presetEzColumns(t, lib, refEz.RealmPath, stdSet)
 
-	// ---- 收集 Ez：G11 收全后收集面只拦语义不可表示行（D5 外部托管 /
-	// R7 判定档）；bms 规则集难度与成绩、Ez 专有皮肤照常入 hub，出口由
-	// 投放侧全局交集拦截 ----
+	// ---- 收集 Ez：G11/B1 收全后收集面只拦语义不可表示行（D5 外部托管）；
+	// bms 规则集难度与成绩、Ez 专有皮肤、判定档成绩（R7，判定列进 DTO）
+	// 照常入 hub，出口由投放侧全局交集拦截 ----
 	repEz := e.collectInto(refEz)
 	for reason, want := range map[string]int{
-		"Ez 外部托管谱面集":   1, // D5：ext:set: Hash + HostingKind=1
-		"fork 专有判定档成绩": 2, // R7：judge 夹具行 + 预置判定档的标准成绩
+		"Ez 外部托管谱面集": 1, // D5：ext:set: Hash + HostingKind=1
 	} {
 		if got := collectSkip(repEz, reason); got != want {
 			t.Errorf("收集 Ez 跳过 %q = %d，期望 %d（Skips=%+v）", reason, got, want, repEz.Skips)
@@ -136,7 +135,7 @@ func TestEzCompatFullChain(t *testing.T) {
 		map[string]bool{stdSet.Hash: true, bmsSet.Hash: true}, "beatmap_set 链尾")
 	assertHubCount(t, e, `SELECT COUNT(*) FROM beatmap_set WHERE content_hash=?`, 0,
 		"外部托管集行（D5 收集侧应拦）", extHash)
-	assertHubCount(t, e, `SELECT COUNT(*) FROM score`, 1, "score（bms 成绩入 hub，两条判定档被滤）")
+	assertHubCount(t, e, `SELECT COUNT(*) FROM score`, 3, "score（bms + 标准 + 判定档收全，R7 出口拦截）")
 	assertHubCount(t, e, `SELECT COUNT(*) FROM skin`, 1, "skin（Ez 专有皮肤入 hub，导出面拦截）")
 
 	// ---- lazer 源：标准种子 + 未知 StatisticsJson 键的合法成绩 ----

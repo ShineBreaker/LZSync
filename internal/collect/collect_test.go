@@ -787,9 +787,9 @@ func TestCollectM2EntitiesFullColumns(t *testing.T) {
 
 // TestCollectEzCompatFilters §5.4 收集侧兼容过滤（Ez 库，块 2/7 验收）：
 // G11 后 bms 规则集成绩/难度（D6）、Ez 专有皮肤（D21）、Protected 内置
-// 皮肤照常入 hub（导出面拦截）；收集侧只剩语义不可表示行的拦截——
-// 外部托管集（D5）、判定档成绩（R7）、市场规则集成绩（D8）逐条断言
-// 计数与人话原因。
+// 皮肤照常入 hub（导出面拦截）；§0.2-B1 收全后判定档成绩（R7）同样入
+// hub（判定列进 DTO，出口按目标端拦截），收集侧只剩语义不可表示行的
+// 拦截——外部托管集（D5）逐条断言计数与人话原因。
 func TestCollectEzCompatFilters(t *testing.T) {
 	extRoot := filepath.Join(t.TempDir(), "external", "bms-lib")
 	seed, err := fixture.EzDiffSeed(extRoot)
@@ -810,22 +810,24 @@ func TestCollectEzCompatFilters(t *testing.T) {
 		t.Fatalf("Collect: %v", err)
 	}
 
-	// 跳过逐条：计数与原因（G11 后只剩 D5/D8/R7 三类语义拦截）。
+	// 跳过逐条：计数与原因（B1 收全后收集侧只剩 D5 一类语义拦截）。
 	for reason, want := range map[string]int{
 		skipExternalSet: 1, // ExternalSets（D5）
-		skipJudgedScore: 1, // JudgeMode=31/HealthMode=34（R7）
 	} {
 		if got := skipCount(report, reason); got != want {
 			t.Errorf("跳过[%s] = %d，期望 %d（Skips=%+v）", reason, got, want, report.Skips)
 		}
 	}
+	if got := skipCount(report, "fork 专有判定档成绩"); got > 0 {
+		t.Errorf("判定档成绩不应再被收集侧跳过（B1 收全），跳过数 = %d（Skips=%+v）", got, report.Skips)
+	}
 
-	// G11 收全：bms 规则集成绩、bms 难度、Ez 专有皮肤（Guid 指纹命中）
-	// 照常入 hub（presence 端侧记录；导出面交集负责拦住它们）；内置
-	// 皮肤无 Hash 仍走身份不可判定跳过。
+	// G11/B1 收全：bms 规则集成绩、bms 难度、Ez 专有皮肤（Guid 指纹命中）、
+	// 判定档成绩照常入 hub（presence 端侧记录；导出面交集负责拦住它们）；
+	// 内置皮肤无 Hash 仍走身份不可判定跳过。成绩 3 = bms + 标准 + 判定档。
 	for kind, want := range map[hub.EntityKind]int{
 		hub.KindCollection: 1, hub.KindBeatmapSet: 2,
-		hub.KindSkin: 1, hub.KindScore: 2,
+		hub.KindSkin: 1, hub.KindScore: 3,
 	} {
 		if got := h.presenceCount(fixture.ForkEz2Lazer, kind); got != want {
 			t.Errorf("presence(%s) = %d，期望 %d", kind, got, want)
@@ -835,18 +837,19 @@ func TestCollectEzCompatFilters(t *testing.T) {
 		t.Errorf("Entities[beatmap] = %d，期望 3（含 bms 难度）", got)
 	}
 
-	// 幂等重跑：语义拦截计数稳定（非首跑独有行为）。
-	report2, err := h.runner.Collect(context.Background(), ref, nil)
+	// 幂等重跑：收全后判定档不再被跳过，presence 仍为 3。
+	_, err = h.runner.Collect(context.Background(), ref, nil)
 	if err != nil {
 		t.Fatalf("二次 Collect: %v", err)
 	}
-	if got := skipCount(report2, skipJudgedScore); got != 1 {
-		t.Errorf("二次收集跳过[%s] = %d，期望 1", skipJudgedScore, got)
+	if got := h.presenceCount(fixture.ForkEz2Lazer, hub.KindScore); got != 3 {
+		t.Errorf("二次收集后 presence(score) = %d，期望 3（判定档已入 hub）", got)
 	}
 }
 
-// TestCollectG0v0MarketRulesetScore §5.4-D8 收集侧：指向市场规则集行
-// （OnlineID ≥ 10）的成绩跳过并计数；正常官方规则集成绩照常入 hub。
+// TestCollectG0v0MarketRulesetScore §0.2-B1 收全 + §5.4-D8 出口：指向市场
+// 规则集行（OnlineID ≥ 10）的成绩照常入 hub（RulesetOnlineID 进 DTO），
+// 不可导出由出口拦截；正常官方规则集成绩照常入 hub。
 func TestCollectG0v0MarketRulesetScore(t *testing.T) {
 	seed, err := fixture.G0v0DiffSeed()
 	if err != nil {
@@ -865,12 +868,12 @@ func TestCollectG0v0MarketRulesetScore(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Collect: %v", err)
 	}
-	if got := skipCount(report, skipMarketRuleset); got != 1 {
-		t.Errorf("跳过[%s] = %d，期望 1（Skips=%+v）", skipMarketRuleset, got, report.Skips)
+	if got := skipCount(report, "规则集市场行成绩"); got > 0 {
+		t.Errorf("市场行成绩不应再被收集侧跳过（B1 收全），跳过数 = %d（Skips=%+v）", got, report.Skips)
 	}
-	// market 成绩（OnlineID=99001）不进 hub；标准行照常。
-	if got := h.presenceCount(fixture.ForkG0v0, hub.KindScore); got != 1 {
-		t.Errorf("presence(score) = %d，期望 1（market 行被滤）", got)
+	// market 成绩（OnlineID=99001）与标准行都进 hub（B1 收全）。
+	if got := h.presenceCount(fixture.ForkG0v0, hub.KindScore); got != 2 {
+		t.Errorf("presence(score) = %d，期望 2（market 行已入 hub）", got)
 	}
 	var onlineIDs []int64
 	rows, err := h.hub.DB().Query(
@@ -887,8 +890,8 @@ func TestCollectG0v0MarketRulesetScore(t *testing.T) {
 		onlineIDs = append(onlineIDs, v)
 	}
 	rows.Close()
-	if len(onlineIDs) != 1 || onlineIDs[0] == 99001 {
-		t.Errorf("hub score OnlineID = %v，期望仅标准行（-1），market 99001 不入", onlineIDs)
+	if len(onlineIDs) != 2 {
+		t.Errorf("hub score OnlineID = %v，期望标准行 + market 99001 收全（B1）", onlineIDs)
 	}
 }
 

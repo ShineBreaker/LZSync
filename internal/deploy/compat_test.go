@@ -483,3 +483,44 @@ func TestAdaptScoreRealLibraryShapes(t *testing.T) {
 		t.Errorf("旧键 ignore 应被滤 1 个: dropped=%d rej=%q", dropped, rej)
 	}
 }
+
+// TestAdaptScoreMarketAndJudgedReject B1 收全出口拦截回归（纯函数面）：
+// 市场成绩（RulesetOnlineID ≥ 市场下界）对有市场面的目标端拒（D8），对无
+// 市场面的端由规则集可解析性拦截；判定档成绩（JudgeMode/HealthMode 非 0）
+// 在无判定列的目标端拒（R7）、在 Ez 端放行。预演与执行期共用此判定。
+func TestAdaptScoreMarketAndJudgedReject(t *testing.T) {
+	market := hub.Score{Hash: "sc-market", RulesetShortName: "g0v0-custom", RulesetOnlineID: 10}
+	if _, _, rej := adaptScoreForTarget(market, fixture.ForkG0v0); rej == "" || !strings.Contains(rej, "D8") {
+		t.Errorf("市场成绩对 g0v0 应被 D8 拒绝，得 %q", rej)
+	}
+	if r := ScoreIntersectionReject(market, []string{fixture.ForkLazer}); r == "" {
+		t.Error("市场成绩对 lazer 应被规则集可解析性拦截（ScoreIntersectionReject 空）")
+	}
+	if r := ScoreIntersectionReject(market, []string{fixture.ForkG0v0}); r == "" {
+		t.Error("市场成绩对 g0v0 应被 D8 拦截（ScoreIntersectionReject 空）")
+	}
+	judged := hub.Score{Hash: "sc-judged", RulesetShortName: "osu", JudgeMode: 31, HealthMode: 34}
+	if _, _, rej := adaptScoreForTarget(judged, fixture.ForkLazer); rej == "" || !strings.Contains(rej, "R7") {
+		t.Errorf("判定档成绩对 lazer 应被 R7 拒绝，得 %q", rej)
+	}
+	if _, _, rej := adaptScoreForTarget(judged, fixture.ForkG0v0); rej == "" {
+		t.Error("判定档成绩对 g0v0（无判定列）应被拒绝")
+	}
+	if _, _, rej := adaptScoreForTarget(judged, fixture.ForkEz2Lazer); rej != "" {
+		t.Errorf("判定档成绩对 Ez 应放行，得 %q", rej)
+	}
+	if r := ScoreIntersectionReject(judged, []string{fixture.ForkLazer}); r == "" {
+		t.Error("判定档成绩对 lazer 预演应被拒")
+	}
+	if r := ScoreIntersectionReject(judged, []string{fixture.ForkEz2Lazer, fixture.ForkDelta}); r == "" {
+		t.Error("判定档成绩对含非 Ez peer 的集合应被拒")
+	}
+	// 非判定档标准成绩两端都放行（不被新闸误伤）。
+	std := hub.Score{Hash: "sc-std", RulesetShortName: "osu"}
+	if _, _, rej := adaptScoreForTarget(std, fixture.ForkLazer); rej != "" {
+		t.Errorf("标准成绩对 lazer 应放行，得 %q", rej)
+	}
+	if _, _, rej := adaptScoreForTarget(std, fixture.ForkEz2Lazer); rej != "" {
+		t.Errorf("标准成绩对 Ez 应放行，得 %q", rej)
+	}
+}

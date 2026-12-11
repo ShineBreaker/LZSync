@@ -214,7 +214,7 @@ LZSync 本体是一座**收全的仓库**（hub），每个 fork 都是它的导
 | `internal/hub` | **SQLite 中枢（单一真相源）**：hub.db 的 schema 与迁移、实体表（中立模型落库，§4.4）、中立数据模型（DTO，`dto.go`）、presence 快照表（fork × 内容键）、仓清单表、跨版本对账缓存；hub 目录布局管理（§3.4） |
 | `internal/forks` | ForkProfile 注册表（四端元数据：数据目录名、库文件名模式、进程名、版本编码、扩展列/表、专有规则集/皮肤、服务器指纹）+ 库身份识别（指纹判定）+ 结构档案仓库（落 hub 目录 `snapshots/{fork}-{diskVersion}.json`，从真实库顺手采集、同版本只留首份、坏文件按不存在处理——ezrealmsync-design §4.1） |
 | `internal/filestore` | **实体文件仓 + 链接引擎**：仓内内容寻址布局（SHA-256 两级哈希，与官方 files/ 同构）、建链接的分级策略（符号链接→硬链接（同卷）→复制兜底）与能力探测（用于 stable 端投放与收仓回链）、从仓复制缺件（`CopyMissing`，realm 端投放）、收仓+回链（游戏侧实体文件移入仓、原位留链接）、哈希校验 |
-| `internal/collect` | **收集方向编排**（fork → hub）：只读投影（realm → 中立 DTO，只跳过软删行、无身份行、外部托管集与不可跨端表示的判定档/市场行，Hidden 与 Protected 照收，§4.1；stable 文件系统端走目录与 osu!.db 投影）→ hub 实体 **insert-if-absent** + presence 快照（单次 hub SQLite 事务）→ 收仓+回链；幂等可重跑 |
+| `internal/collect` | **收集方向编排**（fork → hub）：只读投影（realm → 中立 DTO，只跳过软删行、无身份行、外部托管集，Hidden 与 Protected、判定档/市场行成绩照收，§4.1；stable 文件系统端走目录与 osu!.db 投影）→ hub 实体 **insert-if-absent** + presence 快照（单次 hub SQLite 事务）→ 收仓+回链；幂等可重跑 |
 | `internal/deploy` | **投放方向编排**（hub → fork）：计划 → 守卫 → 备份 → files 先行（realm 端从仓复制缺件、stable 端建链接）→ 批事务写 realm 行（File 表行与模型行同事务）→ DriftGuard → 结果报告（applied/skipped+原因/备份路径）；批模型见 §3.3。含**写入器**（DTO → realm：就地更新或新建、列白名单交集、fork 专有列捕获回写、软删、成绩解绑）与**目标端兼容适配**（`compat.go`：按 (hub 真相, 目标 fork) 生成过滤/转换规则——丢弃集、mod 白名单、StatisticsJson 键过滤、OnlineID 规则、gimmick 检测，产出「计划项 = 动作 + 跳过原因」；预演与执行期共用同一实现） |
 | `internal/diff` | **hub 内对账查询**：跨 fork 对比（fork↔fork presence 快照）与 hub 真相对单 fork 的差异（SQL 查询），按 §4.2 两层键产出四分类 + 冲突摘要 + 对账缓存读写 |
 | `internal/guard` | 进程守卫（进程名 + 占用探测，§1.1-S5 语义）、时间戳备份与目录管理、写入后 mtime 戳（mmap 写入不更新 mtime 的坑，ezrealmsync-design §5.6） |
@@ -402,8 +402,8 @@ type ForkProfile struct {
     ExtSetHashPrefix string     // 外部托管集内容键前缀（Ez: "ext:set:"），非空才启用该机制（D5）
     GimmickSectionHeaders []string  // 本 fork 写出的 .osu 专有 section 头（delta，R6 告警的数据锚）
     KeyBindingAction KeyBindingActionDomain // 键位 ActionInt 逐值成员名（D20：同号同名才放行）
-    MarketRulesetMinOnlineID int64 // 规则集市场 OnlineID 下界（g0v0: 10；>0 时市场规则集行收集侧跳过，D8）
-    ScoreJudgeColumns []string  // 成绩判定语义列（Ez JudgeMode/HealthMode，非 0 即收集侧跳过，R7）
+    MarketRulesetMinOnlineID int64 // 规则集市场 OnlineID 下界（g0v0: 10；>0 时出口按 D8 拦截市场行成绩，D8）
+    ScoreJudgeColumns []string  // 成绩判定语义列（Ez JudgeMode/HealthMode，非 0 出口按 R7 拦截，R7）
     ModAcronyms   []string      // 本端可解析的 mod acronym 名录（D7 白名单）
     StatisticsKeys []string     // 本端 HitResult 枚举的 StatisticsJson 键名录（D7）
     IniFileNames  []string      // game.ini 候选文件名（按优先级序，首个存在者生效）

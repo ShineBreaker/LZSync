@@ -34,6 +34,9 @@ var scoreScalarCols = []string{
 	"BackgroundReprocessingFailed", "MaxCombo", "Accuracy", "Date", "PP",
 	"OnlineID", "LegacyOnlineID", "Mods", "Statistics", "MaximumStatistics",
 	"Rank", "Combo", "IsLegacyScore",
+	// Ez 专有判定列（R7）：白名单寻址——目标库无此列自动不写（非 Ez 端
+	// 在出口已被 adaptScoreForTarget 拒绝，根本不到写入器）。
+	"JudgeMode", "HealthMode",
 }
 
 // scoreWriter 缓存一次写事务内的目标库结构寻址与白名单交集。
@@ -396,6 +399,22 @@ func (w *scoreWriter) writeScore(obj realmObjectPtr, sc hub.Score, isCreate, sam
 			}
 		}
 	}
+	// Ez 判定列（R7）：DTO 非 0（来源端携带判定信息）才写——非 Ez 来源的
+	// canonical 判定列为 0（无列投影），写 0 会冲掉 Ez 库现场的判定档值。
+	if sc.JudgeMode != 0 || sc.HealthMode != 0 {
+		for _, c := range []struct {
+			name string
+			val  int64
+		}{
+			{"JudgeMode", int64(sc.JudgeMode)}, {"HealthMode", int64(sc.HealthMode)},
+		} {
+			if key, ok := w.scoreCols[c.name]; ok {
+				if err := w.r.SetInt64(obj, key, c.val); err != nil {
+					return fmt.Errorf("deploy: 写成绩 %s: %w", c.name, err)
+				}
+			}
+		}
+	}
 	// 可空列：nil 显式归位（SetNull），非 nil 写值——就地更新语义下两种
 	// 状态都是 canonical 覆盖面。
 	if key, ok := w.scoreCols["LegacyTotalScore"]; ok {
@@ -583,6 +602,23 @@ func (w *scoreWriter) matchesCanonical(obj realmObjectPtr, sc hub.Score, sameRea
 			}
 		}
 	}
+	// 判定列与 writeScore 对偶：DTO 非 0 才比（非 Ez 来源 canonical 的 0
+	// 不代表「应写 0」，现场判定档值不因它判不一致）。
+	if sc.JudgeMode != 0 || sc.HealthMode != 0 {
+		for _, c := range []struct {
+			name string
+			val  int64
+		}{
+			{"JudgeMode", int64(sc.JudgeMode)}, {"HealthMode", int64(sc.HealthMode)},
+		} {
+			if key, ok := w.scoreCols[c.name]; ok {
+				v, err := w.r.GetInt64(obj, key)
+				if err != nil || v != c.val {
+					return false, err
+				}
+			}
+		}
+	}
 	if key, ok := w.scoreCols["LegacyTotalScore"]; ok {
 		null, err := w.r.IsNull(obj, key)
 		if err != nil {
@@ -758,6 +794,11 @@ func (w *scoreWriter) missingColumns() []string {
 	var out []string
 	for _, name := range scoreScalarCols {
 		if name == "ID" || name == "Hash" || name == "BeatmapHash" {
+			continue
+		}
+		// JudgeMode/HealthMode 是 Ez 专有可选列——官方等端无此列是常态，
+		// 不报缺列（判定档拦截在 compat 层，成绩根本不到写入器）。
+		if name == "JudgeMode" || name == "HealthMode" {
 			continue
 		}
 		if _, ok := w.scoreCols[name]; !ok {

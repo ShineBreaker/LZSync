@@ -99,12 +99,12 @@ type ForkProfile struct {
 	// 放行，compat.keyBindingActionAllowed 消费）。
 	KeyBindingAction KeyBindingActionDomain
 	// MarketRulesetMinOnlineID 规则集市场的 OnlineID 下界（g0v0：服务端
-	// 市场第三方规则集 OnlineID >= 10 落库，fork-g0v0 §2.1）。> 0 时指向
-	// 该域规则集的成绩在收集侧跳过（D8）。0 = 无市场机制。
+	// 市场第三方规则集 OnlineID >= 10 落库，fork-g0v0 §2.1）。指向该域
+	// 规则集的成绩照常入 hub（B1 收全），出口按 D8 拦截。0 = 无市场机制。
 	MarketRulesetMinOnlineID int64
 	// ScoreJudgeColumns 成绩行的判定语义列（Ez 的 JudgeMode/HealthMode：
 	// 非 0 = 非 Lazer 判定档成绩，官方端重算会错，R7）。列缺省自然 0。
-	// 读取投影时任一列非 0 → 跳过并计数。
+	// 投影时读进 DTO（hub.Score.JudgeMode/HealthMode），出口按 R7 拦截。
 	ScoreJudgeColumns []string
 	// ModAcronyms 本端可解析的 mod acronym 名录（Ordinal 区分大小写，
 	// fork-comparison D7 的 shared 集先例）。投放成绩时 acronym 不在

@@ -184,6 +184,21 @@ func adaptScoreForTarget(sc hub.Score, targetFork string) (adapted hub.Score, dr
 	if !ok {
 		return sc, 0, fmt.Sprintf("目标 fork %q 未注册，无法判定成绩兼容性（跳过）", targetFork)
 	}
+	// D8 市场行（§5.4 任意端行）：成绩指向的规则集是市场行（OnlineID ≥
+	// 目标端市场下界且下界 >0）——宿主服务器产物，不向任何端导出。判定
+	// 用的下界是目标端 Profile 的（市场面只存在于 g0v0）；推向非市场端时
+	// 由 RulesetIntersectionReject 的规则集名解析拦截兜底。
+	if p.MarketRulesetMinOnlineID > 0 && sc.RulesetOnlineID >= p.MarketRulesetMinOnlineID {
+		return sc, 0, fmt.Sprintf("成绩 %s 指向规则集市场行（OnlineID %d ≥ %d，D8 不导出）",
+			hashPrefix(sc.Hash), sc.RulesetOnlineID, p.MarketRulesetMinOnlineID)
+	}
+	// R7 判定档（§5.4 非 Ez 端行）：判定语义列非 0 的成绩在无判定列的目标
+	// 端重算会错——拒绝。目标端有判定列（Ez 系，ScoreJudgeColumns 非空）
+	// 放行，列值随行带走（writer_score 白名单含此两列）。
+	if (sc.JudgeMode != 0 || sc.HealthMode != 0) && len(p.ScoreJudgeColumns) == 0 {
+		return sc, 0, fmt.Sprintf("成绩 %s 是判定档成绩（JudgeMode=%d/HealthMode=%d，目标端无判定语义，R7 不导出）",
+			hashPrefix(sc.Hash), sc.JudgeMode, sc.HealthMode)
+	}
 	allowedMods := make(map[string]bool, len(p.ModAcronyms))
 	for _, a := range p.ModAcronyms {
 		allowedMods[a] = true
