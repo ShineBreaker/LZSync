@@ -648,7 +648,9 @@ func TestCollectM2EntitiesFullColumns(t *testing.T) {
 		t.Errorf("皮肤 origin = %+v，期望 {lazer, 源 Guid}（HB3）", originSkin)
 	}
 
-	// 成绩逐字段断言。
+	// 成绩逐字段断言。夹具播种的成绩不建 BeatmapInfo 关系：投影带出的
+	// 关系目标是空串（断链形态）。
+	unlinked := ""
 	wantScore := hub.Score{
 		ID:                    guidNorm(score.Guid),
 		BeatmapHash:           score.BeatmapHash,
@@ -672,6 +674,7 @@ func TestCollectM2EntitiesFullColumns(t *testing.T) {
 		Combo:                 int(score.Combo),
 		MaxCombo:              int(score.MaxCombo),
 		Files:                 []hub.NamedFile{{Hash: score.Hash, Filename: "replay.osr"}},
+		BeatmapInfoHash:       &unlinked,
 	}
 	gotScore, originScore, ok, err := h.hub.LoadScore(context.Background(), score.BeatmapHash, score.Hash)
 	if err != nil || !ok {

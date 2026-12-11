@@ -127,6 +127,27 @@ func TestScoreWriteFaceEqual(t *testing.T) {
 	if !ScoreWriteFaceEqual(a, b, true) {
 		t.Error("ID/Files 不在写面内，应判相等")
 	}
+	// 谱面挂接面：目标投影带关系信息时按关系目标比——关系为空（断链）
+	// 或指向别的难度都不等；不带关系信息（nil）时退回比 BeatmapHash 列。
+	unlinked, otherHash := "", "d-other-difficulty"
+	b = a
+	b.BeatmapInfoHash = &unlinked
+	if ScoreWriteFaceEqual(b, a, true) {
+		t.Error("目标行谱面关系为空（断链）应判不等")
+	}
+	b.BeatmapInfoHash = &otherHash
+	if ScoreWriteFaceEqual(b, a, true) {
+		t.Error("目标行谱面关系指向别的难度应判不等")
+	}
+	linked := a.BeatmapHash
+	b.BeatmapInfoHash = &linked
+	if !ScoreWriteFaceEqual(b, a, true) {
+		t.Error("目标行谱面关系已指向载荷难度应判相等")
+	}
+	b.BeatmapInfoHash, b.BeatmapHash = nil, "d-other-difficulty"
+	if ScoreWriteFaceEqual(b, a, true) {
+		t.Error("目标行不带关系信息时按 BeatmapHash 列比，不同应判不等")
+	}
 	// 等价形态：同一时刻的别的时区；nil 与空的 Pauses。
 	b = a
 	b.Date = a.Date.In(time.FixedZone("x", 3600))
@@ -269,6 +290,131 @@ func checkScoreWriteFaceVsWriter(t *testing.T, targetFork string, schemaVersion 
 		if wantResume := v.resume || (v.sameRealmOnly && !sameRealm); writerResumed != wantResume {
 			t.Errorf("%s：写入器重续跳过=%v，期望 %v（report=%+v）", v.name, writerResumed, wantResume, report)
 		}
+	}
+}
+
+// TestScoreWriteFaceMatchesWriterWhenUnlinked 断链对偶：目标端成绩行的
+// BeatmapInfo 关系为空（版本替换解绑后的历史成绩形态），其余列与候选
+// 载荷一致。写入器因关系为空不重续（就地更新补链），预演的纯函数必须
+// 同样判「不等」——否则拍板项被计入空转，断链永远补不上。
+func TestScoreWriteFaceMatchesWriterWhenUnlinked(t *testing.T) {
+	lib := mustLib(t)
+	ctx := context.Background()
+
+	setFiles := map[string][]byte{}
+	set, err := fixture.MaterializeSet(9253, "Link Artist", "Link Title", "mapperL",
+		[]fixture.DiffMaterial{{Name: "Only", OsuBytes: []byte("link anchor osu bytes")}}, nil, setFiles)
+	if err != nil {
+		t.Fatalf("MaterializeSet: %v", err)
+	}
+	refB, err := fixture.Build(ctx, fixture.Spec{
+		ForkID: fixture.ForkDelta, SchemaVersion: fixture.VersionDelta,
+		DataDir: t.TempDir(),
+		Seed:    fixture.Seed{BeatmapSets: []hub.BeatmapSet{set}, Files: setFiles},
+	})
+	if err != nil {
+		t.Fatalf("fixture.Build(B): %v", err)
+	}
+	files := map[string][]byte{}
+	sc := makeScore("d6666666-6666-4666-8666-6666666666f1", set.Beatmaps[0].Hash, "osu",
+		[]byte("link replay bytes"), files)
+	h := openMemHub(t)
+	applySnap(t, h, hub.Snapshot{ForkID: fixture.ForkLazer, CollectedAt: t0, Scores: []hub.Score{sc}})
+	store, err := filestore.Open(filepath.Join(t.TempDir(), "store"))
+	if err != nil {
+		t.Fatalf("filestore.Open: %v", err)
+	}
+	fillStore(t, store, files)
+	runner := NewRunner(Deps{Hub: h, Files: filestore.NewEngine(store)})
+	if report, err := runner.Deploy(ctx, scorePlan(t, refB.ForkID, refB, []hub.Score{sc}), nil); err != nil || len(report.Applied) != 1 {
+		t.Fatalf("首投应落地 1 条: err=%v report=%+v", err, report)
+	}
+	// 解绑：与写入器解绑旧难度成绩同一手法（关系列置 null），其余列不动。
+	func() {
+		r, err := lib.OpenDynamicReadWrite(refB.RealmPath)
+		if err != nil {
+			t.Fatalf("写会话打开: %v", err)
+		}
+		defer r.Close()
+		if err := r.BeginWrite(); err != nil {
+			t.Fatalf("BeginWrite: %v", err)
+		}
+		scoreCK, err := r.FindClass("Score")
+		if err != nil {
+			t.Fatalf("FindClass(Score): %v", err)
+		}
+		hashKey, err := r.FindProperty(scoreCK, "Hash")
+		if err != nil {
+			t.Fatalf("FindProperty(Score.Hash): %v", err)
+		}
+		score, err := r.FindFirstByString(scoreCK, hashKey, sc.Hash)
+		if err != nil || score == nil {
+			t.Fatalf("定位成绩行: %v", err)
+		}
+		defer r.ReleaseObject(score)
+		bmKey, err := r.FindProperty(scoreCK, "BeatmapInfo")
+		if err != nil {
+			t.Fatalf("FindProperty(Score.BeatmapInfo): %v", err)
+		}
+		if err := r.SetNull(score, bmKey); err != nil {
+			t.Fatalf("解绑 Score.BeatmapInfo: %v", err)
+		}
+		if err := r.Commit(); err != nil {
+			t.Fatalf("提交解绑: %v", err)
+		}
+	}()
+	// 拍板项（update + 决定值载荷）进写入器：现场已有同键行 → 就地更新。
+	decide := func() Report {
+		t.Helper()
+		payload, err := json.Marshal(sc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plan, err := NewPlan(refB.ForkID, []PlanItem{{Kind: hub.KindScore,
+			ContentKey: hub.ScoreContentKey(sc.BeatmapHash, sc.Hash),
+			Action:     ActionUpdate, PayloadJSON: string(payload), SourceFork: fixture.ForkLazer}})
+		if err != nil {
+			t.Fatalf("NewPlan: %v", err)
+		}
+		plan.Target = refB
+		report, err := runner.Deploy(ctx, plan, nil)
+		if err != nil {
+			t.Fatalf("Deploy: %v（report=%+v）", err, report)
+		}
+		return report
+	}
+	adapted, reject := AdaptScoreForIntersection(sc, refB.ForkID, nil)
+	if reject != "" {
+		t.Fatalf("交集拒绝 %q", reject)
+	}
+	var have hub.Score
+	withSetReader(t, lib, refB.RealmPath, func(sr *setReader) {
+		have, _ = readScoreRow(t, sr, sc)
+	})
+	if have.Hash != sc.Hash || have.BeatmapInfoHash == nil || *have.BeatmapInfoHash != "" {
+		t.Fatalf("夹具未造成断链：Hash=%s 关系目标=%v", have.Hash, have.BeatmapInfoHash)
+	}
+	if ScoreWriteFaceEqual(have, adapted, true) {
+		t.Error("断链行与载荷被判「写面相等」——预演会把补链计成空转")
+	}
+	if report := decide(); len(report.Applied) != 1 || report.Applied[0].Action != ActionUpdate {
+		t.Fatalf("拍板项 applied = %+v skipped = %+v，期望 1 条 update（补链）", report.Applied, report.Skipped)
+	}
+	withSetReader(t, lib, refB.RealmPath, func(sr *setReader) {
+		got, _ := readScoreRow(t, sr, sc)
+		if got.BeatmapInfoHash == nil || *got.BeatmapInfoHash != sc.BeatmapHash {
+			t.Errorf("写后关系目标 = %v，期望挂到难度 %s", got.BeatmapInfoHash, sc.BeatmapHash)
+		}
+	})
+	// 补链后再拍板一次：两边都收敛为空转（纯函数判等 ⟺ 写入器重续）。
+	withSetReader(t, lib, refB.RealmPath, func(sr *setReader) {
+		have, _ = readScoreRow(t, sr, sc)
+	})
+	if !ScoreWriteFaceEqual(have, adapted, true) {
+		t.Error("补链后纯函数应判相等")
+	}
+	if report := decide(); len(report.Applied) != 0 || skipCountOf(report, "重续判定") != 1 {
+		t.Errorf("补链后重拍 applied = %+v skipped = %+v，期望重续跳过", report.Applied, report.Skipped)
 	}
 }
 

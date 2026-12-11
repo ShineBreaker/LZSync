@@ -136,9 +136,16 @@ func readScoreRow(t *testing.T, sr *setReader, sc hub.Score) (hub.Score, bool) {
 		}
 	}
 	// 结构挂接面：BeatmapInfo → 难度 Hash；Ruleset → ShortName；User embedded。
-	bm := sr.linked(obj, "Score", "BeatmapInfo")
-	got.BeatmapHash = sr.str(bm, "Beatmap", "Hash") // 挂接目标难度的现场 Hash
-	sr.r.ReleaseObject(bm)
+	// BeatmapInfo 允许为空（断链的历史成绩）：与收集投影同形态记成空串；
+	// BeatmapHash 仍是列值。
+	link := ""
+	if bm, err := sr.r.GetLinkedObject(obj, sr.prop("Score", "BeatmapInfo")); err != nil {
+		t.Fatalf("读链接 Score.BeatmapInfo: %v", err)
+	} else if bm != nil {
+		link = sr.str(bm, "Beatmap", "Hash") // 挂接目标难度的现场 Hash
+		sr.r.ReleaseObject(bm)
+	}
+	got.BeatmapInfoHash = &link
 	rs := sr.linked(obj, "Score", "Ruleset")
 	got.RulesetShortName = sr.str(rs, "Ruleset", "ShortName")
 	sr.r.ReleaseObject(rs)
@@ -193,7 +200,11 @@ func assertScoreDeepEqual(t *testing.T, got, want hub.Score, wantOnlineID int64)
 		t.Errorf("成绩 Guid = %s，期望 %s", got.ID, want.ID)
 	}
 	if got.BeatmapHash != want.BeatmapHash {
-		t.Errorf("成绩 BeatmapHash = %s，期望 %s（挂接目标难度的 Hash）", got.BeatmapHash, want.BeatmapHash)
+		t.Errorf("成绩 BeatmapHash = %s，期望 %s", got.BeatmapHash, want.BeatmapHash)
+	}
+	// 挂接成功：BeatmapInfo 关系指向载荷的难度（关系为空 = 没挂上）。
+	if got.BeatmapInfoHash == nil || *got.BeatmapInfoHash != want.BeatmapHash {
+		t.Errorf("成绩 BeatmapInfo 关系目标 = %v，期望挂到难度 %s", got.BeatmapInfoHash, want.BeatmapHash)
 	}
 	if got.RulesetShortName != want.RulesetShortName {
 		t.Errorf("成绩 Ruleset = %q，期望 %q", got.RulesetShortName, want.RulesetShortName)
@@ -492,8 +503,8 @@ func TestDeployScoreUpdateSameKeyInPlace(t *testing.T) {
 		if got.TotalScore != sc.TotalScore {
 			t.Errorf("TotalScore = %d，期望 canonical %d", got.TotalScore, sc.TotalScore)
 		}
-		if got.BeatmapHash != sc.BeatmapHash {
-			t.Errorf("BeatmapInfo 关系未补挂（读回挂接 Hash = %s，期望 %s）", got.BeatmapHash, sc.BeatmapHash)
+		if got.BeatmapInfoHash == nil || *got.BeatmapInfoHash != sc.BeatmapHash {
+			t.Errorf("BeatmapInfo 关系未补挂（读回关系目标 = %v，期望 %s）", got.BeatmapInfoHash, sc.BeatmapHash)
 		}
 		// S8：异域更新不触碰 OnlineID 三列（现场值 777001 保留）。
 		if got.OnlineID != 777001 {

@@ -168,6 +168,14 @@ type Score struct {
 	Combo                        int
 	IsLegacyScore                bool
 	Files                        []NamedFile
+	// BeatmapInfoHash 成绩行 BeatmapInfo 关系当前指向的难度 Hash——投影侧
+	// 信息，描述该端这一行的挂接状态。三态：非空 = 已挂接；空串 = 关系
+	// 为空（断链，如版本替换解绑后的历史成绩）；nil = 投影不带关系信息
+	// （成绩类没有 BeatmapInfo 列的 fork）。写入器的重续判定比的是关系
+	// 目标而不是 BeatmapHash 列（writer_score.matchesCanonical），预演的
+	// 写面比较据此对偶。它随端而异：canonical 载荷里的是首见端投影时的
+	// 状态，投放与对账都不读它。
+	BeatmapInfoHash *string
 }
 
 // SkipStat 投影期跳过计数——每一条被丢弃/跳过的数据必须计数并给出原因，

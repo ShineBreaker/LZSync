@@ -449,8 +449,32 @@ func projectScore(rd *reader, obj unsafe.Pointer, snap *hub.Snapshot, count func
 	if pauses := readPauses(rd, obj, cls); len(pauses) > 0 {
 		sc.Pauses = pauses
 	}
+	sc.BeatmapInfoHash = rd.linkedBeatmapHash(obj)
 	snap.Scores = append(snap.Scores, sc)
 	return nil
+}
+
+// linkedBeatmapHash 成绩行 BeatmapInfo 关系指向的难度 Hash，供预演的写面
+// 比较与写入器的重续判定对偶（写入器比的是关系目标，不是 BeatmapHash
+// 列；关系为空的成绩就地更新会被补链）。返回指针以区分三种形态：非空 =
+// 已挂接；空串 = 关系为空；nil = 该 fork 的成绩没有这一列。
+func (rd *reader) linkedBeatmapHash(obj unsafe.Pointer) *string {
+	const cls, prop = "Score", "BeatmapInfo"
+	k, ok := rd.propByName(cls, prop)
+	if !ok {
+		return nil
+	}
+	target, err := rd.r.GetLinkedObject(obj, k)
+	if err != nil {
+		rd.fail(fmt.Errorf("读取 %s.%s 链接: %w", cls, prop, err))
+		return nil
+	}
+	hash := ""
+	if target != nil {
+		defer rd.r.ReleaseObject(target)
+		hash = rd.objStr(target, "Beatmap", "Hash")
+	}
+	return &hash
 }
 
 // projectKeyBinding 投影单个键位行（lazer-baseline §2.12 全列）。可空键段

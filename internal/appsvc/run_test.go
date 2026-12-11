@@ -1579,6 +1579,79 @@ func TestPrepareSelectedWinnerOverwritesHeldScore(t *testing.T) {
 	}
 }
 
+// TestPrepareSelectedRelinksUnlinkedScore 目标端成绩的 BeatmapInfo 关系
+// 为空（断链，如版本替换解绑后的历史成绩），其余列与胜者端一致：写入器
+// 因关系为空不重续、就地更新会补链，预演必须同样出 1 个更新项。只比
+// BeatmapHash 列时预演把它判成空转（0 项）——「以某端为准」点了没反应，
+// 链也补不上。夹具播种的成绩不建 BeatmapInfo 关系，天然是断链形态；
+// canonical 首见端是 delta，胜者取 lazer。
+func TestPrepareSelectedRelinksUnlinkedScore(t *testing.T) {
+	const diffHash, scoreHash = "diff-relink", "score-relink"
+	seed := fixture.Seed{
+		BeatmapSets: []hub.BeatmapSet{{Hash: "set-relink", OnlineID: 9709, StatusInt: 1,
+			Beatmaps: []hub.Beatmap{{ID: "99999999-8888-7777-0000-111111111111", Hash: diffHash, RulesetShortName: "osu", StatusInt: 1}}}},
+		Scores: []fixture.SeedScore{
+			{BeatmapHash: diffHash, Hash: scoreHash, RulesetShortName: "osu", RankInt: 3, TotalScore: 222000},
+		},
+	}
+	b, h, _, _ := newRunBackend(t, seed, seed)
+	key := hub.ScoreContentKey(diffHash, scoreHash)
+	sel := []Selection{{Kind: hub.KindScore, ContentKey: key, Winner: "lazer"}}
+	deltaScore := func() hub.Score {
+		t.Helper()
+		var lv string
+		if err := h.DB().QueryRow(
+			`SELECT local_values FROM presence WHERE fork_id='delta' AND kind='score' AND content_key=?`, key).Scan(&lv); err != nil {
+			t.Fatalf("读 delta 成绩投影: %v", err)
+		}
+		var sc hub.Score
+		if err := json.Unmarshal([]byte(lv), &sc); err != nil {
+			t.Fatalf("解码 delta 成绩投影: %v", err)
+		}
+		return sc
+	}
+	deltaOf := func(preview RunPreview) RunTargetPreview {
+		t.Helper()
+		for _, tp := range preview.Targets {
+			if tp.ForkID == "delta" {
+				return tp
+			}
+		}
+		t.Fatalf("预演缺 delta 目标：%+v", preview.Targets)
+		return RunTargetPreview{}
+	}
+	// 首轮收集：两端各自入 hub，presence 才有成绩投影。
+	if _, err := b.Sync.PrepareRun(); err != nil {
+		t.Fatalf("PrepareRun: %v", err)
+	}
+	if sc := deltaScore(); sc.BeatmapInfoHash == nil || *sc.BeatmapInfoHash != "" {
+		t.Fatalf("夹具前提不成立：delta 成绩关系目标 = %v，期望空串（断链）", sc.BeatmapInfoHash)
+	}
+
+	preview, err := b.Sync.PrepareSelected(sel)
+	if err != nil {
+		t.Fatalf("PrepareSelected: %v", err)
+	}
+	if delta := deltaOf(preview); delta.Items != 1 || delta.Breakdown[string(hub.KindScore)+"|update"] != 1 {
+		t.Fatalf("断链成绩拍板后 delta 可写入 = %d（%v），期望 1 个成绩更新（就地更新补链，不是空转）",
+			delta.Items, delta.Breakdown)
+	}
+	if _, err := b.Sync.CommitRun(preview.RunID); err != nil {
+		t.Fatalf("CommitRun: %v", err)
+	}
+	if got := deltaScore().BeatmapInfoHash; got == nil || *got != diffHash {
+		t.Fatalf("拍板后 delta 成绩关系目标 = %v，期望挂到难度 %s", got, diffHash)
+	}
+	// 链已补上：同样的拍板收敛为 0 项，不再反复出现在可写入清单里。
+	preview, err = b.Sync.PrepareSelected(sel)
+	if err != nil {
+		t.Fatalf("二次 PrepareSelected: %v", err)
+	}
+	if got := deltaOf(preview).Items; got != 0 {
+		t.Fatalf("补链后 delta 可写入 = %d，期望 0（写面已一致）", got)
+	}
+}
+
 // TestPrepareRunGuardBlockedForkReleasesCollectGate 排序在前的端被守卫
 // 拦截（没走到入 hub）也必须放行后续端——否则后序端在入 hub 闸门上永久
 // 等待，整轮预演卡死（「留着一个 fork 的游戏没关」是现实场景）。delta

@@ -8,8 +8,9 @@ package deploy
 // 「将写入」。
 //
 // 对偶关系是硬约束：scoreWriter.matchesCanonical / skinWriter.matchesCanonical
-// 比哪些列，这里就必须比哪些列（不写的列不比——ID/Hash/BeatmapHash 键
-// 面、Files、异域更新的 S8 三列、端本地的 PP）。
+// 比哪些列，这里就必须比哪些列（不写的列不比——ID/Hash 键面、Files、
+// 异域更新的 S8 三列、端本地的 PP）。BeatmapHash 列不在比较面：写入器
+// 比的是 BeatmapInfo 关系目标，仅当投影不带关系信息时才退回用该列近似。
 // TestScoreWriteFaceMatchesWriterResumeCheck 用真实 realm 行机械核对。
 
 import (
@@ -28,8 +29,9 @@ func SkinWriteFaceEqual(a, b hub.Skin) bool {
 }
 
 // ScoreWriteFaceEqual 两份成绩载荷在写入器就地更新的写面上是否相等。
-// sameRealm = 来源端与目标端同一账号域（S8）：同域时 OnlineID 三列在
-// 写面内，异域更新不触碰它们、也不比。
+// a 是目标端的当前投影，b 是将要写入的载荷。sameRealm = 来源端与目标端
+// 同一账号域（S8）：同域时 OnlineID 三列在写面内，异域更新不触碰它们、
+// 也不比。
 func ScoreWriteFaceEqual(a, b hub.Score, sameRealm bool) bool {
 	if a.ClientVersion != b.ClientVersion {
 		return false
@@ -66,14 +68,27 @@ func ScoreWriteFaceEqual(a, b hub.Score, sameRealm bool) bool {
 	if !slices.Equal(a.Pauses, b.Pauses) {
 		return false
 	}
-	// 结构挂接对偶：BeatmapInfo 指向的难度 Hash、Ruleset 的 ShortName。
-	if a.BeatmapHash != b.BeatmapHash || a.RulesetShortName != b.RulesetShortName {
+	// 结构挂接对偶：BeatmapInfo 关系指向的难度 Hash、Ruleset 的 ShortName。
+	if !beatmapLinkEqual(a, b) || a.RulesetShortName != b.RulesetShortName {
 		return false
 	}
 	if a.User.Username != b.User.Username || a.User.CountryString != b.User.CountryString {
 		return false
 	}
 	return !sameRealm || a.User.OnlineID == b.User.OnlineID
+}
+
+// beatmapLinkEqual 目标端成绩行的谱面挂接是否已是写入后的形态。写入器的
+// 重续判定（writer_score.matchesCanonical）比的是 BeatmapInfo 关系指向的
+// 难度——关系为空必不一致，就地更新会补链；只比 BeatmapHash 列的话，
+// 断链的行会被预演判成空转，补不上。目标投影带关系信息（BeatmapInfoHash
+// 非 nil）时按关系目标比；不带（成绩类没有 BeatmapInfo 列的 fork，现有
+// 四端该列齐备）无从判断，退回比 BeatmapHash 列。
+func beatmapLinkEqual(target, payload hub.Score) bool {
+	if target.BeatmapInfoHash == nil {
+		return target.BeatmapHash == payload.BeatmapHash
+	}
+	return *target.BeatmapInfoHash == payload.BeatmapHash
 }
 
 func optInt64Equal(a, b *int64) bool {
