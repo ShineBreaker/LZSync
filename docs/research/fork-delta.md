@@ -59,6 +59,7 @@ delta **未改任何服务器端点**。逐字节一致的文件（diff 无输�
 
 - 官方：`lazer/osu.Game/Database/RealmAccess.cs:106` — `private const int schema_version = 52;`
 - delta：`delta/osu.Game/Database/RealmAccess.cs:105` — `private const int schema_version = 51;`
+- Realm 包版本：delta `b50ac1d` 的 `osu.Game/osu.Game.csproj:42` 为 `<PackageReference Include="Realm" Version="20.1.0" />`，与官方 `c752ffb`（同文件 :40）相同（2026-12-12 经 GitHub API 复核）。
 
 官方版本历史注释（RealmAccess.cs 顶部，两边共有部分）：
 
@@ -346,7 +347,13 @@ public class HitCountMessage : OsuWebSocketMessage
 
 ### 5.5 delta 缺失的官方能力（基线落后所致）
 
-delta 中不存在（官方有）的代表性文件：`Models/RealmOnlineAsset.cs`、`Graphics/OnlineAssetCachingStore.cs`、`Screens/RankingV2/`、`Online/API/Requests/UploadScreenshot.cs`、`Scoring/IConfiguredMod.cs`、`Overlays/Chat/WatchCommand.cs`、编辑器快捷键绑定（`GlobalActionContainer` 中 EditorSelectTool 等 13 个键位）、`Screenshot 上传（Shift+F12）`、设置项见 §3.2。
+delta 中不存在（官方有）的代表性文件：`Models/RealmOnlineAsset.cs`、`Graphics/OnlineAssetCachingStore.cs`、`Screens/RankingV2/`、`Online/API/Requests/UploadScreenshot.cs`、`Scoring/IConfiguredMod.cs`、`Overlays/Chat/WatchCommand.cs`、编辑器快捷键绑定、`Screenshot 上传（Shift+F12）`、设置项见 §3.2。
+
+键位动作枚举的逐值对照（2026-12-11 补查 `osu.Game/Input/Bindings/GlobalActionContainer.cs` 与四个 `osu.Game.Rulesets.*/<X>InputManager.cs`，delta `b50ac1d` 对官方 `c752ffb`）：
+
+- 全局 `GlobalAction`：delta 是官方的前缀 0..98（99 个成员），逐值同名；官方 99..120 的 21 个 `Editor*` 成员与 `TakeAndUploadScreeshot`(120) delta 没有。
+- 规则集动作：`OsuAction` / `TaikoAction` / `CatchAction` / `ManiaAction` 的游玩段（0 起）逐值同名，编辑器段（10000 起）delta 没有。
+- 没有同号异名的值：delta 的编号是官方的子集。
 
 ## 6. files/ 目录布局（问题 6）
 

@@ -10,6 +10,7 @@
 - 两侧 `global.json` 完全一致（`sdk.version = 10.0.100, rollForward: latestFeature`）。
 - 因为 g0v0 无法提供 merge-base，直接 `diff -rq` 会混入「上游在 g0v0 基点之后、10-24 之前的演进」噪音（例如官方重构了开场流程：lazer 已无 `Screens/Menu/Disclaimer.cs`，新增 `Configuration/IntroSequence.cs`、`Screens/Menu/IntroTriangles.cs` 等 9 个文件，而 g0v0 仍是旧结构）。因此本调研以 **fork 指纹法** 为主：g0v0 的版权头规范（其 AGENTS.md 规定改过的文件第二行版权署名加 `& GooGuTeam`）使 `grep -rl GooGuTeam` 能可靠圈出 fork 侧改动/新增的文件——共 208 个（含 18 个测试文件）。
 - 逐文件内容 diff 采用 `diff --strip-trailing-cr`，并剔除版权头行后判定实质差异。
+- 2026-12-11 补查键位动作枚举（§2.2）：另经 GitHub API 读取 `v2` 分支 HEAD `500a0cf` 的 `GlobalActionContainer.cs` 与四个规则集的 `*InputManager.cs`，未落本地快照。
 
 ## 1. 身份与数据目录
 
@@ -65,6 +66,7 @@ BeatmapSubmissionServiceUrl = @"https://lazer-api.g0v0.top/beatmap-submission";
 **结论：g0v0 未对 Realm schema 做任何结构性改动。**
 
 - schema 版本：两侧 `osu.Game/Database/RealmAccess.cs` 均为 `private const int schema_version = 52;`，该文件除品牌字符串（日志里的 osu!→g0v0!）外无差异。
+- Realm 包版本：g0v0 `691c28e` 的 `osu.Game/osu.Game.csproj:66` 为 `<PackageReference Include="Realm" Version="20.1.0" />`，与官方 `c752ffb`（同文件 :40）相同（2026-12-12 经 GitHub API 复核）。
 - `osu.Game/Models/` 全部文件 diff 后仅版权头差异；全部 20 个 RealmObject 相关文件（含散布在 `Beatmaps/`、`Scoring/`、`Skinning/`、`Rulesets/` 等目录的定义）两侧清单与内容一致。
 - 无新增/删除的表、字段、索引；`BeatmapOnlineStatus` 枚举无差异；无 `Migrations/` 目录（两侧都没有，Realm 迁移由 `RealmAccess` 的备份回滚机制处理）。
 
@@ -122,6 +124,35 @@ public static bool IsBuiltinRuleset(this IRulesetInfo ruleset) => IsLegacyRulese
 ```
 
 即：OnlineID 0–3 内置四模式，4–7 fork 特殊规则集（不落库，见 §5），**≥10 为 g0v0-server 在线规则集市场的第三方规则集**（落库进 RulesetInfo 表）。
+
+### 2.2 键位动作枚举：全局编号自 12 起与官方错位（2026-12-11 补查）
+
+`RealmKeyBinding` 的模型两侧逐字段一致（§2），但 `ActionInt` 只存枚举编号，编号背后的成员由 `osu.Game/Input/Bindings/GlobalActionContainer.cs` 的 `GlobalAction` 定义，而这份文件 fork 侧改过（版权头带 `& GooGuTeam`）：g0v0 把 `TakeAndUploadScreeshot` 插在 `TakeScreenshot` 之后，官方把它追加在枚举末尾。
+
+```csharp
+// g0v0 691c28e：GlobalActionContainer.cs:310-319（略去 [LocalisableDescription] 特性行）
+TakeScreenshot,               // 11
+TakeAndUploadScreeshot,       // 12  ← fork 插在此处
+ToggleGameplayMouseButtons,   // 13
+Back,                         // 14
+
+// 官方 c752ffb：GlobalActionContainer.cs:310-316 与 634-637
+TakeScreenshot,               // 11
+ToggleGameplayMouseButtons,   // 12
+Back,                         // 13
+EditorSeekToEnd,              // 119
+TakeAndUploadScreeshot,       // 120  ← 官方在末尾
+```
+
+（成员名 `TakeAndUploadScreeshot` 少一个 c，是上游原有的拼写。）
+
+逐值对照的结果：
+
+- 两端成员数相同（各 121 个），成员集合也相同；0..11 逐值同名，**12..120 逐值异名**——官方 12..119 在 g0v0 是 13..120，官方 120 在 g0v0 是 12。
+- `v2` 分支 HEAD `500a0cf` 的前 121 个成员与上述基线完全一致，末尾追加 `ToggleVideoRecording`(121)、`ToggleLiveStreaming`(122)（默认键均为 `InputKey.None`），共 123 个。
+- 规则集动作枚举（`osu.Game.Rulesets.{Osu,Taiko,Catch,Mania}/<X>InputManager.cs` 的 `OsuAction` / `TaikoAction` / `CatchAction` / `ManiaAction`，含编辑器段 10000 起）与官方逐值同名。
+
+成员数相同，按个数比对枚举域发现不了这处差异；按编号把键位行原样写到对端，每个键会挂到相邻的另一个功能上。
 
 ## 3. 设置差异（OsuConfigManager）
 
@@ -200,7 +231,7 @@ public static bool IsBuiltinRuleset(this IRulesetInfo ruleset) => IsLegacyRulese
    - `ScoreInfo.PP`：官方服务器不回填 PP（提交成功回调不写此字段），g0v0 会把服务器返回的实时 PP 写进本地成绩。同步时 g0v0 侧的 PP 值对官方侧是有意义的差异（官方侧该列常为 null，由官方服务器另行计算）。
    - `OsuSetting` 新增键（§3 表格）：同步 `framework` 设置/`game.ini` 类文件时这些键在官方侧是未知值；`ReleaseStream` 的枚举名 `G0V0`/`Robin` 与官方 `Lazer`/`Tachyon` 不通用。
 3. **可以直接复制的资产**：`files/` 哈希池目录（§4）可整体共享/复制，无 fork 语义；`screenshots/`、`skins/` 同理（SkinInfo 无差异）。`rulesets/` 目录里的 dll 与 `rulesets.json` 是 g0v0 特有（官方读 `rulesets/` 但没有 json 管理层，dll 本身两边都能加载——但 g0v0-server 市场安装的规则集 OnlineID ≥10 是服务器侧约定，官方环境下无意义）。
-4. **不需要担心的**：谱面（BeatmapSetInfo/BeatmapInfo/BeatmapMetadata）、皮肤（SkinInfo）、收藏（BeatmapCollection）、按键绑定（RealmKeyBinding）、ModPreset、RealmRulesetSetting 的持久化结构两侧完全一致，可按官方语义直接同步。
+4. **不需要担心的**：谱面（BeatmapSetInfo/BeatmapInfo/BeatmapMetadata）、皮肤（SkinInfo）、收藏（BeatmapCollection）、ModPreset、RealmRulesetSetting 的持久化结构两侧完全一致，可按官方语义直接同步。按键绑定（RealmKeyBinding）的**结构**同样一致，但全局动作的编号自 12 起错位（§2.2），不能按编号原样同步。
 5. **在线身份不互通**：账号体系独立（OAuth ClientSecret/服务器不同），两边的 `OnlineID`（用户/谱面/成绩）分属不同命名空间，同步时凡 `OnlineID`/`has_replay` 等在线字段都应视为服务器本地标识，不可跨侧对拷（复制谱面本地文件没问题，但 BeatmapSetInfo.OnlineID 在官方侧指向不同谱面）。
 
 ## 8. 未确认事项

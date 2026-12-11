@@ -341,6 +341,8 @@ Ez 改了三处 JSON 反序列化（官方为直转）：
 
 `docs/EZ-UPSTREAM-MERGE.md`：最近一次上游合并 tag 为 `2026.819.0-tachyon`；合并纪律「schema_version 跟上游，EZ_REALM_SCHEMA_VERSION 仅 Ez 字段」「新功能优先放 `osu.Game/EzOsuGame/**` 或 `*.Ez.cs` partial」。Ez fork 的 framework/resources 版本 `2026.1023.0-ez2lazer` / `2026.1022.0-ez2lazer`。
 
+键位动作枚举与官方参照逐值同名（2026-12-11 补查 `9190e03` 对 `c752ffb`：`GlobalActionContainer.cs` 的 `GlobalAction` 121 个成员、四个规则集 `*InputManager.cs` 的 `OsuAction` / `TaikoAction` / `CatchAction` / `ManiaAction` 全部同号同名），键位行不需要按编号换算。
+
 ---
 
 ## 6. files/ 目录布局（问题 6）

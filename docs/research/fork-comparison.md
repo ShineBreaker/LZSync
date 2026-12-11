@@ -378,9 +378,22 @@ framework.ini 承载显示器分辨率、音频设备名、输入设备等**机�
 
 ScoreInfo.ClientVersion 记录打出成绩的客户端版本（lazer-baseline §2.7）。跨端同步时保留来源端的原值即可（信息性字段，不需转换，也不该篡改）。
 
-### D20. 键位 ActionInt 枚举演进 — 策略：需用户确认 / 按端映射
+### D20. 键位 ActionInt 枚举演进 — 策略：两端同号同名才放行，否则跳过并计不支持
 
-`RealmKeyBinding.ActionInt` 是裸 int（全局 GlobalAction 或规则集 Action 枚举值）。官方 2026-07/08 之后新增了 13 个编辑器键位等（fork-delta §5.5），delta 基线没有这些枚举值；跨端同步键位行时，高版本端的 ActionInt 在低版本端可能指向错误动作或越界。结构可同步（C10），但**数值语义需按 (端, 枚举域) 校验/映射**，遇到未知值跳过并计数。EZRealmSync 未同步键位，无先例策略——**需用户确认**默认策略（建议：仅同步两端枚举域交集内的行）。
+`RealmKeyBinding.ActionInt` 是裸 int（全局 GlobalAction 或规则集 Action 枚举值），库内没有成员名，同号是否同一个动作只能对照各端源码的枚举定义（lazer-baseline §2.12 补记）。结构可同步（C10），数值语义不能默认一致。逐值对照：
+
+| 端 | 全局 `GlobalAction` | 规则集动作（osu / taiko / catch / mania） |
+|---|---|---|
+| **osu!lazer**（官方） | 121 个成员，`TakeAndUploadScreeshot` 在末尾（120） | — |
+| **DeltaLazer**（delta） | 官方的前缀 0..98；官方 99..120 的 21 个 `Editor*` 与 `TakeAndUploadScreeshot` 没有（fork-delta §5.5） | 缺编辑器段（10000 起），其余逐值同名（fork-delta §5.5） |
+| **Ez2Lazer**（Ez） | 与官方逐值同名（fork-ez2lazer §5.5） | 与官方逐值同名（fork-ez2lazer §5.5） |
+| **g0v0!**（g0v0） | 0..11 与官方同名；`TakeAndUploadScreeshot` 插在 12，官方 12..119 顺延为 13..120——成员数同样是 121，12..120 逐值异名；`v2` 末尾另有 121、122 两个成员（fork-g0v0 §2.2） | 与官方逐值同名（fork-g0v0 §2.2） |
+
+同号异名不只来自「一端多出成员」：g0v0 与官方的全局成员数相同，却从 12 起整体错开一位。按编号原样同步，每个键会挂到相邻的另一个功能上（2026-12-08 事故：lazer 的全局键位经冲突处置写进 g0v0，93 个全局动作错位）。
+
+**策略**：`ActionInt` 须在源端与目标端是同一个动作（枚举成员同号同名）才放行；一端越域或两端同号异名一律跳过并计「不支持」（B3 全局交集），不按动作名做映射换算。判定在 `deploy.keyBindingActionAllowed`，各端枚举表登记在 `forks.ForkProfile.KeyBindingAction`；规则集名不在表内的键位（如 `bms`）与未登记的 fork 照常放行。代价：g0v0 作为目标端时，全局键位只有 0..11 参与同步。EZRealmSync 未同步键位，无先例策略。
+
+各端枚举表是静态数据，钉住上述调研的提交；上游在枚举中间增删成员后须重新对照，否则同号异名会重新被放行。
 
 ### D21. Ez 专有皮肤 — 策略：丢弃（向官方方向）
 
@@ -476,7 +489,7 @@ g0v0-server 的谱面 approval/在线状态裁决、RX/AP 成绩排行聚合均�
 | g0v0 库 → 其他端 | 丢 OnlineID ≥10 规则集行及指向它的成绩；OnlineID/PP 处置需确认 | D8、D10、R1 |
 | delta gimmick 谱面 | 检测 section 头；以 delta 侧为权威源；阻断「官方编辑回传」链路 | D11、R6 |
 | game.ini | 共有键白名单拷贝；剔除 Token/Username/ReleaseStream | D12、D14、D15 |
-| 键位（RealmKeyBinding） | ActionInt 按 (端, 枚举域) 校验，交集外跳过 | D20 |
+| 键位（RealmKeyBinding） | ActionInt 须在源端与目标端同号同名（枚举成员对照），越域或同号异名跳过并计不支持 | D20 |
 | ModPreset | ModsJson 过 fork 白名单过滤（结构四端一致但内容可含 Ez mod） | C2 + D7 |
 | 谱面行为字段（LastPlayed/EditorTimestamp/Offset/Hidden） | 字段级合并策略（LastWrite-wins / max / 不同步） | D22 |
 | 库文件路径与 schema 版本 | 每端数据根映射 + 版本编码解码 + 动态打开钉死 schema | D1、D2 |
@@ -508,7 +521,7 @@ flowchart TD
     C -- 否（Ez 列/表、市场规则集行、<br/>外部托管 set、Ez 专有皮肤） --> Y[黄灯: 按目标端收窄规则丢弃+计数]
     C -- 是 --> D{内容含目标端不认识的<br/>语义?（Ez 判定档、未知 HitResult 键、<br/>非官方 mod、gimmick section、<br/>跨服务器 OnlineID/PP）}
     D -- 是 --> E[黄灯: 转换过滤 / 需用户确认]
-    D -- 否 --> F{目标端具备承载条件?<br/>（成绩需 BeatmapHash 对应难度、<br/>键位需枚举域交集）}
+    D -- 否 --> F{目标端具备承载条件?<br/>（成绩需 BeatmapHash 对应难度、<br/>键位需两端同号同名）}
     F -- 否 --> Z[跳过并计数<br/>（绝不写悬空行）]
     F -- 是 --> G[绿灯: 按内容哈希对账、<br/>Guid 以一方为准、动态打开钉死 schema 写入]
 ```
@@ -530,7 +543,7 @@ flowchart TD
 | U9 | g0v0-server 侧谱面状态语义、RX/AP 成绩服务端聚合方式。**2026-12-01 真机取样（谱面状态半项）**：lazer 与 g0v0 两库按 OnlineID 共有的 16942 个难度，StatusInt 相同 16871（99.6%），71 处差异形态为 pending→approved(30)、ranked→loved(13)、ranked→pending(9) 等**单向时间差**（一端在线元数据更新得更晚），分布同形——**无「私服把谱面全标 approved」迹象**；RX/AP 服务端聚合仍未确认 | fork-g0v0 §8 |
 | U10 | g0v0 的 `client.realm` 被官方 lazer 实际打开的兼容性（静态一致、未运行验证） | fork-g0v0 §8 |
 | U11 | ~~g0v0 库中 RETRO 内置皮肤行是否存在~~ **已确认不存在**（2026-11-30 真机：g0v0 Skin 表内置 4 行——classic(g0v0! ver)/triangles/argon/argon pro，无 retro；lazer 有 5 行含 retro） | fork-g0v0 §2 + 本文 C6 |
-| U12 | delta / g0v0 的 Realm NuGet 包版本（官方与 Ez 已确认 20.1.0） | go-realm-options §8-4 |
+| U12 | ~~delta / g0v0 的 Realm NuGet 包版本（官方与 Ez 已确认 20.1.0）~~ **已确认均为 20.1.0**（2026-12-12 经 GitHub API 复核 `osu.Game/osu.Game.csproj`：delta `b50ac1d` :42、g0v0 `691c28e` :66） | go-realm-options §8-4 + fork-delta §2.1 + fork-g0v0 §2 |
 | U13 | delta / g0v0 的进程名（进程守卫名单需要）。**2026-12-01 真机（Guix profile bin / .desktop Exec）**：lazer `osu!`（osu-lazer-bin-2026.1005.0）、Ez `Ez2osu!`（ez2lazer-bin-2026.1115.0-ez2lazer）、g0v0 `g0v0!`（g0v0-bin-2026.1111.1-g0v0）；delta 本机未安装，可执行名仍未记录（守卫名单用户可扩展） | go-realm-options §7-5、§8-4 |
 | U14 | librealm 各平台体积与符号导出面、`.realm` 文件头裸读可行性、mygo sidecar 机制、purego×realm C API 生产稳定性 | go-realm-options §8 |
 | U15 | ~~**调研间冲突**：官方 catch 规则集 ShortName~~ **已确认为 `"fruits"`**（2026-12-01 真机：lazer/delta/g0v0/Ez 四库 Ruleset 表 catch 行 ShortName 均为 `fruits`、OnlineID 2；EZRealmSync 摘录的 `"catch"` 是其源码笔误）。原始记录：g0v0/Ez 调研摘录为 `"fruits"`（源码常量），EZRealmSync 调研摘录其源码为 `"catch"` | fork-g0v0 §2 / fork-ez2lazer §7-D vs ezrealmsync-design §4.3 |

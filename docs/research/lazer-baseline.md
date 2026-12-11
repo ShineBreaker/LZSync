@@ -419,6 +419,14 @@ internal static readonly Guid RANDOM_SKIN     = new Guid("D39DFEFB-477C-4372-B1E
 > / 0 组全同重复行**。因此逻辑键 = `(RulesetName, Variant, ActionInt,
 > KeyCombination)`，按三段键去重会吞掉全部副键位行。
 
+> **动作枚举对照补记（2026-12-11）**：`ActionInt` 只存编号，库内没有成员
+> 名，编号与动作的对应要看各端源码。官方快照 `c752ffb` 的
+> `osu.Game/Input/Bindings/GlobalActionContainer.cs` 里 `GlobalAction` 共
+> 121 个成员，`TakeAndUploadScreeshot` 在末尾（120）；规则集动作在
+> `osu.Game.Rulesets.{Osu,Taiko,Catch,Mania}/<X>InputManager.cs`，游玩段
+> 0 起、编辑器段 10000 起。各 fork 与官方的逐值对照见 fork-comparison
+> §3-D20。
+
 ### 2.13 RealmRulesetSetting（表名 "RulesetSetting"）
 
 `osu.Game/Configuration/RealmRulesetSetting.cs`：
