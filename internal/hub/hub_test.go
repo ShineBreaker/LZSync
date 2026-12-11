@@ -290,6 +290,39 @@ func TestHB1StrongKeyVersionChain(t *testing.T) {
 	}
 }
 
+// TestSetDecisionChainTail B6：判定层每轮推进后链尾拨到决定版本——当前
+// 版本由判定给出，不再由收集先后决定（收集序下 hv3 是链尾，判定决定
+// hv2 时链尾应回拨 hv2 且其余版本统一链向它）。
+func TestSetDecisionChainTail(t *testing.T) {
+	s := openMem(t)
+	applySnap(t, s, Snapshot{ForkID: "A", CollectedAt: t0,
+		BeatmapSets: []BeatmapSet{mkSet("hv1", 100, "AR", "TI", "AU", "Easy")}})
+	applySnap(t, s, Snapshot{ForkID: "B", CollectedAt: t0.Add(time.Hour),
+		BeatmapSets: []BeatmapSet{mkSet("hv2", 100, "AR", "TI", "AU", "Easy", "Hard")}})
+	applySnap(t, s, Snapshot{ForkID: "C", CollectedAt: t0.Add(2 * time.Hour),
+		BeatmapSets: []BeatmapSet{mkSet("hv3", 100, "AR", "TI", "AU", "Extra")}})
+
+	if err := s.SetDecisionChainTail(context.Background(), "online:100", "hv2"); err != nil {
+		t.Fatalf("SetDecisionChainTail: %v", err)
+	}
+	if tail := queryNullString(t, s, `SELECT superseded_by FROM beatmap_set WHERE content_hash='hv2'`); tail.Valid {
+		t.Errorf("hv2.superseded_by = %q，期望 NULL（决定链尾）", tail.String)
+	}
+	for _, h := range []string{"hv1", "hv3"} {
+		if got := queryNullString(t, s, `SELECT superseded_by FROM beatmap_set WHERE content_hash='`+h+`'`); !got.Valid || got.String != "hv2" {
+			t.Errorf("%s.superseded_by = %+v，期望 hv2（统一收敛）", h, got)
+		}
+	}
+	sets, err := s.CurrentBeatmapSets(context.Background())
+	if err != nil || len(sets) != 1 || sets[0].Set.Hash != "hv2" {
+		t.Fatalf("当前版本集合 = (%d,%v)，期望仅 hv2（判定决定）", len(sets), err)
+	}
+	// 空键/空版本安全返回。
+	if err := s.SetDecisionChainTail(context.Background(), "", "hv2"); err != nil {
+		t.Errorf("空身份键应安全返回: %v", err)
+	}
+}
+
 // --- HB1：旧版本回扫不成环（环会让整条链退出当前版本集合）---
 
 func TestHB1RescanOldVersionKeepsChain(t *testing.T) {

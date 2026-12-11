@@ -742,6 +742,29 @@ func (s *realSync) CommitRun(runID string) (RunReport, error) {
 	if err := s.deps.Hub.AdvanceBaselines(ctx, rows); err != nil {
 		logbuf.Errorf("sync: 基线推进失败：%v", err)
 		report.BaselineError = err.Error()
+	} else {
+		// §0.3：当前版本由判定给出——决定值单版本的身份把链尾拨到决定
+		// 版本（收集序建链退为登记，链尾推进权归判定）。失败与基线推进
+		// 同级上报，不阻断报告。
+		for uk := range scope {
+			dec := run.decs[uk]
+			if dec == nil || !dec.decided || dec.conflict {
+				continue
+			}
+			if uk.kind != string(hub.KindBeatmapSet) || strings.HasPrefix(uk.identity, "set:") {
+				continue
+			}
+			hs := decodeSetFP(dec.fp)
+			if len(hs) != 1 {
+				continue
+			}
+			if err := s.deps.Hub.SetDecisionChainTail(ctx, uk.identity, hs[0]); err != nil {
+				logbuf.Errorf("sync: 推进版本链链尾失败 ik=%s: %v", uk.identity, err)
+				if report.BaselineError == "" {
+					report.BaselineError = err.Error()
+				}
+			}
+		}
 	}
 	appliedTotal, errForks, skipForks := 0, 0, 0
 	for _, fr := range report.Forks {

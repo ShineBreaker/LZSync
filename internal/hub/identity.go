@@ -220,6 +220,36 @@ WHERE content_hash!=?
 	return nil
 }
 
+// SetDecisionChainTail 把三方判定决定版本设为身份链尾（§0.3：当前版本
+// 由判定给出，不再由收集先后决定）。不动确认态与否决态；空键/空版本
+// 直接返回。收集侧的建链只作登记（首见成尾），链尾推进权归判定层每轮
+// 基线推进时调用。
+func (s *Store) SetDecisionChainTail(ctx context.Context, identityKey, winnerHash string) error {
+	if identityKey == "" || winnerHash == "" {
+		return nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("hub: 开链尾推进事务: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE beatmap_set SET superseded_by=NULL WHERE content_hash=?`, winnerHash); err != nil {
+		return fmt.Errorf("hub: 置判定链尾 %q: %w", winnerHash, err)
+	}
+	if _, err := tx.ExecContext(ctx, `
+UPDATE beatmap_set SET superseded_by=?
+WHERE content_hash!=?
+  AND content_hash IN (SELECT content_hash FROM identity_version WHERE identity_key=?)`,
+		winnerHash, winnerHash, identityKey); err != nil {
+		return fmt.Errorf("hub: 收敛判定版本链 %q→%q: %w", identityKey, winnerHash, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("hub: 提交链尾推进: %w", err)
+	}
+	return nil
+}
+
 // RejectedIdentities 全部已否决的身份键（判定层据此把各版本拆成独立单位；
 // 对账层据此不再产出弱键「疑似版本更新」）。
 func (s *Store) RejectedIdentities(ctx context.Context) (map[string]bool, error) {
