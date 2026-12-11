@@ -1,6 +1,6 @@
 # LZSync
 
-LZSync 管理同一台机器上多个 osu!lazer fork 的数据：以 SQLite 中枢为单一真相源，在各 fork 的 realm 库之间收集与投放可同步内容（曲库、收藏、皮肤、成绩、设置）。
+LZSync 管理同一台机器上多个 osu! 客户端的数据：以 SQLite 中枢为单一真相源，在四个 osu!lazer fork 的 realm 库与 osu!stable 的文件之间收集与投放可同步内容（曲库、收藏、皮肤、成绩、设置）。
 
 ## Language
 
@@ -10,8 +10,12 @@ LZSync 管理同一台机器上多个 osu!lazer fork 的数据：以 SQLite 中�
 osu!lazer 官方客户端或其衍生客户端（lazer、DeltaLazer、Ez2Lazer、g0v0）之一，每个 fork 拥有独立的数据目录与 realm 库。
 _Avoid_: 游戏、客户端（单用有歧义时）、镜像
 
+**旧版端（Legacy Client）**:
+osu!stable：没有 realm 库，数据是 osu!.db、collection.db、Songs/、Skins/ 与 osu!.<user>.cfg。谱面集、收藏、皮肤、规则集设置与 game.ini 可双向同步；成绩、键位、Mod 预设在它那里没有投放载体。
+_Avoid_: stable fork、旧客户端
+
 **数据目录（Data Directory）**:
-一个 fork 存放 client.realm、files/ 与各 ini 文件的根目录；同一台机器上各 fork 的数据目录天然隔离。
+一个端存放自己数据的根目录：fork 是 client.realm、files/ 与各 ini 文件，旧版端是 osu!.db、collection.db、Songs/、Skins/ 与 osu!.<user>.cfg。同一台机器上各端的数据目录天然隔离。
 _Avoid_: 安装目录、游戏目录
 
 **Hub（中枢）**:
@@ -23,19 +27,19 @@ _Avoid_: 主库、云端（并非远程）
 _Avoid_: 导入、备份
 
 **投放（Deploy）**:
-把同步判定出的取值写入一个目标端的 realm 库并为其建文件链接的方向。
+把同步判定出的取值写入一个目标端的方向：fork 写 realm 库，旧版端写文件。
 _Avoid_: 同步（不指明方向时含混）、导出
 
 **一轮同步（Sync Run）**:
-用户点击「同步」触发的一次完整流程：快照全部参与端 → 判定 → 逐个投放到全部目标端 → 推进基线。
+用户点击「同步」触发的一次完整流程：快照全部参与端 → 判定 → 并行投放到全部目标端 → 推进基线。
 _Avoid_: 同步任务、自动同步
 
 **来源端（Source）**:
-在设置中开启「来源」角色的 fork；它的数据与改动进入 hub 并可传播到其他端。仅来源端绝不被写入。
+在设置中开启「来源」角色的端；它的数据与改动进入 hub 并可传播到其他端。仅来源端绝不被写入。
 _Avoid_: 源库（易与单次投放的源混淆）
 
 **目标端（Target）**:
-在设置中开启「目标」角色的 fork；它接受投放，其集合决定全局交集。
+在设置中开启「目标」角色的端；它接受投放，其集合决定全局交集。
 _Avoid_: 目的端、同步端
 
 **数据板块（Data Section）**:
@@ -93,7 +97,7 @@ _Avoid_: 副本、分支版本
 _Avoid_: 快照（presence 另有含义）、上次值
 
 **三方判定（Three-Way Decision）**:
-用基线、各端当前值决定是否传播：只有一方相对基线改动 → 传播该改动；多方各改或无基线分歧 → 冲突。
+用基线、各端当前值决定是否传播：只有一方相对基线改动 → 传播该改动；多方各改或无基线分歧 → 冲突；来源端都没变而目标端缺席 → 用来源端当前值或中枢值补缺。
 _Avoid_: 合并（暗示自动合字段）、仲裁
 
 **冲突（Conflict）**:
@@ -115,7 +119,7 @@ _Avoid_: 本地行为字段、私有列（fork 专有列另有含义）
 _Avoid_: 物理删除、真删
 
 **写入白名单（Write Whitelist）**:
-官方基线列 ∩ 源库实际列 ∩ 目标库实际列的三方交集；投放只写交集内的列。
+官方基线列 ∩ 目标库实际列；投放只写交集内的列。
 _Avoid_: 全量复制
 
 **批（Batch）**:
@@ -135,7 +139,7 @@ realm 在库旁生成的运行文件（.lock/.management/.note）；打开库必
 _Avoid_: 临时文件
 
 **结构档案（Structure Archive）**:
-从真实库采集的某（fork, 磁盘版本）的 class/列清单；fork 专有列判定与白名单求交的运行时权威。
+从真实库采集的某（fork, 磁盘版本）的 class/列清单；fork 身份识别与专有列判定的降级依据。写入集按目标库现场结构求交，不读它。
 _Avoid_: schema 缓存（易误会为可执行缓存）
 
 **磁盘版本（Disk Version）**:
