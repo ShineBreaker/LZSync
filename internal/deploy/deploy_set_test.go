@@ -814,7 +814,14 @@ func TestDeployBeatmapSetS8(t *testing.T) {
 		if !ok {
 			t.Fatal("异域新行投放后读回缺集")
 		}
-		assertSetDeepEqual(t, got, set2, set2.OnlineID, true) // 谱面 id 同属 ppy；Author 仍是账号域，置 -1
+		// B7：异域新建本地字段取同域值——oppy 域无端持有 set2 → 清零默认。
+		want2 := set2
+		want2.DateAdded = time.Time{}
+		want2.StatusInt = 0
+		for i := range want2.Beatmaps {
+			clearBeatmapLocal(&want2.Beatmaps[i])
+		}
+		assertSetDeepEqual(t, got, want2, set2.OnlineID, true) // 谱面 id 同属 ppy；Author 仍是账号域，置 -1
 	})
 
 	// ③ 异域更新不触碰（§0-B2/B4：canonical 首见即定 + 冲突默认不落地
@@ -915,8 +922,10 @@ func TestDeployG0v0KeepsBeatmapIdentityForLeaderboard(t *testing.T) {
 		if len(got.Beatmaps) != 1 || got.Beatmaps[0].OnlineID != set.Beatmaps[0].OnlineID {
 			t.Errorf("难度 OnlineID = %+v，期望 %d", got.Beatmaps, set.Beatmaps[0].OnlineID)
 		}
-		if got.Beatmaps[0].StatusInt != 1 {
-			t.Errorf("难度 Status = %d，期望 Ranked(1)", got.Beatmaps[0].StatusInt)
+		// B7：异域（lazer→g0v0）新建时本地字段清零——排行榜按 OnlineID
+		// 查询（上方已断言保留的官方谱面 id），不依赖本地 Status。
+		if got.Beatmaps[0].StatusInt != 0 {
+			t.Errorf("难度 Status = %d，期望异域清零 0（B7）", got.Beatmaps[0].StatusInt)
 		}
 		if got.Beatmaps[0].Metadata.Author.OnlineID != -1 {
 			t.Errorf("Author.OnlineID = %d，期望 -1（账号域仍隔离）", got.Beatmaps[0].Metadata.Author.OnlineID)

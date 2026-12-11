@@ -444,6 +444,7 @@ func (r *Runner) runBatch(ctx context.Context, realm *realmc.Realm, targetFork s
 		switch item.Kind {
 		case hub.KindCollection:
 			var c hub.Collection
+			colSrc := item.SourceFork
 			if item.PayloadJSON != "" {
 				// 三方判定决定值载荷（§0.3：逐成员合并后的目标端应有
 				// 成员集，与 canonical 首见成员集可能不同）。
@@ -451,9 +452,10 @@ func (r *Runner) runBatch(ctx context.Context, realm *realmc.Realm, targetFork s
 					return nil, nil, nil, fmt.Errorf("批内项 %s: 决定值载荷解码: %w", item.ContentKey, err)
 				}
 			} else {
+				var origin hub.Origin
 				var ok bool
 				var err error
-				c, _, ok, err = r.deps.Hub.LoadCollection(ctx, item.ContentKey)
+				c, origin, ok, err = r.deps.Hub.LoadCollection(ctx, item.ContentKey)
 				if err != nil {
 					return nil, nil, nil, err
 				}
@@ -461,6 +463,15 @@ func (r *Runner) runBatch(ctx context.Context, realm *realmc.Realm, targetFork s
 					// hub 不删实体（§4.4）；缺行只可能是并发清除类操作，按跳过计。
 					skips["hub 实体表中无此收藏（计划与真相源不符，跳过）"]++
 					continue
+				}
+				if colSrc == "" {
+					colSrc = origin.Fork
+				}
+			}
+			// B7：异域新建时 LastModified 取同域端值（无则默认）。
+			if item.Action == ActionCreate {
+				if err := r.applyCollectionLocalFields(ctx, &c, colSrc, targetFork); err != nil {
+					return nil, nil, nil, fmt.Errorf("批内项 %s: %w", item.ContentKey, err)
 				}
 			}
 			ap, skip, rep, err := colW.exec(c, item.Action)
@@ -493,6 +504,12 @@ func (r *Runner) runBatch(ctx context.Context, realm *realmc.Realm, targetFork s
 			src := origin.Fork
 			if item.SourceFork != "" {
 				src = item.SourceFork
+			}
+			// B7：异域新建/版本替换时本地字段取同域端值（无则默认）。
+			if item.Action == ActionCreate || item.Action == ActionVersionReplace {
+				if err := r.applySetLocalFields(ctx, &bs, src, targetFork); err != nil {
+					return nil, nil, nil, fmt.Errorf("批内项 %s: %w", item.ContentKey, err)
+				}
 			}
 			ap, skip, rep, err := setW.exec(bs, item.OldContentKey, idScope{
 				beatmap: s8SameBeatmapRealm(src, targetFork),
@@ -554,6 +571,12 @@ func (r *Runner) runBatch(ctx context.Context, realm *realmc.Realm, targetFork s
 			src := originFork
 			if item.SourceFork != "" {
 				src = item.SourceFork // §0.3 决定值来源端优先于 canonical origin
+			}
+			// B7：异域新建时 PP 取同域端值（无则默认）。
+			if item.Action == ActionCreate {
+				if err := r.applyScoreLocalFields(ctx, &sc, src, targetFork); err != nil {
+					return nil, nil, nil, fmt.Errorf("批内项 %s: %w", item.ContentKey, err)
+				}
 			}
 			ap, skip, rep, err := scoreW.exec(sc, s8SameRealm(src, targetFork), targetFork, peers, item.Action, item.Restore)
 			if err != nil {

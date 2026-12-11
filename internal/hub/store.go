@@ -412,6 +412,27 @@ type ForkPresenceEntry struct {
 	CollectedAt int64 // Unix 毫秒
 }
 
+// PresencePayloads 返回某 (kind, contentKey) 在各端的 presence 投影载荷
+//（fork → local_values JSON）。供 deploy 的 B7 同域本地字段取数（§0.2
+// B7：新建行取同 ServerRealm 来源端的值）——只查单键，不全量拉 kind。
+func (s *Store) PresencePayloads(ctx context.Context, kind EntityKind, contentKey string) (map[string]string, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT fork_id, local_values FROM presence WHERE kind=? AND content_key=? ORDER BY fork_id`, kind, contentKey)
+	if err != nil {
+		return nil, fmt.Errorf("hub: 查 presence(%s,%s): %w", kind, contentKey, err)
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var f, lv string
+		if err := rows.Scan(&f, &lv); err != nil {
+			return nil, fmt.Errorf("hub: 读 presence payload: %w", err)
+		}
+		out[f] = lv
+	}
+	return out, rows.Err()
+}
+
 // ForkPresence 返回某 kind 全部 fork×content_key 的 presence 行。
 // 用于数据浏览页 x/y 聚合（「几端持有此项」），不写。
 func (s *Store) ForkPresence(ctx context.Context, kind EntityKind) ([]ForkPresenceEntry, error) {
