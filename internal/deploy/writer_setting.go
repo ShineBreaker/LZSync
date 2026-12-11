@@ -39,12 +39,13 @@ type rulesetSettingWriter struct {
 	setCols     map[string]int64
 	rulesetCK   uint32
 	rulesetCols map[string]int64
+	allowed     map[string]map[string]bool // 写入列交集面（nil = 不限制）
 	absent      bool
 	absentWhy   string
 }
 
-func prepareRulesetSettingWriter(r *realmc.Realm) (*rulesetSettingWriter, error) {
-	w := &rulesetSettingWriter{r: r, setCols: map[string]int64{}, rulesetCols: map[string]int64{}}
+func prepareRulesetSettingWriter(r *realmc.Realm, allowed map[string]map[string]bool) (*rulesetSettingWriter, error) {
+	w := &rulesetSettingWriter{r: r, setCols: map[string]int64{}, rulesetCols: map[string]int64{}, allowed: allowed}
 	absent := func(why string) (*rulesetSettingWriter, error) {
 		w.absent, w.absentWhy = true, why
 		return w, nil
@@ -55,6 +56,9 @@ func prepareRulesetSettingWriter(r *realmc.Realm) (*rulesetSettingWriter, error)
 	}
 	w.setCK = ck
 	for _, name := range []string{"RulesetName", "Variant", "Key", "Value"} {
+		if allowed != nil && !allowed["RulesetSetting"][name] {
+			continue
+		}
 		if key, err := r.FindProperty(ck, name); err == nil {
 			w.setCols[name] = key
 		}
@@ -201,13 +205,14 @@ type modPresetWriter struct {
 	presetCols  map[string]int64
 	rulesetCK   uint32
 	rulesetCols map[string]int64
+	allowed     map[string]map[string]bool // 写入列交集面（nil = 不限制）
 	presetPK    bool
 	absent      bool
 	absentWhy   string
 }
 
-func prepareModPresetWriter(r *realmc.Realm) (*modPresetWriter, error) {
-	w := &modPresetWriter{r: r, presetCols: map[string]int64{}, rulesetCols: map[string]int64{}}
+func prepareModPresetWriter(r *realmc.Realm, allowed map[string]map[string]bool) (*modPresetWriter, error) {
+	w := &modPresetWriter{r: r, presetCols: map[string]int64{}, rulesetCols: map[string]int64{}, allowed: allowed}
 	absent := func(why string) (*modPresetWriter, error) {
 		w.absent, w.absentWhy = true, why
 		return w, nil
@@ -218,6 +223,9 @@ func prepareModPresetWriter(r *realmc.Realm) (*modPresetWriter, error) {
 	}
 	w.presetCK = ck
 	for _, name := range []string{"ID", "Name", "Description", "Mods", "DeletePending", "Ruleset"} {
+		if allowed != nil && !allowed["ModPreset"][name] {
+			continue
+		}
 		if key, err := r.FindProperty(ck, name); err == nil {
 			w.presetCols[name] = key
 		}
@@ -481,6 +489,9 @@ func (w *modPresetWriter) missingColumns() []string {
 	}
 	var out []string
 	for _, name := range []string{"ID", "Description", "Mods", "DeletePending"} {
+		if w.allowed != nil && !w.allowed["ModPreset"][name] {
+			continue
+		}
 		if _, ok := w.presetCols[name]; !ok {
 			out = append(out, "ModPreset."+name)
 		}

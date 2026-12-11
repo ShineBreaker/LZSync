@@ -302,7 +302,7 @@ func (r *Runner) Deploy(ctx context.Context, plan Plan, prog ProgressFunc) (repo
 			report.GimmickWarnings = appliedGimmickWarnings(plan, report.Applied)
 			return report, err
 		}
-		applied, repointed, batchSkips, err := r.runBatch(ctx, realm, plan.TargetFork, peers, batch, func(cur, n int) {
+		applied, repointed, batchSkips, err := r.runBatch(ctx, realm, plan.TargetFork, peers, plan.ColumnIntersection, batch, func(cur, n int) {
 			emit(StageWrite, bi, cur, n)
 		})
 		if err == nil {
@@ -371,7 +371,7 @@ func (r *Runner) Deploy(ctx context.Context, plan Plan, prog ProgressFunc) (repo
 // 现场复核 + 写入；任何写入异常整批回滚。skip 计数不触发回滚（合法落地
 // 形态）。targetFork 用于 S8 判定（谱面集 OnlineID 携带面）；peers 是全局
 // 交集端清单（§0-B3/G6：成绩/mod/键位的静态兼容性逐端判定）。
-func (r *Runner) runBatch(ctx context.Context, realm *realmc.Realm, targetFork string, peers []string, batch []PlanItem,
+func (r *Runner) runBatch(ctx context.Context, realm *realmc.Realm, targetFork string, peers []string, colIxn map[string]map[string]bool, batch []PlanItem,
 	emit func(cur, total int)) (appl []ItemResult, rep map[int]string, sk map[string]int, retErr error) {
 	dg, err := beginDriftGuard(realm)
 	if err != nil {
@@ -398,37 +398,37 @@ func (r *Runner) runBatch(ctx context.Context, realm *realmc.Realm, targetFork s
 	var colMissing, setMissing, skinMissing, scoreMissing, settingsMissing []string
 	switch batch[0].Kind {
 	case hub.KindCollection:
-		if colW, err = prepareCollectionWriter(realm); err != nil {
+		if colW, err = prepareCollectionWriter(realm, colIxn); err != nil {
 			return nil, nil, nil, err
 		}
 		colMissing = colW.missingColumns()
 	case hub.KindBeatmapSet:
-		if setW, err = prepareBeatmapSetWriter(realm, targetFork); err != nil {
+		if setW, err = prepareBeatmapSetWriter(realm, targetFork, colIxn); err != nil {
 			return nil, nil, nil, err
 		}
 		setMissing = setW.missingColumns()
 	case hub.KindSkin:
-		if skinW, err = prepareSkinWriter(realm); err != nil {
+		if skinW, err = prepareSkinWriter(realm, colIxn); err != nil {
 			return nil, nil, nil, err
 		}
 		skinMissing = skinW.missingColumns()
 	case hub.KindScore:
-		if scoreW, err = prepareScoreWriter(realm); err != nil {
+		if scoreW, err = prepareScoreWriter(realm, colIxn); err != nil {
 			return nil, nil, nil, err
 		}
 		scoreMissing = scoreW.missingColumns()
 	case hub.KindKeyBinding:
-		if kbW, err = prepareKeyBindingWriter(realm); err != nil {
+		if kbW, err = prepareKeyBindingWriter(realm, colIxn); err != nil {
 			return nil, nil, nil, err
 		}
 		settingsMissing = kbW.missingColumns()
 	case hub.KindRulesetSetting:
-		if rsW, err = prepareRulesetSettingWriter(realm); err != nil {
+		if rsW, err = prepareRulesetSettingWriter(realm, colIxn); err != nil {
 			return nil, nil, nil, err
 		}
 		settingsMissing = rsW.missingColumns()
 	case hub.KindModPreset:
-		if mpW, err = prepareModPresetWriter(realm); err != nil {
+		if mpW, err = prepareModPresetWriter(realm, colIxn); err != nil {
 			return nil, nil, nil, err
 		}
 		settingsMissing = mpW.missingColumns()

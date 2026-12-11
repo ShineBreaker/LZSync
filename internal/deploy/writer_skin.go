@@ -38,13 +38,14 @@ type skinWriter struct {
 	// class key（RealmNamedFileUsage 是 embedded 类，经列表挂接）。
 	skinCK, fileCK, usageCK       uint32
 	skinCols, fileCols, usageCols map[string]int64
+	allowed                       map[string]map[string]bool // 写入列交集面（nil = 不限制）
 	skinPK, filePK                bool
 	absent                        bool
 	absentWhy                     string
 }
 
-func prepareSkinWriter(r *realmc.Realm) (*skinWriter, error) {
-	w := &skinWriter{r: r}
+func prepareSkinWriter(r *realmc.Realm, allowed map[string]map[string]bool) (*skinWriter, error) {
+	w := &skinWriter{r: r, allowed: allowed}
 	w.skinCols, w.fileCols, w.usageCols = map[string]int64{}, map[string]int64{}, map[string]int64{}
 	absent := func(why string) (*skinWriter, error) {
 		w.absent, w.absentWhy = true, why
@@ -74,6 +75,9 @@ func prepareSkinWriter(r *realmc.Realm) (*skinWriter, error) {
 		}
 		*c.key = ck
 		for _, name := range c.want {
+			if allowed != nil && !allowed[c.name][name] {
+				continue
+			}
 			if key, err := r.FindProperty(ck, name); err == nil {
 				c.cols[name] = key
 			}
@@ -364,6 +368,9 @@ func (w *skinWriter) missingColumns() []string {
 	var out []string
 	for _, name := range skinScalarCols {
 		if name == "ID" || name == "Hash" {
+			continue
+		}
+		if w.allowed != nil && !w.allowed["Skin"][name] {
 			continue
 		}
 		if _, ok := w.skinCols[name]; !ok {

@@ -81,6 +81,7 @@ type beatmapSetWriter struct {
 	usageCK, userCK, diffCK, usCK                  uint32
 	setCols, bmCols, mdCols, fileCols, rulesetCols map[string]int64
 	usageCols, userCols, diffCols, usCols          map[string]int64
+	allowed                                        map[string]map[string]bool // 写入列交集面（nil = 不限制；embedded 本地列不受约束）
 	embeddedDefaults                               []embeddedDefaultWriter
 	setPK, bmPK, filePK                            bool
 	absent                                         bool
@@ -97,8 +98,8 @@ type embeddedDefaultWriter struct {
 	values   map[string]float64
 }
 
-func prepareBeatmapSetWriter(r *realmc.Realm, forkID string) (*beatmapSetWriter, error) {
-	w := &beatmapSetWriter{r: r, diffSkips: map[string]int{}}
+func prepareBeatmapSetWriter(r *realmc.Realm, forkID string, allowed map[string]map[string]bool) (*beatmapSetWriter, error) {
+	w := &beatmapSetWriter{r: r, diffSkips: map[string]int{}, allowed: allowed}
 	w.setCols, w.bmCols, w.mdCols = map[string]int64{}, map[string]int64{}, map[string]int64{}
 	w.fileCols, w.rulesetCols = map[string]int64{}, map[string]int64{}
 	w.usageCols, w.userCols, w.diffCols, w.usCols =
@@ -143,6 +144,9 @@ func prepareBeatmapSetWriter(r *realmc.Realm, forkID string) (*beatmapSetWriter,
 		}
 		*c.key = ck
 		for _, name := range c.want {
+			if allowed != nil && !allowed[c.name][name] {
+				continue
+			}
 			if key, err := r.FindProperty(ck, name); err == nil {
 				c.cols[name] = key
 			}
@@ -1478,6 +1482,9 @@ func (w *beatmapSetWriter) missingColumns() []string {
 	} {
 		for _, name := range c.want {
 			if c.skip[name] {
+				continue
+			}
+			if w.allowed != nil && !w.allowed[c.cls][name] {
 				continue
 			}
 			if _, ok := c.cols[name]; !ok {

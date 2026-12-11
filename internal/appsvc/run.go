@@ -20,6 +20,7 @@ import (
 	"lzsync/internal/forks"
 	"lzsync/internal/hub"
 	"lzsync/internal/logbuf"
+	"lzsync/internal/realmc"
 )
 
 // PendingSummary 一轮同步的待处理计数（§0-B4/B5/B6：绝不自动落地的行）。
@@ -352,6 +353,8 @@ func (s *realSync) prepareRun(ctx context.Context, sel []Selection) (RunPreview,
 		return RunPreview{}, fmt.Errorf("三方判定: %w", err)
 	}
 	run.units, run.decs, run.pending, run.in = outcome.units, outcome.decs, outcome.pending, outcome.in
+	// B3 写入列全局交集（全部目标端列面交集）：装配一次，两轮共用。
+	colIxn := s.columnIntersectionFor(run.refs, intersection)
 
 	if sel == nil {
 		// §0.4 步骤 3-4（全量轮）：计划与 ini 决定值由三方判定产出，
@@ -367,6 +370,7 @@ func (s *realSync) prepareRun(ctx context.Context, sel []Selection) (RunPreview,
 			}
 			plan.Target = p.ref
 			plan.Intersection = intersection
+			plan.ColumnIntersection = colIxn
 			// R6 gimmick 预演告警（与 BuildPlan 同口径，appsvc 装配面补扫）。
 			if err := deploy.MarkGimmickWarnings(ctx, s.deps.Hub, s.deps.Files.Store, plan.Items); err != nil {
 				run.skipped[p.ref.ForkID] = err.Error()
@@ -476,6 +480,7 @@ func (s *realSync) prepareRun(ctx context.Context, sel []Selection) (RunPreview,
 			}
 			plan.Target = p.ref
 			plan.Intersection = intersection
+			plan.ColumnIntersection = colIxn
 			// R6 gimmick 预演告警（与 BuildPlan 同口径，appsvc 装配面补扫）。
 			if err := deploy.MarkGimmickWarnings(ctx, s.deps.Hub, s.deps.Files.Store, plan.Items); err != nil {
 				run.skipped[p.ref.ForkID] = err.Error()
@@ -1089,6 +1094,54 @@ func suRows(units map[unitKey]*unitRow, only map[unitKey]bool) map[unitKey]*unit
 		}
 	}
 	return out
+}
+
+// columnIntersectionFor 探测全部目标端列面并取交集（§0.2-B3 写入列全局
+// 交集）。探不到列面的端不参与交集计算并记日志（本轮被跳过的端不写，
+// 不拖停其他端）；全部探不到返回 nil（不限制）。
+func (s *realSync) columnIntersectionFor(refs map[string]forks.LibraryRef, peers []string) map[string]map[string]bool {
+	lib, err := realmc.Load()
+	if err != nil {
+		logbuf.Warnf("sync: 列面交集不可用（native 库加载失败）: %v", err)
+		return nil
+	}
+	var acc map[string]map[string]bool
+	for _, fid := range peers {
+		ref, ok := refs[fid]
+		if !ok || ref.RealmPath == "" {
+			continue
+		}
+		snap, err := forks.Capture(lib, fid, ref.RealmPath)
+		if err != nil {
+			logbuf.Warnf("sync: 列面探测失败 %s: %v（不参与交集）", fid, err)
+			continue
+		}
+		cur := map[string]map[string]bool{}
+		for _, c := range snap.Classes {
+			cols := map[string]bool{}
+			for _, p := range c.Properties {
+				cols[p.Name] = true
+			}
+			cur[c.Name] = cols
+		}
+		if acc == nil {
+			acc = cur
+			continue
+		}
+		for cls, cols := range acc {
+			other, ok := cur[cls]
+			if !ok {
+				delete(acc, cls)
+				continue
+			}
+			for col := range cols {
+				if !other[col] {
+					delete(cols, col)
+				}
+			}
+		}
+	}
+	return acc
 }
 
 // intersectionSkipCount 全局交集排除的 skip 计数（Pending.Unsupported 的

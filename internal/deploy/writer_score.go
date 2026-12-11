@@ -45,6 +45,7 @@ type scoreWriter struct {
 	// class key（RealmUser 是 embedded 类，经 User 单值挂接）。
 	scoreCK, bmCK, rulesetCK, fileCK, usageCK, userCK             uint32
 	scoreCols, bmCols, rulesetCols, fileCols, usageCols, userCols map[string]int64
+	allowed                                                       map[string]map[string]bool // 写入列交集面（nil = 不限制）
 	scorePK, filePK                                               bool
 	absent                                                        bool
 	absentWhy                                                     string
@@ -57,8 +58,8 @@ type scoreWriter struct {
 	bmIndex map[string]bool
 }
 
-func prepareScoreWriter(r *realmc.Realm) (*scoreWriter, error) {
-	w := &scoreWriter{r: r, statKeyDrops: map[string]int{}}
+func prepareScoreWriter(r *realmc.Realm, allowed map[string]map[string]bool) (*scoreWriter, error) {
+	w := &scoreWriter{r: r, statKeyDrops: map[string]int{}, allowed: allowed}
 	w.scoreCols, w.bmCols, w.rulesetCols = map[string]int64{}, map[string]int64{}, map[string]int64{}
 	w.fileCols, w.usageCols, w.userCols = map[string]int64{}, map[string]int64{}, map[string]int64{}
 	absent := func(why string) (*scoreWriter, error) {
@@ -99,6 +100,9 @@ func prepareScoreWriter(r *realmc.Realm) (*scoreWriter, error) {
 		}
 		*c.key = ck
 		for _, name := range c.want {
+			if allowed != nil && !allowed[c.name][name] {
+				continue
+			}
 			if key, err := r.FindProperty(ck, name); err == nil {
 				c.cols[name] = key
 			}
@@ -799,6 +803,10 @@ func (w *scoreWriter) missingColumns() []string {
 		// JudgeMode/HealthMode 是 Ez 专有可选列——官方等端无此列是常态，
 		// 不报缺列（判定档拦截在 compat 层，成绩根本不到写入器）。
 		if name == "JudgeMode" || name == "HealthMode" {
+			continue
+		}
+		// 写入列交集外的列不是目标库缺列（是交集排除），不报。
+		if w.allowed != nil && !w.allowed["Score"][name] {
 			continue
 		}
 		if _, ok := w.scoreCols[name]; !ok {

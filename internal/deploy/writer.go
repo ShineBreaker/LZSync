@@ -35,8 +35,10 @@ const (
 type collectionWriter struct {
 	r     *realmc.Realm
 	class uint32 // BeatmapCollection class key；absent=true 时无效
-	// 白名单 ∩ 目标实际列（S1）。Name 缺失视为类不可用（无法身份匹配）。
-	cols map[string]int64
+	// 白名单 ∩ 目标实际列 ∩ 写入列全局交集（S1/B3）。Name 缺失视为类
+	// 不可用（无法身份匹配）。
+	cols    map[string]int64
+	allowed map[string]map[string]bool // 写入列交集面（nil = 不限制）
 	// pkID 为 true 表示目标库 BeatmapCollection.ID 是主键（真实库形态）；
 	// false 为无主键形态（fixture 镜像）——仅影响建行入口。
 	pkID    bool
@@ -44,8 +46,8 @@ type collectionWriter struct {
 	absentWhy string
 }
 
-func prepareCollectionWriter(r *realmc.Realm) (*collectionWriter, error) {
-	w := &collectionWriter{r: r, cols: map[string]int64{}}
+func prepareCollectionWriter(r *realmc.Realm, allowed map[string]map[string]bool) (*collectionWriter, error) {
+	w := &collectionWriter{r: r, cols: map[string]int64{}, allowed: allowed}
 	ck, err := r.FindClass(clsCollection)
 	if err != nil {
 		w.absent, w.absentWhy = true, "目标库没有 BeatmapCollection 表（版本过旧或非 lazer 系库）"
@@ -53,6 +55,9 @@ func prepareCollectionWriter(r *realmc.Realm) (*collectionWriter, error) {
 	}
 	w.class = ck
 	for _, name := range []string{colCollectionID, colCollectionName, colCollectionMD5, colCollectionLast} {
+		if allowed != nil && !allowed[clsCollection][name] {
+			continue
+		}
 		if key, err := r.FindProperty(ck, name); err == nil {
 			w.cols[name] = key
 		}
@@ -255,13 +260,17 @@ func (w *collectionWriter) listMatches(obj realmObjectPtr, key int64, want []str
 	return true, nil
 }
 
-// missingColumns 报告白名单 ∩ 目标实际列的差集（人话原因的列名清单）。
+// missingColumns 报告白名单 ∩ 目标实际列 ∩ 写入列交集的差集（人话原因的
+// 列名清单）：交集面外的列不是目标库缺列（是交集排除），不报。
 func (w *collectionWriter) missingColumns() []string {
 	if w.absent {
 		return nil
 	}
 	var out []string
 	for _, name := range []string{colCollectionID, colCollectionMD5, colCollectionLast} {
+		if w.allowed != nil && !w.allowed[clsCollection][name] {
+			continue
+		}
 		if _, ok := w.cols[name]; !ok {
 			out = append(out, name)
 		}

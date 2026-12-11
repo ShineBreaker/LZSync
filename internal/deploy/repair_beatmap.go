@@ -134,7 +134,7 @@ func readBeatmapSnaps(realm *realmc.Realm, forkID string) ([]beatmapSnap, error)
 	if err := realm.BeginRead(); err != nil {
 		return nil, err
 	}
-	w, err := prepareBeatmapSetWriter(realm, forkID)
+	w, err := prepareBeatmapSetWriter(realm, forkID, nil)
 	if err != nil || w == nil || w.absent {
 		return nil, err
 	}
@@ -142,7 +142,7 @@ func readBeatmapSnaps(realm *realmc.Realm, forkID string) ([]beatmapSnap, error)
 }
 
 func countMissingEmbeddedDefaults(realm *realmc.Realm, forkID string) (int, error) {
-	w, err := prepareBeatmapSetWriter(realm, forkID)
+	w, err := prepareBeatmapSetWriter(realm, forkID, nil)
 	if err != nil || w == nil || w.absent {
 		return 0, err
 	}
@@ -159,7 +159,7 @@ func (r *Runner) repairBeatmapLeaderboards(ctx context.Context, realm *realmc.Re
 			retErr = errors.Join(retErr, rbErr)
 		}
 	}()
-	w, err := prepareBeatmapSetWriter(realm, targetFork)
+	w, err := prepareBeatmapSetWriter(realm, targetFork, nil)
 	if err != nil {
 		return 0, err
 	}

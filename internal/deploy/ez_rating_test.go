@@ -49,7 +49,7 @@ func TestPrepareBeatmapSetWriterBindsOnlyForkEmbeddedDefaults(t *testing.T) {
 			t.Fatalf("fixture.Build(%s): %v", tc.fork, err)
 		}
 		withSetReader(t, lib, ref.RealmPath, func(sr *setReader) {
-			w, err := prepareBeatmapSetWriter(sr.r, tc.fork)
+			w, err := prepareBeatmapSetWriter(sr.r, tc.fork, nil)
 			if err != nil || w == nil || w.absent {
 				t.Fatalf("%s: prepareBeatmapSetWriter err=%v absent=%v", tc.fork, err, w != nil && w.absent)
 			}

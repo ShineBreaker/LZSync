@@ -32,13 +32,14 @@ type keyBindingWriter struct {
 	r         *realmc.Realm
 	class     uint32 // KeyBinding class key；absent=true 时无效
 	cols      map[string]int64
+	allowed   map[string]map[string]bool // 写入列交集面（nil = 不限制）
 	pkID      bool
 	absent    bool
 	absentWhy string
 }
 
-func prepareKeyBindingWriter(r *realmc.Realm) (*keyBindingWriter, error) {
-	w := &keyBindingWriter{r: r, cols: map[string]int64{}}
+func prepareKeyBindingWriter(r *realmc.Realm, allowed map[string]map[string]bool) (*keyBindingWriter, error) {
+	w := &keyBindingWriter{r: r, cols: map[string]int64{}, allowed: allowed}
 	ck, err := r.FindClass("KeyBinding")
 	if err != nil {
 		w.absent, w.absentWhy = true, "目标库没有 KeyBinding 表（版本过旧或非 lazer 系库）"
@@ -46,6 +47,9 @@ func prepareKeyBindingWriter(r *realmc.Realm) (*keyBindingWriter, error) {
 	}
 	w.class = ck
 	for _, name := range []string{"ID", "RulesetName", "Variant", "Action", "KeyCombination"} {
+		if allowed != nil && !allowed["KeyBinding"][name] {
+			continue
+		}
 		if key, err := r.FindProperty(ck, name); err == nil {
 			w.cols[name] = key
 		}
@@ -304,8 +308,10 @@ func (w *keyBindingWriter) missingColumns() []string {
 		return nil
 	}
 	var out []string
-	if _, ok := w.cols["ID"]; !ok {
-		out = append(out, "KeyBinding.ID")
+	if w.allowed == nil || w.allowed["KeyBinding"]["ID"] {
+		if _, ok := w.cols["ID"]; !ok {
+			out = append(out, "KeyBinding.ID")
+		}
 	}
 	return out
 }

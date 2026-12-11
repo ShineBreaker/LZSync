@@ -72,6 +72,11 @@ type Plan struct {
 	// 对 Intersection 中每端做静态兼容性判定——任一端拒绝，所有端都不写。
 	// 空 = 仅 TargetFork（BuildPlan/手工计划的旧行为）。
 	Intersection []string
+	// ColumnIntersection 写入列的全局交集面（§0-B3）：类名 → 仍可写的列
+	// 名集（全部目标端列面的交集），所有目标拿到同一写入形态。空 = 不
+	// 限制（各端按自身实际列，BuildPlan/手工计划的旧行为）。写入器寻址
+	// 时按此集过滤，缺列报告亦按此口径。
+	ColumnIntersection map[string]map[string]bool
 }
 
 // IntersectionRejectPrefix 全局交集排除的 skip 原因前缀（§0-B3/G6）：
