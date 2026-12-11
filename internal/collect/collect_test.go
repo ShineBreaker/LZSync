@@ -35,10 +35,17 @@ type harness struct {
 	runner *Runner
 }
 
+// newHarness 聚合一次收集集成测试的全部依赖（临时 hub.db + 仓 + 守卫）。
+// processNames 为 nil 时守卫不扫描进程（hermetic：业务用例不吃宿主机进程
+// 现场——开着对应 fork 的游戏时不该被拦）；拦截用例自带名单。
 func newHarness(t *testing.T, processNames []string) *harness {
 	t.Helper()
 	if _, err := realmc.Load(); err != nil {
 		t.Skipf("realm-core 库不可用，跳过收集集成测试（§8.1 显式 SKIP）: %v", err)
+	}
+	g := guard.NewNoScanGuard()
+	if processNames != nil {
+		g = guard.NewGuard(processNames)
 	}
 	dir := t.TempDir()
 	h, err := hub.Open(filepath.Join(dir, "hub.db"))
@@ -60,7 +67,7 @@ func newHarness(t *testing.T, processNames []string) *harness {
 		hubDir: dir,
 		hub:    h,
 		engine: engine,
-		runner: NewRunner(Deps{Hub: h, Files: engine, Snapshots: snaps, Guard: guard.NewGuard(processNames)}),
+		runner: NewRunner(Deps{Hub: h, Files: engine, Snapshots: snaps, Guard: g}),
 	}
 }
 
