@@ -33,11 +33,11 @@ type DecideAction struct {
 
 // valueCardStyle 取值卡基底（.vcard）。
 var valueCardStyle = s.Of(s.MinWidth(160), s.MaxWidth(320), s.Padding(Space3),
-	s.Background(ColorRaise), s.BorderWidth(1.5), s.BorderColor(ColorBorder), s.Radius(10),
+	s.Background(ColorRaise), s.BorderWidth(StrokeStrong), s.BorderColor(ColorBorder), s.Radius(RadiusLarge),
 	s.Cursor(s.CursorPointer), s.Hover(s.BorderColor(ColorBorderStrong)))
 
 // selectedCard 选中态（.vcard.sel）：警示色描边 + 内描边。
-var selectedCard = s.Of(s.BorderColor(ColorWarn), s.Shadow(s.BoxShadow{Inset: true, Spread: 1, Color: ColorWarn}))
+var selectedCard = s.Of(s.BorderColor(ColorWarn), s.Shadow(s.BoxShadow{Inset: true, Spread: StrokeBase, Color: ColorWarn}))
 
 // cardHead 卡头（.vhead）：fork 色点 + 端名 / 标签。
 func cardHead[V ui.StringValue](label V, forkID string) ui.Element {

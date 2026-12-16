@@ -24,11 +24,11 @@ var (
 
 // 按钮样式（.btn 系）：普通 / 主按钮 / 成功 / 危险 / 图标按钮。
 var (
-	BtnStyle     = s.Of(s.Padding(Space2, Space4), s.Background(ColorHover), s.BorderWidth(1), s.BorderColor(ColorBorder), s.Radius(6), s.TextColor(ColorTextMid), s.FontSize(FontBody), s.Hover(s.Background(ColorBorder), s.TextColor(ColorTextHi)))
+	BtnStyle     = s.Of(s.Padding(Space2, Space4), s.Background(ColorHover), s.BorderWidth(StrokeBase), s.BorderColor(ColorBorder), s.Radius(RadiusSmall), s.TextColor(ColorTextMid), s.FontSize(FontBody), s.Hover(s.Background(ColorBorder), s.TextColor(ColorTextHi)))
 	BtnPrimary   = s.Of(s.Background(ColorBrand), s.BorderColor(ColorBrand), s.TextColor(ColorTextMax), s.FontWeight(s.Semibold), s.Hover(s.Background(ColorBrandHi), s.BorderColor(ColorBrandHi)))
 	BtnOk        = s.Of(s.Background(ColorOk), s.BorderColor(ColorOk), s.TextColor(ColorOnOk), s.FontWeight(s.Semibold))
 	BtnDanger    = s.Of(s.Background(ColorDangerSoft), s.BorderColor(ColorDanger), s.TextColor(ColorDanger))
-	BtnMain      = s.Of(s.Padding(Space3, Space5), s.FontSize(FontStrong), s.Radius(10))
+	BtnMain      = s.Of(s.Padding(Space3, Space5), s.FontSize(FontStrong), s.Radius(RadiusLarge))
 	BtnSmall     = s.Of(s.Padding(Space1, Space3), s.FontSize(FontCaption))
 	BtnIconStyle = s.Of(s.Padding(Space1, Space2))
 )
@@ -55,7 +55,7 @@ func Chip[V ui.StringValue](label V, count func() int, off bool, attrs ...s.Attr
 }
 
 var (
-	chipStyle = s.Of(s.Align(s.Center), s.Gap(Space1), s.Padding(Space1, Space3), s.BorderWidth(1), s.BorderColor(ColorBorder), s.Radius(8), s.TextColor(ColorTextMid), s.FontSize(FontBody))
+	chipStyle = s.Of(s.Align(s.Center), s.Gap(Space1), s.Padding(Space1, Space3), s.BorderWidth(StrokeBase), s.BorderColor(ColorBorder), s.Radius(RadiusFull), s.TextColor(ColorTextMid), s.FontSize(FontBody))
 	chipCount = s.Of(s.FontWeight(s.Bold), s.TextColor(ColorTextHi))
 )
 
@@ -77,7 +77,7 @@ func BadgePill[V ui.StringValue](text V, accent bool) ui.Element {
 	if !accent {
 		return ui.Text(text).Style(s.FontSize(FontCaption), s.TextColor(ColorTextLow))
 	}
-	return ui.Box().Style(s.MinWidth(18), s.Height(18), s.Padding(0, Space1), s.Radius(9), s.Background(ColorDanger),
+	return ui.Box().Style(s.MinWidth(18), s.Height(18), s.Padding(0, Space1), s.Radius(RadiusFull), s.Background(ColorDanger),
 		s.Align(s.Center), s.Justify(s.Center)).Children(func() {
 		ui.Text(text).Style(s.FontSize(FontCaption), s.FontWeight(s.Bold), s.TextColor(ColorTextMax))
 	})

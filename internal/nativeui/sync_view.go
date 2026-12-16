@@ -21,20 +21,23 @@ import (
 // .popover .p-item）。
 var (
 	syncClientStyle = s.Of(s.Width(220), s.MinHeight(64), s.NoShrink(true), s.Padding(0, Space3), s.Gap(Space2),
-		s.Align(s.Center), s.Radius(10), s.Hover(s.Background(ColorRaise)))
+		s.Align(s.Center), s.Radius(RadiusLarge), s.Hover(s.Background(ColorRaise)))
 	syncAddStyle = s.Of(s.Width(220), s.Height(44), s.NoShrink(true), s.Justify(s.Center), s.Cursor(s.CursorPointer),
 		s.TextColor(ColorTextLow), s.Hover(s.BorderColor(ColorTextLow), s.TextColor(ColorTextMid)))
 	syncAddDrag   = s.Of(s.BorderColor(ColorBrand), s.TextColor(ColorBrand))
-	syncPillStyle = s.Of(s.Padding(0, Space2), s.Radius(8), s.Background(ColorBase))
+	syncPillStyle = s.Of(s.Padding(0, Space2), s.Radius(RadiusFull), s.Background(ColorBase))
 	// syncSummaryStyle .run-summary：库卡里就绪时展开的摘要。
-	syncSummaryStyle  = s.Of(s.Width(s.Fill), s.Padding(Space2, Space3), s.Gap(Space2), s.BorderWidth(1), s.BorderColor(ColorBorder), s.Radius(10))
+	syncSummaryStyle  = s.Of(s.Width(s.Fill), s.Padding(Space2, Space3), s.Gap(Space2), s.BorderWidth(StrokeBase), s.BorderColor(ColorBorder), s.Radius(RadiusLarge))
 	syncCountStyle    = s.Of(s.FontSize(FontCaption), s.TextColor(ColorTextMid))
 	syncNoteStyle     = s.Of(s.FontSize(FontCaption), s.TextColor(ColorTextLow))
-	syncInboxRowStyle = s.Of(s.Background(ColorCard), s.BorderWidth(1), s.BorderColor(ColorBorder), s.Radius(10),
+	syncInboxRowStyle = s.Of(s.Background(ColorCard), s.BorderWidth(StrokeBase), s.BorderColor(ColorBorder), s.Radius(RadiusLarge),
 		s.MarginBottom(Space2), s.Cursor(s.CursorPointer), s.Hover(s.Background(ColorHover)))
-	syncPopoverStyle = s.Of(s.Padding(Space3), s.Gap(Space2), s.MinWidth(220), s.MaxWidth(340),
-		s.Background(ColorHover), s.BorderWidth(1.5), s.BorderColor(ColorBorderStrong), s.Radius(10))
-	syncMenuItemStyle = s.Of(s.Justify(s.Start), s.Gap(Space2), s.Padding(Space1, Space2), s.Radius(6), s.TextColor(ColorTextMid),
+	// 菜单气泡与报告气泡同属锚定弹层（高度 1 级）：浮层表面、强调描边、大圆角与 ShadowPopover。
+	syncMenuPopoverStyle = s.Of(overlaySurface, s.Padding(Space1), s.Gap(Space1), s.MinWidth(150),
+		s.BorderWidth(StrokeStrong), s.Radius(RadiusLarge), s.Shadow(ShadowPopover))
+	syncPopoverStyle = s.Of(overlaySurface, s.Padding(Space3), s.Gap(Space2), s.MinWidth(220), s.MaxWidth(340),
+		s.BorderWidth(StrokeStrong), s.Radius(RadiusLarge), s.Shadow(ShadowPopover))
+	syncMenuItemStyle = s.Of(s.Justify(s.Start), s.Gap(Space2), s.Padding(Space1, Space2), s.Radius(RadiusSmall), s.TextColor(ColorTextMid),
 		s.FontSize(FontBody), s.Cursor(s.CursorPointer), s.Hover(s.Background(ColorCard), s.TextColor(ColorTextHi)))
 )
 
@@ -370,7 +373,7 @@ func clientConfirmUI(a *AppState, card appsvc.LibraryCard, cf *clientConfirm, co
 func clientMenu(a *AppState, card appsvc.LibraryCard, panel ui.Element, menuOpen *ui.Signal[bool],
 	confirm *ui.Signal[*clientConfirm], data *ui.Signal[*syncData]) {
 	c := ui.Current()
-	panel.Style(s.Padding(Space1), s.Gap(Space1), s.MinWidth(150)).Children(func() {
+	panel.Style(syncMenuPopoverStyle).Children(func() {
 		syncMenuItem(func() string { return T(a.Lang.Get(), "client.restore") }, nil, false, func() {
 			menuOpen.Set(false)
 			dir := ""
@@ -460,7 +463,7 @@ func addRow(a *AppState) {
 // addMenu 「＋」菜单：扫描（带反馈）/ 选择文件夹…（系统对话框 → 注册）。
 func addMenu(a *AppState, panel ui.Element, open *ui.Signal[bool]) {
 	c := ui.Current()
-	panel.Style(s.Padding(Space1), s.Gap(Space1), s.MinWidth(150)).Children(func() {
+	panel.Style(syncMenuPopoverStyle).Children(func() {
 		syncMenuItem(func() string { return T(a.Lang.Get(), "client.scan") }, IconScan, false, func() {
 			open.Set(false)
 			scanClients(c, a, true)
@@ -567,10 +570,10 @@ func laneTrack(a *AppState, data *ui.Signal[*syncData], forkID string, pull bool
 		})
 	track.Children(func() {
 		// 线：拉取左 0 → 右 6（箭头位），写入左 6 → 右 0
-		line := ui.Box().Style(s.Position(s.Absolute), s.Top(6.25), s.Height(1.5), s.BorderWidth(1.5, 0, 0, 0),
+		line := ui.Box().Style(s.Position(s.Absolute), s.Top(6.25), s.Height(StrokeStrong), s.BorderWidth(StrokeStrong, 0, 0, 0),
 			s.BorderColor(color), s.BorderStyle(lineStyle))
 		// 箭头：7×7 的上右边框旋转 45°（向右）/ -135°（向左）；关时不画
-		head := ui.Box().Style(s.Position(s.Absolute), s.Top(3.5), s.Width(7), s.Height(7), s.BorderWidth(1.5, 1.5, 0, 0),
+		head := ui.Box().Style(s.Position(s.Absolute), s.Top(3.5), s.Width(7), s.Height(7), s.BorderWidth(StrokeStrong, StrokeStrong, 0, 0),
 			s.BorderColor(color), s.Opacity(func() float64 {
 				if on.Get() {
 					return 1
@@ -589,7 +592,7 @@ func laneTrack(a *AppState, data *ui.Signal[*syncData], forkID string, pull bool
 			fillBox.Style(s.Left(6), s.Right(0), s.Align(s.End))
 		}
 		fillBox.Children(func() {
-			ui.Box().Style(s.Height(3), s.Radius(2), s.Background(ColorBrand), s.Width(func() s.Length {
+			ui.Box().Style(s.Height(3), s.Radius(RadiusFull), s.Background(ColorBrand), s.Width(func() s.Length {
 				frac := progress.Get().Write
 				if pull {
 					frac = progress.Get().Pull
@@ -774,7 +777,7 @@ func hubCard(a *AppState, data *ui.Signal[*syncData]) {
 			return (p == RunPreparing || p == RunCommitting) && a.Run.Status.Get() != ""
 		}, func() {
 			ui.Row().Style(s.Width(s.Fill), s.Gap(Space2), s.Align(s.Center), s.Padding(Space2, Space3),
-				s.Background(ColorBase), s.BorderWidth(1), s.BorderColor(ColorBorder), s.Radius(8)).Children(func() {
+				s.Background(ColorBase), s.BorderWidth(StrokeBase), s.BorderColor(ColorBorder), s.Radius(RadiusMedium)).Children(func() {
 				StatusSpinner()
 				ui.Text(a.Run.Status).Style(s.FontSize(FontCaption), s.TextColor(ColorTextMid), s.Grow(1), s.MinWidth(0), s.MaxLines(1), s.SingleLine(true))
 			})
@@ -1140,7 +1143,7 @@ func inboxRow(a *AppState, it InboxItem) {
 			})
 		}).Children(func() {
 		ui.Row().Style(s.Gap(Space3), s.Align(s.Center), s.Padding(Space2, Space4, Space2, 0)).Children(func() {
-			ui.Box().Style(s.Width(3), s.AlignSelf(s.Stretch), s.Radius(2), s.Background(bar))
+			ui.Box().Style(s.Width(3), s.AlignSelf(s.Stretch), s.Radius(RadiusFull), s.Background(bar))
 			ui.Checkbox(checked, "").Label(it.Label).OnChange(func() {
 				if !checked.Peek() {
 					a.Staged.Remove(it.Kind, it.ContentKey)
@@ -1174,7 +1177,7 @@ func inboxRow(a *AppState, it InboxItem) {
 			})
 		})
 		ui.Show(open, func() {
-			ui.Box().Style(s.BorderWidth(1, 0, 0, 0), s.BorderColor(ColorBorder), s.MarginTop(Space1), s.Padding(Space2, Space4)).Children(func() {
+			ui.Box().Style(s.BorderWidth(StrokeBase, 0, 0, 0), s.BorderColor(ColorBorder), s.MarginTop(Space1), s.Padding(Space2, Space4)).Children(func() {
 				ui.Dynamic(func() {
 					e, staged := a.Staged.Get(it.Kind, it.ContentKey)
 					d := detail.Get()

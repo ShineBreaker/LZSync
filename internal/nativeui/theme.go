@@ -55,7 +55,7 @@ const (
 	FontCaption = 11 // 次要信息：元信息、计数、徽标、小按钮、小图形
 )
 
-// 间距标度（ui-spec.md §6.3）：1 档 = 4 DIP，所有 padding / gap / margin 只从
+// 间距标度（ui-spec.md §6.4）：1 档 = 4 DIP，所有 padding / gap / margin 只从
 // 这里取值。按元素关系分档：同组紧邻取小档，容器内边距取大档，嵌套子容器
 // 不压过外层内边距（格式塔：邻近 / 共同区域）。
 const (
@@ -67,7 +67,37 @@ const (
 	Space6 = 24 // 页面级留白：待处理区上方、空态
 )
 
-// DarkTheme LZSync 暗色主题：在 MyGo 暗色主题上换成调色板颜色；控件圆角 6、正文 13。
+// 圆角与描边（ui-spec.md §6.3），按容器体量与层级取用；页面不写裸值。
+const (
+	RadiusSmall  = 6   // 小控件：按钮、导航项、菜单项、关闭钮
+	RadiusMedium = 8   // 紧凑容器：日志框、状态条
+	RadiusLarge  = 10  // 卡片 / 行 / 弹层 / 主按钮
+	RadiusXLarge = 12  // 顶层主卡片（库卡）
+	RadiusFull   = 999 // 胶囊 / 徽标 / 色条 / 进度填充（渲染时收束到短边一半）
+)
+
+const (
+	StrokeBase   = 1   // 结构描边：卡片、行、控件、分隔线、轻提示
+	StrokeStrong = 1.5 // 强调描边：弹层、取值卡、关闭态虚线、连线
+)
+
+// 弹层高度层级（ui-spec.md §6.3）：表面统一取浮层面，高度靠阴影偏移 / 模糊递增。
+// 提示 < 锚定气泡 < Toast < 底部暂存条。
+var (
+	ShadowTip     = s.BoxShadow{Y: 2, Blur: 8, Color: ColorShadow}
+	ShadowPopover = s.BoxShadow{Y: 4, Blur: 16, Color: ColorShadow}
+	ShadowToast   = s.BoxShadow{Y: 6, Blur: 20, Color: ColorShadow}
+	ShadowBar     = s.BoxShadow{Y: 8, Blur: 24, Color: ColorShadow}
+)
+
+// overlaySurface 弹层共用表面：最高层色面 + 强边框，描边宽度与圆角按高度层级叠加。
+var overlaySurface = s.Of(s.Background(ColorHover), s.BorderColor(ColorBorderStrong))
+
+// overlayTipStyle 轻提示（ε 层）：小圆角、结构描边与最浅阴影。
+var overlayTipStyle = s.Of(overlaySurface, s.BorderWidth(StrokeBase), s.Padding(Space1, Space2),
+	s.Radius(RadiusSmall), s.FontSize(FontBody), s.TextColor(ColorTextHi), s.Shadow(ShadowTip))
+
+// DarkTheme LZSync 暗色主题：在 MyGo 暗色主题上换成调色板颜色；控件圆角与正文取 token。
 func DarkTheme() *ui.Theme {
 	t := ui.DarkTheme()
 	t.Background = ColorBase
@@ -91,12 +121,12 @@ func DarkTheme() *ui.Theme {
 	t.Scrollbar = ColorBorderStrong
 	t.Inverse = ColorCard
 	t.InverseText = ColorTextHi
-	t.Radius = 6
+	t.Radius = RadiusSmall
 	t.FontSize = FontStrong
 	return t
 }
 
-// forkColors 各端色点（ui-spec.md §6.2）。
+// forkColors 各端色点（ui-spec.md §6.1）。
 var forkColors = map[string]s.Color{
 	"lazer":    s.Hex("#66CCFF"),
 	"delta":    s.Hex("#C88BF5"),
@@ -184,9 +214,9 @@ func UnknownDot() ui.Element {
 var (
 	// PageStyle 页面根：占满、内边距 16、纵向间距 12。
 	PageStyle = s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Padding(Space4), s.Gap(Space3))
-	// CardStyle 内容卡片（库卡 hub）：卡片面、1 描边、圆角 12；内边距大于内部元素间距。
+	// CardStyle 内容卡片（库卡 hub）：卡片面、基础描边、大圆角；内边距大于内部元素间距。
 	CardStyle = s.Of(s.Padding(Space4), s.Gap(Space3), s.Align(s.Center),
-		s.Background(ColorCard), s.BorderWidth(1), s.BorderColor(ColorBorder), s.Radius(12))
+		s.Background(ColorCard), s.BorderWidth(StrokeBase), s.BorderColor(ColorBorder), s.Radius(RadiusXLarge))
 	// RowStyle 横向行：居中对齐、间距 12。
 	RowStyle = s.Of(s.Align(s.Center), s.Gap(Space3))
 	// MutedText 辅助小字（正文档、低色）。
@@ -194,10 +224,10 @@ var (
 	// TitleText 页面标题（展示档、粗体高对比）。
 	TitleText = s.Of(s.FontSize(FontDisplay), s.FontWeight(s.Bold), s.TextColor(ColorTextHi))
 	// NavItem 侧栏导航项；激活态叠 NavActive。
-	NavItem = s.Of(s.Align(s.Center), s.Gap(Space2), s.Padding(Space2), s.Radius(6),
+	NavItem = s.Of(s.Align(s.Center), s.Gap(Space2), s.Padding(Space2), s.Radius(RadiusSmall),
 		s.TextColor(ColorTextMid), s.Cursor(s.CursorPointer), s.Hover(s.Background(ColorHover)))
 	// NavActive 导航项激活态。
 	NavActive = s.Of(s.Background(ColorHover), s.TextColor(ColorTextHi), s.FontWeight(s.Semibold))
-	// DashedStyle 「关」态统一：1.5 虚线强描边（虚线卡 / 「＋」节点 / 关闭板块）。
-	DashedStyle = s.Of(s.BorderWidth(1.5), s.BorderStyle(s.Dashed), s.BorderColor(ColorBorderStrong), s.Radius(10))
+	// DashedStyle 「关」态统一：强调虚线强描边（虚线卡 / 「＋」节点 / 关闭板块）。
+	DashedStyle = s.Of(s.BorderWidth(StrokeStrong), s.BorderStyle(s.Dashed), s.BorderColor(ColorBorderStrong), s.Radius(RadiusLarge))
 )

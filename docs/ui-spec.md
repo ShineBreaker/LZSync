@@ -189,7 +189,7 @@ N = 全部目标端将写入项之和。没有客户端、或没有任何写入�
   - `ColorRaise` `#161B22` — 抬起层：侧栏、内嵌块（取值卡）、行悬停抬升、MyGo 控件底。
   - `ColorCard` `#1D232C` — 内容卡片：库卡、资料库 / 收件箱行、设置卡片。
   - `ColorHover` `#262D38` — 浮层与交互面：按钮、弹层、Toast、暂存条、激活项；浮层内悬停退一层用 `ColorCard`。
-  - `ColorScrim` — 封面遮罩（`ColorBase` 55%）；`ColorShadow` — 浮层投影（黑 45%）。
+  - `ColorScrim` — 封面遮罩（`ColorBase` 55%）；`ColorShadow` — 浮层投影底色（黑 45%，各级阴影见 §6.3）。
 - **文字层级**（由强到弱）：`ColorTextMax` `#FFFFFF`（高饱和面 / 封面反白）→ `ColorTextHi` `#E9EDF3`（主文）→ `ColorTextMid` `#AAB2BF`（次要说明）→ `ColorTextLow` `#6B7280`（弱化元信息）。亮色填充上的深墨用 `ColorOnOk` `#082B1A` / `ColorOnWarn` `#1A1A1A`。
 - **边框层级**：`ColorBorder` `#2E3540`（基础）→ `ColorBorderStrong` `#4A5265`（强调 / 关闭态）；灰色状态（该端没有且不会有、已删除）用 `ColorBorderStrong`。
 - 品牌紫 `ColorBrand` `#7C6CF0`（悬停 `ColorBrandHi` `#8F80F3`）：主按钮、激活态、进度填充、选中态。青 `ColorCyan` `#57C8E8` 只用于图标。
@@ -210,10 +210,42 @@ N = 全部目标端将写入项之和。没有客户端、或没有任何写入�
 | `font-body` | 12 | 正文与控件：说明、胶囊、普通按钮、菜单项、表单值、Toast 标题 |
 | `font-caption` | 11 | 次要信息：元信息、计数、徽标、小按钮、提示原文、小图形（进度圈 / 「?」） |
 
-- 圆角 6/8/12；按钮不设固定高度，由内边距与字号决定（普通 8×16 / `font-body`，主按钮 12×20 / `font-strong`，小按钮 4×12 / `font-caption`，图标按钮 4×8）；胶囊全圆角。
+- 按钮不设固定高度，由内边距与字号决定（普通 8×16 / `font-body`，主按钮 12×20 / `font-strong`，小按钮 4×12 / `font-caption`，图标按钮 4×8）。
 - 图标为内联 SVG（12–14px，描边 1.2–1.6，多数 1.5），集中在 `internal/nativeui/widgets.go` 的 `Icon*`。
 
-### 6.3 间距
+### 6.3 圆角、描边与弹层高度
+
+圆角、描边与弹层阴影由 `internal/nativeui/theme.go` 的 `Radius*` / `Stroke*` / `Shadow*` 提供，按容器体量与弹层高度取用，页面不写裸数值。
+
+**圆角**（体量越大圆角越大，可成胶囊的一律全圆角）：
+
+| token | 值 | 层级与用途 |
+|---|---|---|
+| `RadiusSmall` | 6 | 小控件：普通 / 图标按钮、导航项、菜单项、Toast 关闭钮 |
+| `RadiusMedium` | 8 | 紧凑容器：日志框、进度状态条 |
+| `RadiusLarge` | 10 | 卡片与行、取值卡、主按钮、锚定气泡、Toast |
+| `RadiusXLarge` | 12 | 顶层主卡片（库卡） |
+| `RadiusFull` | 全圆角 | 胶囊：板块 / 标签胶囊、徽标、计数胶囊、暂存条；细色条与进度填充 |
+
+**描边**（粗细配合边框色层级 `ColorBorder` → `ColorBorderStrong`）：
+
+| token | 值 | 层级与用途 |
+|---|---|---|
+| `StrokeBase` | 1 | 结构描边：卡片、行、控件、分隔线、轻提示、状态块 |
+| `StrokeStrong` | 1.5 | 强调描边：锚定气泡、Toast / 暂存条、取值卡、关闭态虚线、映射轨道 |
+
+**弹层高度**（由低到高；表面统一 `ColorHover` + `ColorBorderStrong`，高度靠阴影、圆角与描边层级递增）：
+
+| 层级 | 弹层 | 描边 | 圆角 | 阴影 |
+|---|---|---|---|---|
+| 0 | 轻提示 Tooltip | `StrokeBase` | `RadiusSmall` | `ShadowTip`（Y2 / Blur8） |
+| 1 | 锚定气泡：客户端菜单、「＋」菜单、同步报告 | `StrokeStrong` | `RadiusLarge` | `ShadowPopover`（Y4 / Blur16） |
+| 2 | 全局提醒 Toast | `StrokeStrong` | `RadiusLarge` | `ShadowToast`（Y6 / Blur20） |
+| 3 | 底部暂存条 | `StrokeStrong` | `RadiusFull` | `ShadowBar`（Y8 / Blur24） |
+
+同一层级的弹层共用同一套表面、描边、圆角与阴影；高度越高，阴影偏移与模糊越大，表面色不变（始终为最高层 `ColorHover`）。锚定气泡不越过全局提醒与暂存条。
+
+### 6.4 间距
 
 全局间距由 `internal/nativeui/theme.go` 的 `Space1`–`Space6` 提供（下文记作 `space-1`…`space-6`），以 4px 为一档。所有 padding / gap / margin 只取 token，零间距写 0；宽高、圆角、图标、行高等尺寸不属于间距体系，不写裸数值。
 
@@ -233,7 +265,7 @@ N = 全部目标端将写入项之和。没有客户端、或没有任何写入�
 - **对齐与连续**：列表行左侧内容与展开区、行左右内边距使用同一 token；同一层级的同类元素间距保持一致。
 - **页面层级**：页面内容内边距 4 档（16）；一级区块之间 5–6 档（20/24），大于区块内部间距。
 
-### 6.4 动效
+### 6.5 动效
 
 原生 UI 的代码不定义动效：进度填充与暂存条直接出现，悬浮层的出现过渡取 mygo 控件的默认行为。
 

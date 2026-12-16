@@ -97,7 +97,7 @@ func libHasPreparedRun(r *RunState) bool {
 var (
 	libHeadStyle = s.Of(s.Width(s.Fill), s.Align(s.Center), s.Gap(Space3))
 	libRowStyle  = s.Of(s.Width(s.Fill), s.Align(s.Center), s.Gap(Space3), s.Padding(0, Space4, 0, Space3),
-		s.Background(ColorCard), s.BorderWidth(1), s.Radius(10))
+		s.Background(ColorCard), s.BorderWidth(StrokeBase), s.Radius(RadiusLarge))
 	libMainStyle  = s.Of(s.Grow(1), s.MinWidth(0), s.Padding(Space2, 0), s.Gap(Space1))
 	libCoverStyle = s.Of(s.Position(s.Absolute), s.Top(0), s.Left(0),
 		s.Width(s.Fill), s.Height(s.Fill))

@@ -69,6 +69,7 @@ func (a *App) View() {
 	c := ui.Current()
 	st := a.State
 	c.SetTheme(DarkTheme())
+	c.SetTooltipStyle(overlayTipStyle)
 	installToastViewport(st)
 	off := st.Backend.OnProgress(func(ev appsvc.ProgressEvent) {
 		c.Post(func() { st.Run.HandleProgress(ev) })
@@ -112,7 +113,7 @@ var navRoutes = []Route{RouteSync, RouteBeatmapSets, RouteCollections, RouteSkin
 
 // sidebar 侧栏（176 宽、浮起底、右描边）：品牌 + 导航 + 底部设置。
 func (a *App) sidebar(st *AppState) {
-	ui.Column().Style(s.Width(176), s.Background(ColorRaise), s.BorderWidth(0, 1, 0, 0), s.BorderColor(ColorBorder),
+	ui.Column().Style(s.Width(176), s.Background(ColorRaise), s.BorderWidth(0, StrokeBase, 0, 0), s.BorderColor(ColorBorder),
 		s.Padding(Space4, Space3, Space3, Space3)).Children(func() {
 		ui.Row().Style(s.Align(s.Center), s.Gap(Space2), s.Padding(0, Space2), s.MarginBottom(Space5)).Children(func() {
 			if a.icon != nil {
@@ -167,18 +168,16 @@ func navCount(st *AppState, kind string) {
 }
 
 // barShell 暂存条外壳（#staged-bar：胶囊、强描边、投影）。
-var barShell = s.Of(s.Align(s.Center), s.Gap(Space3), s.Padding(Space2, Space3, Space2, Space4), s.Background(ColorHover),
-	s.BorderWidth(1), s.BorderColor(ColorBorderStrong), s.Radius(22),
-	s.Shadow(s.BoxShadow{Y: 8, Blur: 24, Color: ColorShadow}))
+var barShell = s.Of(overlaySurface, s.Align(s.Center), s.Gap(Space3), s.Padding(Space2, Space3, Space2, Space4),
+	s.BorderWidth(StrokeStrong), s.Radius(RadiusFull), s.Shadow(ShadowBar))
 
 // barStatusStyle 暂存条内实时阶段 / 目标摘要小字。
 var barStatusStyle = s.Of(s.FontSize(FontCaption), s.TextColor(ColorTextMid), s.MaxWidth(260), s.MaxLines(1), s.SingleLine(true))
 
 // toastCardStyle 右下角提示卡样式（避免与底部居中暂存条重叠，ui-spec §7）。
-var toastCardStyle = s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(Space2),
-	s.Padding(Space3), s.Radius(10), s.MaxWidth(420),
-	s.Background(ColorHover), s.BorderWidth(1), s.BorderColor(ColorBorderStrong),
-	s.Shadow(s.BoxShadow{Y: 6, Blur: 20, Color: ColorShadow}))
+var toastCardStyle = s.Of(overlaySurface, s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(Space2),
+	s.Padding(Space3), s.Radius(RadiusLarge), s.MaxWidth(420),
+	s.BorderWidth(StrokeStrong), s.Shadow(ShadowToast))
 
 // installToastViewport 右下角自定义提示层：按级别区分语义色条与边框，带显式关闭按钮，
 // 永不遮挡底部居中的暂存条。
@@ -198,7 +197,7 @@ func installToastViewport(st *AppState) {
 			accent, border = ColorOk, ColorOk.Alpha(0.6)
 		}
 		t.Root.Style(toastCardStyle, s.BorderColor(border))
-		ui.Box().Style(s.Width(3), s.MinHeight(18), s.AlignSelf(s.Stretch), s.Radius(2), s.Background(accent))
+		ui.Box().Style(s.Width(3), s.MinHeight(18), s.AlignSelf(s.Stretch), s.Radius(RadiusFull), s.Background(accent))
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(Space1)).Children(func() {
 			ui.Text(t.Title).Style(s.FontSize(FontBody), s.FontWeight(s.Semibold), s.TextColor(titleColor), s.MaxLines(2))
 			if t.Description != "" {
@@ -208,7 +207,7 @@ func installToastViewport(st *AppState) {
 		if t.Action != "" {
 			t.ActionButton().Style(BtnStyle, BtnSmall).Children(func() { ui.Text(t.Action) })
 		}
-		t.CloseButton().Style(s.Padding(Space1), s.Radius(6), s.TextColor(ColorTextLow),
+		t.CloseButton().Style(s.Padding(Space1), s.Radius(RadiusSmall), s.TextColor(ColorTextLow),
 			s.Hover(s.Background(ColorCard), s.TextColor(ColorTextHi))).
 			Label(func() string { return T(st.Lang.Get(), "btn.close") }).
 			Children(func() { ui.Icon(IconX) })

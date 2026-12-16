@@ -33,8 +33,8 @@ var batchKinds = []string{"beatmap_set", "score", "skin", "collection"}
 // 设置页样式（style.css「设置页」段）。
 var (
 	setPane = s.Of(s.Width(s.Fill), s.MaxWidth(900), s.Gap(Space5), s.Align(s.Stretch))
-	setCard = s.Of(s.Align(s.Stretch), s.Background(ColorCard), s.BorderWidth(1),
-		s.BorderColor(ColorBorder), s.Radius(10), s.Overflow(s.Clip))
+	setCard = s.Of(s.Align(s.Stretch), s.Background(ColorCard), s.BorderWidth(StrokeBase),
+		s.BorderColor(ColorBorder), s.Radius(RadiusLarge), s.Overflow(s.Clip))
 	setRowStyle = s.Of(s.Align(s.Center), s.Gap(Space4), s.Padding(Space3, Space4), s.MinHeight(36))
 	setName     = s.Of(s.Width(160), s.NoShrink(true), s.FontSize(FontStrong), s.TextColor(ColorTextHi),
 		s.MaxLines(1), s.SingleLine(true))
@@ -43,8 +43,8 @@ var (
 	setInput = s.Of(s.Grow(1), s.MinWidth(0), s.FontSize(FontBody))
 	setNum   = s.Of(s.Width(82), s.FontSize(FontBody))
 	setChips = s.Of(s.Grow(1), s.Wrap(true), s.Gap(Space2))
-	setLog   = s.Of(s.Height(220), s.Padding(Space3), s.Background(ColorBase), s.BorderWidth(1),
-		s.BorderColor(ColorBorder), s.Radius(8))
+	setLog   = s.Of(s.Height(220), s.Padding(Space3), s.Background(ColorBase), s.BorderWidth(StrokeBase),
+		s.BorderColor(ColorBorder), s.Radius(RadiusMedium))
 	setLogText = s.Of(s.Font("monospace"), s.FontSize(FontCaption), s.TextColor(ColorTextLow))
 	chipOn     = s.Of(s.TextColor(ColorOk), s.BorderColor(ColorOk))
 	chipOff    = s.Of(s.TextColor(ColorTextLow), s.BorderColor(ColorBorder))
@@ -553,7 +553,7 @@ func logsSection(c *ui.Context, a *AppState, snap *ui.Signal[*settingsSnapshot],
 func setRow[V ui.StringValue](name V, div bool, build func()) ui.Element {
 	st := []s.Attr{setRowStyle}
 	if div {
-		st = append(st, s.BorderWidth(1, 0, 0, 0), s.BorderColor(ColorBorder))
+		st = append(st, s.BorderWidth(StrokeBase, 0, 0, 0), s.BorderColor(ColorBorder))
 	}
 	return ui.Row().Style(st...).Children(func() {
 		ui.Text(name).Style(setName)
