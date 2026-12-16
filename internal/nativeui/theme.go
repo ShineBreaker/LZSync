@@ -8,23 +8,51 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// 调色板（style.css :root）。
+// 十六进制色值只在此处出现（ui-spec.md §6.1）；窗口背景与所有样式均引用 token。
+const hexBase = "#0E1116"
+
+// 调色板（ui-spec.md §6.1），按层级关系取用：
+//
+//	表面：ColorBase（窗口底 / 凹陷井）→ ColorRaise（侧栏 / 内嵌块 / 悬停抬升）
+//	      → ColorCard（内容卡片）→ ColorHover（浮层 / 控件 / 激活态）；
+//	      嵌套块选与容器拉开对比的层，浮层取最高层。
+//	文字：ColorTextMax（高饱和面 / 封面反白）→ ColorTextHi（主文）
+//	      → ColorTextMid（次要）→ ColorTextLow（弱化元信息）；亮色填充上的深墨用 ColorOnOk / ColorOnWarn。
+//	边框：ColorBorder（基础）→ ColorBorderStrong（强调 / 关闭态）。
 var (
-	ColorBase         = s.Hex("#0E1116") // --bg-base 窗口底
-	ColorRaise        = s.Hex("#161B22") // --bg-raise 浮起面 / 按钮
-	ColorCard         = s.Hex("#1D232C") // --bg-card 卡片
-	ColorHover        = s.Hex("#262D38") // --bg-hover
-	ColorBorder       = s.Hex("#2E3540") // --border
-	ColorBorderStrong = s.Hex("#4A5265") // --border-strong
-	ColorTextHi       = s.Hex("#E9EDF3") // --text-hi
-	ColorTextMid      = s.Hex("#AAB2BF") // --text-mid
-	ColorTextLow      = s.Hex("#6B7280") // --text-low
-	ColorBrand        = s.Hex("#7C6CF0") // --brand
-	ColorBrandHi      = s.Hex("#8F80F3") // --brand-hi
-	ColorCyan         = s.Hex("#57C8E8") // --cyan
-	ColorOk           = s.Hex("#3DDC97") // --ok
-	ColorWarn         = s.Hex("#F0B35C") // --warn
-	ColorDanger       = s.Hex("#F06C7A") // --danger
+	ColorBase         = s.Hex(hexBase)          // --bg-base 窗口底 / 凹陷井
+	ColorRaise        = s.Hex("#161B22")        // --bg-raise 侧栏 / 内嵌块 / 悬停抬升
+	ColorCard         = s.Hex("#1D232C")        // --bg-card 内容卡片
+	ColorHover        = s.Hex("#262D38")        // --bg-hover 浮层 / 控件 / 激活
+	ColorBorder       = s.Hex("#2E3540")        // --border 基础边框
+	ColorBorderStrong = s.Hex("#4A5265")        // --border-strong 强调边框
+	ColorTextMax      = s.Hex("#FFFFFF")        // 高饱和面 / 封面反白
+	ColorTextHi       = s.Hex("#E9EDF3")        // --text-hi 主文字
+	ColorTextMid      = s.Hex("#AAB2BF")        // --text-mid 次要文字
+	ColorTextLow      = s.Hex("#6B7280")        // --text-low 弱化元信息
+	ColorBrand        = s.Hex("#7C6CF0")        // --brand
+	ColorBrandHi      = s.Hex("#8F80F3")        // --brand-hi
+	ColorCyan         = s.Hex("#57C8E8")        // --cyan 图标
+	ColorOk           = s.Hex("#3DDC97")        // --ok
+	ColorWarn         = s.Hex("#F0B35C")        // --warn
+	ColorDanger       = s.Hex("#F06C7A")        // --danger
+	ColorOnOk         = s.Hex("#082B1A")        // 成功色填充上的深墨
+	ColorOnWarn       = s.Hex("#1A1A1A")        // 警示色填充上的深墨
+	ColorForkUnknown  = s.Hex("#3A4150")        // 未识别客户端色点
+	ColorDangerSoft   = ColorDanger.Alpha(0.12) // 危险按钮的淡危险底色
+	ColorScrim        = ColorBase.Alpha(0.55)   // 封面遮罩
+	ColorShadow       = s.RGBA(0, 0, 0, 0.45)   // 浮层投影
+)
+
+// 字号阶梯（ui-spec.md §6.2），按信息层级赋值；同一层级共用一个 token，
+// 子层级不大于父层级，页面不写裸字号。
+const (
+	FontDisplay = 22 // 页面标题
+	FontTitle   = 15 // 条目标题、品牌字
+	FontSection = 14 // 分区 / 分组标题
+	FontStrong  = 13 // 重点正文：条目名、客户端名、设置项名、主按钮
+	FontBody    = 12 // 正文与控件：说明、胶囊、普通按钮、表单值
+	FontCaption = 11 // 次要信息：元信息、计数、徽标、小按钮、小图形
 )
 
 // 间距标度（ui-spec.md §6.3）：1 档 = 4 DIP，所有 padding / gap / margin 只从
@@ -53,7 +81,7 @@ func DarkTheme() *ui.Theme {
 	t.Accent = ColorBrand
 	t.AccentHover = ColorBrandHi
 	t.AccentPressed = ColorBrand
-	t.AccentText = s.Hex("#FFFFFF")
+	t.AccentText = ColorTextMax
 	t.InactiveAccent = ColorBorderStrong
 	t.Danger = ColorDanger
 	t.Warning = ColorWarn
@@ -64,7 +92,7 @@ func DarkTheme() *ui.Theme {
 	t.Inverse = ColorCard
 	t.InverseText = ColorTextHi
 	t.Radius = 6
-	t.FontSize = 13
+	t.FontSize = FontStrong
 	return t
 }
 
@@ -83,12 +111,12 @@ var KnownForkOrder = []string{"lazer", "delta", "ez2lazer", "g0v0", "stable"}
 // IdentifyForkOrder 未识别客户端指认栏的 fork 点顺序（home.ts pendingNode，逐字保留）。
 var IdentifyForkOrder = []string{"delta", "ez2lazer", "g0v0", "lazer", "stable"}
 
-// ForkColor fork 色点颜色；未知端 #3A4150。
+// ForkColor fork 色点颜色；未知端取 ColorForkUnknown。
 func ForkColor(forkID string) s.Color {
 	if c, ok := forkColors[forkID]; ok {
 		return c
 	}
-	return s.Hex("#3A4150")
+	return ColorForkUnknown
 }
 
 // dotSpec 一个圆点的画法（Draw 内只画常量，不读 signal）。
@@ -125,7 +153,7 @@ func drawDot(d dotSpec) ui.Element {
 			p.Border(dot, d.edge, 1.5, d.size/2)
 		}
 		if d.glyph != "" {
-			l := p.ShapeText(d.glyph, s.FontSize(11), r.W)
+			l := p.ShapeText(d.glyph, s.FontSize(FontCaption), r.W)
 			p.Text(l, cx-l.Width/2, cy-l.Height/2, d.glyphC)
 		}
 	})
@@ -156,15 +184,15 @@ func UnknownDot() ui.Element {
 var (
 	// PageStyle 页面根：占满、内边距 16、纵向间距 12。
 	PageStyle = s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Padding(Space4), s.Gap(Space3))
-	// CardStyle 卡片（库卡 hub）：浮起底、1 描边、圆角 12；内边距大于内部元素间距。
+	// CardStyle 内容卡片（库卡 hub）：卡片面、1 描边、圆角 12；内边距大于内部元素间距。
 	CardStyle = s.Of(s.Padding(Space4), s.Gap(Space3), s.Align(s.Center),
-		s.Background(ColorRaise), s.BorderWidth(1), s.BorderColor(ColorBorder), s.Radius(12))
+		s.Background(ColorCard), s.BorderWidth(1), s.BorderColor(ColorBorder), s.Radius(12))
 	// RowStyle 横向行：居中对齐、间距 12。
 	RowStyle = s.Of(s.Align(s.Center), s.Gap(Space3))
-	// MutedText 辅助小字（12 低色）。
-	MutedText = s.Of(s.FontSize(12), s.TextColor(ColorTextLow))
-	// TitleText 页面标题（22 粗体高对比）。
-	TitleText = s.Of(s.FontSize(22), s.FontWeight(s.Bold), s.TextColor(ColorTextHi))
+	// MutedText 辅助小字（正文档、低色）。
+	MutedText = s.Of(s.FontSize(FontBody), s.TextColor(ColorTextLow))
+	// TitleText 页面标题（展示档、粗体高对比）。
+	TitleText = s.Of(s.FontSize(FontDisplay), s.FontWeight(s.Bold), s.TextColor(ColorTextHi))
 	// NavItem 侧栏导航项；激活态叠 NavActive。
 	NavItem = s.Of(s.Align(s.Center), s.Gap(Space2), s.Padding(Space2), s.Radius(6),
 		s.TextColor(ColorTextMid), s.Cursor(s.CursorPointer), s.Hover(s.Background(ColorHover)))

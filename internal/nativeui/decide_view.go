@@ -45,7 +45,7 @@ func cardHead[V ui.StringValue](label V, forkID string) ui.Element {
 		if forkID != "" {
 			ForkDot(forkID, 10, false, false)
 		}
-		ui.Text(label).Style(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(ColorTextHi))
+		ui.Text(label).Style(s.FontSize(FontBody), s.FontWeight(s.Bold), s.TextColor(ColorTextHi))
 	})
 }
 
@@ -70,7 +70,7 @@ func valueCard(v appsvc.ConflictVariant, sel, pre bool, onPick func()) ui.Elemen
 		if value == "" {
 			value = "—"
 		}
-		ui.Text(value).Style(s.MarginTop(Space1), s.FontSize(11), s.TextColor(ColorTextMid), s.MaxLines(3))
+		ui.Text(value).Style(s.MarginTop(Space1), s.FontSize(FontCaption), s.TextColor(ColorTextMid), s.MaxLines(3))
 	})
 }
 

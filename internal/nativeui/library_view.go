@@ -102,7 +102,7 @@ var (
 	libCoverStyle = s.Of(s.Position(s.Absolute), s.Top(0), s.Left(0),
 		s.Width(s.Fill), s.Height(s.Fill))
 	libScrimStyle = s.Of(s.Position(s.Absolute), s.Top(0), s.Left(0),
-		s.Width(s.Fill), s.Height(s.Fill), s.Background(ColorBase.Alpha(0.55)))
+		s.Width(s.Fill), s.Height(s.Fill), s.Background(ColorScrim))
 	libBarStyle  = s.Of(s.Position(s.Absolute), s.Top(0), s.Bottom(0), s.Left(0), s.Width(3))
 	libCovStyle  = s.Of(s.Align(s.Center), s.Gap(Space1), s.NoShrink(true))
 	libMetaStyle = s.Of(s.Align(s.Center), s.Gap(Space2))
@@ -328,24 +328,24 @@ func libraryRow(c *ui.Context, a *AppState, kind hub.EntityKind, it appsvc.Libra
 			ui.Column().Style(libMainStyle).Children(func() {
 				titleColor := func() s.Color {
 					if kind == hub.KindBeatmapSet && a.Cover.Get(key) != nil {
-						return s.Hex("#FFFFFF")
+						return ColorTextMax
 					}
 					return ColorTextHi
 				}
-				ui.Text(title).Style(s.FontSize(15), s.FontWeight(s.Bold), s.MaxLines(1),
+				ui.Text(title).Style(s.FontSize(FontTitle), s.FontWeight(s.Bold), s.MaxLines(1),
 					s.TextColor(titleColor))
 				if sub != "" {
-					ui.Text(sub).Style(s.FontSize(12), s.TextColor(ColorTextMid), s.MaxLines(1))
+					ui.Text(sub).Style(s.FontSize(FontBody), s.TextColor(ColorTextMid), s.MaxLines(1))
 				}
 				if id := libOnlineID(it.IdentityKey); id != "" || (it.Deleted && it.DeletedAt > 0) {
 					ui.Row().Style(libMetaStyle).Children(func() {
 						if id != "" {
-							ui.Text("#"+id).Style(s.FontSize(11), s.TextColor(ColorTextLow))
+							ui.Text("#"+id).Style(s.FontSize(FontCaption), s.TextColor(ColorTextLow))
 						}
 						if it.Deleted && it.DeletedAt > 0 {
 							ui.Text(func() string {
 								return T(lang.Get(), "lib.deletedAt", FormatDate(it.DeletedAt))
-							}).Style(s.FontSize(11), s.TextColor(ColorTextLow))
+							}).Style(s.FontSize(FontCaption), s.TextColor(ColorTextLow))
 						}
 					})
 				}

@@ -183,18 +183,34 @@ N = 全部目标端将写入项之和。没有客户端、或没有任何写入�
 
 ### 6.1 颜色
 
-- **不用任何渐变**，一律纯色。深色唯一主题。
-- 底色：基底 `#0E1116`、抬起 `#161B22`、卡片 `#1D232C`、悬浮 `#262D38`、边框 `#2E3540`、强边框 `#4A5265`。
-- 文字：高 `#E9EDF3`、中 `#AAB2BF`、低 `#6B7280`。
-- 品牌紫 `#7C6CF0`：主按钮、激活态、进度填充、选中态。青 `#57C8E8` 只用于图标。
-- 语义：成功 `#3DDC97`、冲突 `#F06C7A`、待确认/运行中 `#F0B35C`；灰色状态（该端没有且不会有、已删除）用强边框色 `#4A5265`。
-- 客户端色**只用于圆点与色环**：lazer `#66CCFF`、delta `#C88BF5`、ez2lazer `#FF7EB6`、g0v0 `#7CE8B8`、stable `#F5C86B`、未知 `#3A4150`。
-- 「关」态统一：1.5px 虚线 `#4A5265` + 低色文字。
+- **不用任何渐变**，一律纯色。深色唯一主题。所有色值只定义在 `internal/nativeui/theme.go`，页面与组件只引用颜色 token，不写裸色值；透明度叠层由 token 派生。
+- **表面层级**（由底到顶，按元素所在容器选层）：
+  - `ColorBase` `#0E1116` — 窗口底与凹陷井：内容区、状态条、日志框、胶囊底。
+  - `ColorRaise` `#161B22` — 抬起层：侧栏、内嵌块（取值卡）、行悬停抬升、MyGo 控件底。
+  - `ColorCard` `#1D232C` — 内容卡片：库卡、资料库 / 收件箱行、设置卡片。
+  - `ColorHover` `#262D38` — 浮层与交互面：按钮、弹层、Toast、暂存条、激活项；浮层内悬停退一层用 `ColorCard`。
+  - `ColorScrim` — 封面遮罩（`ColorBase` 55%）；`ColorShadow` — 浮层投影（黑 45%）。
+- **文字层级**（由强到弱）：`ColorTextMax` `#FFFFFF`（高饱和面 / 封面反白）→ `ColorTextHi` `#E9EDF3`（主文）→ `ColorTextMid` `#AAB2BF`（次要说明）→ `ColorTextLow` `#6B7280`（弱化元信息）。亮色填充上的深墨用 `ColorOnOk` `#082B1A` / `ColorOnWarn` `#1A1A1A`。
+- **边框层级**：`ColorBorder` `#2E3540`（基础）→ `ColorBorderStrong` `#4A5265`（强调 / 关闭态）；灰色状态（该端没有且不会有、已删除）用 `ColorBorderStrong`。
+- 品牌紫 `ColorBrand` `#7C6CF0`（悬停 `ColorBrandHi` `#8F80F3`）：主按钮、激活态、进度填充、选中态。青 `ColorCyan` `#57C8E8` 只用于图标。
+- 语义：成功 `ColorOk` `#3DDC97`、冲突 `ColorDanger` `#F06C7A`、待确认 / 运行中 `ColorWarn` `#F0B35C`；危险按钮底色用 `ColorDangerSoft`（`ColorDanger` 12%）。
+- 客户端色**只用于圆点与色环**：lazer `#66CCFF`、delta `#C88BF5`、ez2lazer `#FF7EB6`、g0v0 `#7CE8B8`、stable `#F5C86B`、未知 `ColorForkUnknown` `#3A4150`。
+- 「关」态统一：1.5px 虚线 `ColorBorderStrong` + 低色文字。
 
 ### 6.2 字号与形状
 
-- 页标题 22px/700；行标题统一 15px/700；正文 12px；次要 11px；徽标 11px。
-- 圆角 6/8/12；按钮不设固定高度，由内边距与字号决定（普通 8×16 / 12px，主按钮 12×20 / 13px，小按钮 4×12 / 11px，图标按钮 4×8）；胶囊全圆角。
+- 字号阶梯由 `internal/nativeui/theme.go` 的 `FontDisplay`–`FontCaption` 提供（下文记作 `font-display`…`font-caption`），按信息层级赋值：同一层级共用一档，子层级不大于父层级，页面不写裸字号。标题与分区用 700，重点正文按场景用 600 或 400。
+
+| token | 值 | 层级与用途 |
+|---|---|---|
+| `font-display` | 22/700 | 页面标题 |
+| `font-title` | 15/700 | 条目标题、品牌字 |
+| `font-section` | 14/700 | 分区 / 分组标题（待处理标题、设置分区标题） |
+| `font-strong` | 13 | 重点正文：条目名、客户端名、设置项名、主按钮、暂存条主文 |
+| `font-body` | 12 | 正文与控件：说明、胶囊、普通按钮、菜单项、表单值、Toast 标题 |
+| `font-caption` | 11 | 次要信息：元信息、计数、徽标、小按钮、提示原文、小图形（进度圈 / 「?」） |
+
+- 圆角 6/8/12；按钮不设固定高度，由内边距与字号决定（普通 8×16 / `font-body`，主按钮 12×20 / `font-strong`，小按钮 4×12 / `font-caption`，图标按钮 4×8）；胶囊全圆角。
 - 图标为内联 SVG（12–14px，描边 1.2–1.6，多数 1.5），集中在 `internal/nativeui/widgets.go` 的 `Icon*`。
 
 ### 6.3 间距

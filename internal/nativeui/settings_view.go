@@ -36,16 +36,16 @@ var (
 	setCard = s.Of(s.Align(s.Stretch), s.Background(ColorCard), s.BorderWidth(1),
 		s.BorderColor(ColorBorder), s.Radius(10), s.Overflow(s.Clip))
 	setRowStyle = s.Of(s.Align(s.Center), s.Gap(Space4), s.Padding(Space3, Space4), s.MinHeight(36))
-	setName     = s.Of(s.Width(160), s.NoShrink(true), s.FontSize(13), s.TextColor(ColorTextHi),
+	setName     = s.Of(s.Width(160), s.NoShrink(true), s.FontSize(FontStrong), s.TextColor(ColorTextHi),
 		s.MaxLines(1), s.SingleLine(true))
-	setValue = s.Of(s.Grow(1), s.MinWidth(0), s.FontSize(12), s.TextColor(ColorTextMid),
+	setValue = s.Of(s.Grow(1), s.MinWidth(0), s.FontSize(FontBody), s.TextColor(ColorTextMid),
 		s.MaxLines(1), s.SingleLine(true))
-	setInput = s.Of(s.Grow(1), s.MinWidth(0), s.FontSize(12))
-	setNum   = s.Of(s.Width(82), s.FontSize(12))
+	setInput = s.Of(s.Grow(1), s.MinWidth(0), s.FontSize(FontBody))
+	setNum   = s.Of(s.Width(82), s.FontSize(FontBody))
 	setChips = s.Of(s.Grow(1), s.Wrap(true), s.Gap(Space2))
 	setLog   = s.Of(s.Height(220), s.Padding(Space3), s.Background(ColorBase), s.BorderWidth(1),
 		s.BorderColor(ColorBorder), s.Radius(8))
-	setLogText = s.Of(s.Font("monospace"), s.FontSize(11), s.TextColor(ColorTextLow))
+	setLogText = s.Of(s.Font("monospace"), s.FontSize(FontCaption), s.TextColor(ColorTextLow))
 	chipOn     = s.Of(s.TextColor(ColorOk), s.BorderColor(ColorOk))
 	chipOff    = s.Of(s.TextColor(ColorTextLow), s.BorderColor(ColorBorder))
 )
@@ -214,13 +214,13 @@ func basicRows(c *ui.Context, a *AppState, snap *settingsSnapshot) {
 	setRow(langText(a, "set.backups"), true, func() {
 		setValueText(info.BackupsDir)
 		ui.Text(langText(a, "set.backupsCount", info.BackupsCount)).
-			Style(s.NoShrink(true), s.FontSize(12), s.TextColor(ColorTextLow))
+			Style(s.NoShrink(true), s.FontSize(FontBody), s.TextColor(ColorTextLow))
 	})
 
 	modeKey, modeColor := engineMode(info)
 	engine := setRow(langText(a, "set.engine"), true, func() {
 		ui.Text(langText(a, modeKey)).
-			Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(modeColor))
+			Style(s.FontSize(FontBody), s.FontWeight(s.Semibold), s.TextColor(modeColor))
 	})
 	if detail := engineDetail(info); detail != "" {
 		engine.Tooltip(detail)
@@ -445,7 +445,7 @@ func iniKeysRow(a *AppState, adv *appsvc.AdvancedSettings, save func(func(*appsv
 	setRow(langText(a, "set.iniKeys"), true, func() {
 		ui.Show(func() bool { return off.Get() > 0 }, func() {
 			ui.Text(func() string { return T(a.Lang.Get(), "set.iniKeys.off", off.Get()) }).
-				Style(s.NoShrink(true), s.FontSize(12), s.TextColor(ColorTextLow))
+				Style(s.NoShrink(true), s.FontSize(FontBody), s.TextColor(ColorTextLow))
 		})
 		ui.Row().Style(setChips).Children(func() {
 			for _, k := range shown {

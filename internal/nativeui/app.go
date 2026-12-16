@@ -45,7 +45,7 @@ func (a *App) Run() error {
 	mygo.App.WhenReady(func() {
 		win := mygo.NewWindow(mygo.WindowOptions{
 			Title: "LZSync", Width: 1080, Height: 720, MinWidth: 720, MinHeight: 480,
-			BackgroundColor: "#0E1116", StateKey: "main", Content: ui.View(a.View),
+			BackgroundColor: hexBase, StateKey: "main", Content: ui.View(a.View),
 		})
 		if a.Opts.Icon != nil {
 			if err := win.SetIcon(a.Opts.Icon); err != nil {
@@ -118,7 +118,7 @@ func (a *App) sidebar(st *AppState) {
 			if a.icon != nil {
 				ui.Image(a.icon).Style(s.Width(26), s.Height(26))
 			}
-			ui.Text("LZSync").Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(ColorTextHi))
+			ui.Text("LZSync").Style(s.FontSize(FontTitle), s.FontWeight(s.Bold), s.TextColor(ColorTextHi))
 		})
 		ui.Column().Style(s.Grow(1), s.Gap(Space1)).Children(func() {
 			for _, r := range navRoutes {
@@ -169,16 +169,16 @@ func navCount(st *AppState, kind string) {
 // barShell 暂存条外壳（#staged-bar：胶囊、强描边、投影）。
 var barShell = s.Of(s.Align(s.Center), s.Gap(Space3), s.Padding(Space2, Space3, Space2, Space4), s.Background(ColorHover),
 	s.BorderWidth(1), s.BorderColor(ColorBorderStrong), s.Radius(22),
-	s.Shadow(s.BoxShadow{Y: 8, Blur: 24, Color: s.RGBA(0, 0, 0, 0.45)}))
+	s.Shadow(s.BoxShadow{Y: 8, Blur: 24, Color: ColorShadow}))
 
 // barStatusStyle 暂存条内实时阶段 / 目标摘要小字。
-var barStatusStyle = s.Of(s.FontSize(11), s.TextColor(ColorTextMid), s.MaxWidth(260), s.MaxLines(1), s.SingleLine(true))
+var barStatusStyle = s.Of(s.FontSize(FontCaption), s.TextColor(ColorTextMid), s.MaxWidth(260), s.MaxLines(1), s.SingleLine(true))
 
 // toastCardStyle 右下角提示卡样式（避免与底部居中暂存条重叠，ui-spec §7）。
 var toastCardStyle = s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(Space2),
 	s.Padding(Space3), s.Radius(10), s.MaxWidth(420),
 	s.Background(ColorHover), s.BorderWidth(1), s.BorderColor(ColorBorderStrong),
-	s.Shadow(s.BoxShadow{Y: 6, Blur: 20, Color: s.RGBA(0, 0, 0, 0.45)}))
+	s.Shadow(s.BoxShadow{Y: 6, Blur: 20, Color: ColorShadow}))
 
 // installToastViewport 右下角自定义提示层：按级别区分语义色条与边框，带显式关闭按钮，
 // 永不遮挡底部居中的暂存条。
@@ -200,9 +200,9 @@ func installToastViewport(st *AppState) {
 		t.Root.Style(toastCardStyle, s.BorderColor(border))
 		ui.Box().Style(s.Width(3), s.MinHeight(18), s.AlignSelf(s.Stretch), s.Radius(2), s.Background(accent))
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(Space1)).Children(func() {
-			ui.Text(t.Title).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(titleColor), s.MaxLines(2))
+			ui.Text(t.Title).Style(s.FontSize(FontBody), s.FontWeight(s.Semibold), s.TextColor(titleColor), s.MaxLines(2))
 			if t.Description != "" {
-				ui.Text(t.Description).Style(s.FontSize(11), s.TextColor(ColorTextMid), s.MaxLines(4))
+				ui.Text(t.Description).Style(s.FontSize(FontCaption), s.TextColor(ColorTextMid), s.MaxLines(4))
 			}
 		})
 		if t.Action != "" {
@@ -216,7 +216,7 @@ func installToastViewport(st *AppState) {
 }
 
 // doneFlash 闪示文字（.done-flash：成功色粗体）。
-var doneFlash = s.Of(s.FontSize(13), s.FontWeight(s.Bold), s.TextColor(ColorOk))
+var doneFlash = s.Of(s.FontSize(FontStrong), s.FontWeight(s.Bold), s.TextColor(ColorOk))
 
 // stagedBar 底部居中暂存条（main.ts paintBar）：完成闪示「✓ N」→ 暂存非空显示
 // 「已选 N」+ 实时进度 / 目标预览摘要 + 主按钮（同步 / 拉取中… / 写入 N 项 / 已是最新 / 写入中…）
@@ -239,7 +239,7 @@ func stagedBar(c *ui.Context, st *AppState) {
 						return p == RunPreparing || p == RunCommitting
 					}, func() { StatusSpinner() })
 					ui.Text(func() string { return T(st.Lang.Get(), "bar.staged", st.Staged.Len()) }).
-						Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(ColorTextHi), s.NoShrink(true))
+						Style(s.FontSize(FontStrong), s.FontWeight(s.Semibold), s.TextColor(ColorTextHi), s.NoShrink(true))
 					ui.Show(func() bool { return barHintText(st) != "" }, func() {
 						ui.Text(func() string { return barHintText(st) }).Style(barStatusStyle)
 					})

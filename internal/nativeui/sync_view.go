@@ -28,14 +28,14 @@ var (
 	syncPillStyle = s.Of(s.Padding(0, Space2), s.Radius(8), s.Background(ColorBase))
 	// syncSummaryStyle .run-summary：库卡里就绪时展开的摘要。
 	syncSummaryStyle  = s.Of(s.Width(s.Fill), s.Padding(Space2, Space3), s.Gap(Space2), s.BorderWidth(1), s.BorderColor(ColorBorder), s.Radius(10))
-	syncCountStyle    = s.Of(s.FontSize(11), s.TextColor(ColorTextMid))
-	syncNoteStyle     = s.Of(s.FontSize(11), s.TextColor(ColorTextLow))
+	syncCountStyle    = s.Of(s.FontSize(FontCaption), s.TextColor(ColorTextMid))
+	syncNoteStyle     = s.Of(s.FontSize(FontCaption), s.TextColor(ColorTextLow))
 	syncInboxRowStyle = s.Of(s.Background(ColorCard), s.BorderWidth(1), s.BorderColor(ColorBorder), s.Radius(10),
 		s.MarginBottom(Space2), s.Cursor(s.CursorPointer), s.Hover(s.Background(ColorHover)))
 	syncPopoverStyle = s.Of(s.Padding(Space3), s.Gap(Space2), s.MinWidth(220), s.MaxWidth(340),
 		s.Background(ColorHover), s.BorderWidth(1.5), s.BorderColor(ColorBorderStrong), s.Radius(10))
 	syncMenuItemStyle = s.Of(s.Justify(s.Start), s.Gap(Space2), s.Padding(Space1, Space2), s.Radius(6), s.TextColor(ColorTextMid),
-		s.FontSize(12), s.Cursor(s.CursorPointer), s.Hover(s.Background(ColorCard), s.TextColor(ColorTextHi)))
+		s.FontSize(FontBody), s.Cursor(s.CursorPointer), s.Hover(s.Background(ColorCard), s.TextColor(ColorTextHi)))
 )
 
 // ---------- 页面数据 ----------
@@ -305,10 +305,10 @@ func clientMain(a *AppState, card appsvc.LibraryCard) {
 	ui.Column().Style(s.Gap(Space1)).Children(func() {
 		ui.Row().Style(s.Gap(Space1), s.Align(s.Center)).Children(func() {
 			if card.HealthNote != "" {
-				drawDot(dotSpec{size: 14, fill: ColorWarn, glyph: "!", glyphC: s.Hex("#1A1A1A")}).
+				drawDot(dotSpec{size: 14, fill: ColorWarn, glyph: "!", glyphC: ColorOnWarn}).
 					Role(ui.RoleImage).Label(card.HealthNote).Tooltip(card.HealthNote)
 			}
-			ui.Text(card.ForkID).Style(s.Grow(1), s.MinWidth(0), s.FontSize(13), s.FontWeight(s.Semibold),
+			ui.Text(card.ForkID).Style(s.Grow(1), s.MinWidth(0), s.FontSize(FontStrong), s.FontWeight(s.Semibold),
 				s.TextColor(ColorTextHi), s.MaxLines(1), s.SingleLine(true))
 		})
 		sub := FormatBytes(card.FilesSize)
@@ -326,9 +326,9 @@ func clientMain(a *AppState, card appsvc.LibraryCard) {
 				return sub + " · " + T(a.Lang.Get(), "client.running")
 			}
 			return sub
-		}).Style(s.FontSize(11), s.TextColor(subColor), s.MaxLines(1), s.SingleLine(true))
+		}).Style(s.FontSize(FontCaption), s.TextColor(subColor), s.MaxLines(1), s.SingleLine(true))
 		if card.HealthNote != "" {
-			ui.Text(card.HealthNote).Style(s.FontSize(11), s.TextColor(ColorWarn), s.MaxLines(1), s.SingleLine(true))
+			ui.Text(card.HealthNote).Style(s.FontSize(FontCaption), s.TextColor(ColorWarn), s.MaxLines(1), s.SingleLine(true))
 		}
 	})
 }
@@ -416,7 +416,7 @@ func pendingRow(a *AppState, p forks.LibraryRef) {
 		ui.Row().Style(syncClientStyle).Children(func() {
 			UnknownDot()
 			ui.Box().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
-				ui.Text(syncBaseName(p.RealmPath)).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(ColorTextMid), s.MaxLines(1), s.SingleLine(true))
+				ui.Text(syncBaseName(p.RealmPath)).Style(s.FontSize(FontStrong), s.FontWeight(s.Semibold), s.TextColor(ColorTextMid), s.MaxLines(1), s.SingleLine(true))
 				ui.Row().Style(s.Gap(Space1), s.Align(s.Center), s.MarginTop(Space1)).Children(func() {
 					for _, id := range IdentifyForkOrder {
 						ForkDot(id, 9, false, false).Style(s.Cursor(s.CursorPointer)).Tooltip(id).Label(id).
@@ -684,7 +684,7 @@ func pillBox(pill *ui.Memo[syncPill]) ui.Element {
 				return "✕"
 			}
 			return "+" + strconv.Itoa(p.n)
-		}).Style(s.FontSize(11), s.FontWeight(s.Bold))
+		}).Style(s.FontSize(FontCaption), s.FontWeight(s.Bold))
 	})
 }
 
@@ -707,7 +707,7 @@ func reportPopover(a *AppState, panel ui.Element, forkID string) {
 	}
 	panel.Style(syncPopoverStyle).Children(func() {
 		if fr.Error != "" {
-			ui.Text(TrBackend(fr.Error)).Style(s.FontSize(11), s.TextColor(ColorDanger))
+			ui.Text(TrBackend(fr.Error)).Style(s.FontSize(FontCaption), s.TextColor(ColorDanger))
 		}
 		if d := fr.Deploy; d != nil {
 			created, updated, skipped := 0, 0, 0
@@ -724,7 +724,7 @@ func reportPopover(a *AppState, panel ui.Element, forkID string) {
 			ui.Text(func() string {
 				lang := a.Lang.Get()
 				return T(lang, "result.created", created) + " · " + T(lang, "result.updated", updated) + " · " + T(lang, "result.skipped", skipped)
-			}).Style(s.FontSize(11), s.TextColor(ColorTextMid))
+			}).Style(s.FontSize(FontCaption), s.TextColor(ColorTextMid))
 			backup := d.BackupPath
 			if backup == "" && d.GameIni != nil {
 				backup = d.GameIni.BackupPath
@@ -735,7 +735,7 @@ func reportPopover(a *AppState, panel ui.Element, forkID string) {
 			if failed := len(d.FailedBatches); failed > 0 {
 				ui.Row().Style(s.Gap(Space2), s.Align(s.Center)).Children(func() {
 					ui.Text(func() string { return T(a.Lang.Get(), "result.failed", failed) }).
-						Style(s.FontSize(11), s.TextColor(ColorDanger), s.Grow(1))
+						Style(s.FontSize(FontCaption), s.TextColor(ColorDanger), s.Grow(1))
 					ui.Button(func() string { return T(a.Lang.Get(), "result.resume") }).Style(BtnStyle, BtnSmall).
 						OnClick(func() { a.Run.StartAll(c, a) })
 				})
@@ -758,7 +758,7 @@ func syncBaseName(path string) string {
 // 摘要（就绪时）+ 主按钮状态机。
 func hubCard(a *AppState, data *ui.Signal[*syncData]) {
 	ui.Column().Style(CardStyle, s.Width(280), s.NoShrink(true)).Children(func() {
-		ui.Text("LZSync").Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(ColorTextHi))
+		ui.Text("LZSync").Style(s.FontSize(FontTitle), s.FontWeight(s.Bold), s.TextColor(ColorTextHi))
 		ui.Row().Style(s.Wrap(true), s.Gap(Space2), s.Justify(s.Center)).Children(func() {
 			ui.For(func() []appsvc.SectionToggle {
 				if d := data.Get(); d != nil {
@@ -776,7 +776,7 @@ func hubCard(a *AppState, data *ui.Signal[*syncData]) {
 			ui.Row().Style(s.Width(s.Fill), s.Gap(Space2), s.Align(s.Center), s.Padding(Space2, Space3),
 				s.Background(ColorBase), s.BorderWidth(1), s.BorderColor(ColorBorder), s.Radius(8)).Children(func() {
 				StatusSpinner()
-				ui.Text(a.Run.Status).Style(s.FontSize(11), s.TextColor(ColorTextMid), s.Grow(1), s.MinWidth(0), s.MaxLines(1), s.SingleLine(true))
+				ui.Text(a.Run.Status).Style(s.FontSize(FontCaption), s.TextColor(ColorTextMid), s.Grow(1), s.MinWidth(0), s.MaxLines(1), s.SingleLine(true))
 			})
 		})
 		ui.Show(func() bool { return a.Run.Phase.Get() == RunReady && a.Run.Preview.Get() != nil }, func() {
@@ -825,7 +825,7 @@ func runSummary(a *AppState) {
 		}, func(t appsvc.RunTargetPreview) string { return t.ForkID }, func(t appsvc.RunTargetPreview) {
 			added, updated, skipped := breakdownCounts(t.Breakdown)
 			ui.Column().Style(s.Gap(Space1)).Children(func() {
-				ui.Text(t.ForkID).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(ColorTextHi))
+				ui.Text(t.ForkID).Style(s.FontSize(FontCaption), s.FontWeight(s.Semibold), s.TextColor(ColorTextHi))
 				ui.Row().Style(s.Gap(Space2), s.Justify(s.End)).Children(func() {
 					ui.Text(func() string { return T(a.Lang.Get(), "run.added", added) }).Style(syncCountStyle)
 					ui.Text(func() string { return T(a.Lang.Get(), "run.updated", updated) }).Style(syncCountStyle)
@@ -833,7 +833,7 @@ func runSummary(a *AppState) {
 				})
 				// R6 告警（delta gimmick 谱面流出等）：琥珀色小字显著呈现。
 				for _, w := range t.Warnings {
-					ui.Text(w).Style(s.FontSize(11), s.TextColor(ColorWarn))
+					ui.Text(w).Style(s.FontSize(FontCaption), s.TextColor(ColorWarn))
 				}
 			})
 		})
@@ -852,7 +852,7 @@ func runSummary(a *AppState) {
 			if strings.HasPrefix(sk.Reason, "游戏运行中") {
 				clr = ColorWarn
 			}
-			ui.Text(sk.ForkID + ": " + TrBackend(sk.Reason)).Style(s.FontSize(11), s.TextColor(clr), s.MaxLines(2))
+			ui.Text(sk.ForkID + ": " + TrBackend(sk.Reason)).Style(s.FontSize(FontCaption), s.TextColor(clr), s.MaxLines(2))
 		})
 	})
 }
@@ -870,15 +870,15 @@ func runDoneSummary(a *AppState) {
 			case fr.Error != "":
 				ui.Column().Style(s.Gap(Space1)).Children(func() {
 					ui.Text(func() string { return fr.ForkID + " · " + T(a.Lang.Get(), "run.failed") }).
-						Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(ColorDanger))
-					ui.Text(TrBackend(fr.Error)).Style(s.FontSize(11), s.TextColor(ColorDanger), s.MaxLines(2))
+						Style(s.FontSize(FontCaption), s.FontWeight(s.Semibold), s.TextColor(ColorDanger))
+					ui.Text(TrBackend(fr.Error)).Style(s.FontSize(FontCaption), s.TextColor(ColorDanger), s.MaxLines(2))
 				})
 			case fr.Skipped:
 				ui.Column().Style(s.Gap(Space1)).Children(func() {
 					ui.Text(func() string { return fr.ForkID + " · " + T(a.Lang.Get(), "run.skippedFork") }).
-						Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(ColorWarn))
+						Style(s.FontSize(FontCaption), s.FontWeight(s.Semibold), s.TextColor(ColorWarn))
 					if fr.SkipReason != "" {
-						ui.Text(TrBackend(fr.SkipReason)).Style(s.FontSize(11), s.TextColor(ColorWarn), s.MaxLines(2))
+						ui.Text(TrBackend(fr.SkipReason)).Style(s.FontSize(FontCaption), s.TextColor(ColorWarn), s.MaxLines(2))
 					}
 				})
 			case fr.Deploy != nil:
@@ -894,7 +894,7 @@ func runDoneSummary(a *AppState) {
 					skipped += st.Count
 				}
 				ui.Row().Style(s.Gap(Space2), s.Align(s.Center)).Children(func() {
-					ui.Text(fr.ForkID).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(ColorOk))
+					ui.Text(fr.ForkID).Style(s.FontSize(FontCaption), s.FontWeight(s.Semibold), s.TextColor(ColorOk))
 					ui.Text(func() string {
 						lang := a.Lang.Get()
 						return T(lang, "result.created", created) + " · " + T(lang, "result.updated", updated) + " · " + T(lang, "result.skipped", skipped)
@@ -911,7 +911,7 @@ func runDoneSummary(a *AppState) {
 					return TrBackend(r.BaselineError)
 				}
 				return ""
-			}).Style(s.FontSize(11), s.TextColor(ColorDanger), s.MaxLines(2))
+			}).Style(s.FontSize(FontCaption), s.TextColor(ColorDanger), s.MaxLines(2))
 		})
 	})
 }
@@ -1155,8 +1155,8 @@ func inboxRow(a *AppState, it InboxItem) {
 			// 板块小字是条目名的注脚，同组间距 8；右侧色点与展开箭头同属行尾指示组。
 			ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Gap(Space2), s.Align(s.Center)).Children(func() {
 				ui.Text(func() string { return KindLabel(a.Lang.Get(), string(it.Kind)) }).
-					Style(s.FontSize(11), s.TextColor(ColorTextLow), s.NoShrink(true))
-				ui.Text(it.Label).Style(s.FontSize(13), s.TextColor(ColorTextHi), s.Grow(1), s.MinWidth(0), s.MaxLines(1), s.SingleLine(true))
+					Style(s.FontSize(FontCaption), s.TextColor(ColorTextLow), s.NoShrink(true))
+				ui.Text(it.Label).Style(s.FontSize(FontStrong), s.TextColor(ColorTextHi), s.Grow(1), s.MinWidth(0), s.MaxLines(1), s.SingleLine(true))
 			})
 			ui.Row().Style(s.Gap(Space2), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 				ui.Dynamic(func() {

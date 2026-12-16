@@ -24,12 +24,12 @@ var (
 
 // 按钮样式（.btn 系）：普通 / 主按钮 / 成功 / 危险 / 图标按钮。
 var (
-	BtnStyle     = s.Of(s.Padding(Space2, Space4), s.Background(ColorHover), s.BorderWidth(1), s.BorderColor(ColorBorder), s.Radius(6), s.TextColor(ColorTextMid), s.FontSize(12), s.Hover(s.Background(ColorBorder), s.TextColor(ColorTextHi)))
-	BtnPrimary   = s.Of(s.Background(ColorBrand), s.BorderColor(ColorBrand), s.TextColor(s.Hex("#FFFFFF")), s.FontWeight(s.Semibold), s.Hover(s.Background(ColorBrandHi), s.BorderColor(ColorBrandHi)))
-	BtnOk        = s.Of(s.Background(ColorOk), s.BorderColor(ColorOk), s.TextColor(s.Hex("#082B1A")), s.FontWeight(s.Semibold))
-	BtnDanger    = s.Of(s.Background(ColorDanger.Alpha(0.12)), s.BorderColor(ColorDanger), s.TextColor(ColorDanger))
-	BtnMain      = s.Of(s.Padding(Space3, Space5), s.FontSize(13), s.Radius(10))
-	BtnSmall     = s.Of(s.Padding(Space1, Space3), s.FontSize(11))
+	BtnStyle     = s.Of(s.Padding(Space2, Space4), s.Background(ColorHover), s.BorderWidth(1), s.BorderColor(ColorBorder), s.Radius(6), s.TextColor(ColorTextMid), s.FontSize(FontBody), s.Hover(s.Background(ColorBorder), s.TextColor(ColorTextHi)))
+	BtnPrimary   = s.Of(s.Background(ColorBrand), s.BorderColor(ColorBrand), s.TextColor(ColorTextMax), s.FontWeight(s.Semibold), s.Hover(s.Background(ColorBrandHi), s.BorderColor(ColorBrandHi)))
+	BtnOk        = s.Of(s.Background(ColorOk), s.BorderColor(ColorOk), s.TextColor(ColorOnOk), s.FontWeight(s.Semibold))
+	BtnDanger    = s.Of(s.Background(ColorDangerSoft), s.BorderColor(ColorDanger), s.TextColor(ColorDanger))
+	BtnMain      = s.Of(s.Padding(Space3, Space5), s.FontSize(FontStrong), s.Radius(10))
+	BtnSmall     = s.Of(s.Padding(Space1, Space3), s.FontSize(FontCaption))
 	BtnIconStyle = s.Of(s.Padding(Space1, Space2))
 )
 
@@ -55,13 +55,13 @@ func Chip[V ui.StringValue](label V, count func() int, off bool, attrs ...s.Attr
 }
 
 var (
-	chipStyle = s.Of(s.Align(s.Center), s.Gap(Space1), s.Padding(Space1, Space3), s.BorderWidth(1), s.BorderColor(ColorBorder), s.Radius(8), s.TextColor(ColorTextMid), s.FontSize(12))
+	chipStyle = s.Of(s.Align(s.Center), s.Gap(Space1), s.Padding(Space1, Space3), s.BorderWidth(1), s.BorderColor(ColorBorder), s.Radius(8), s.TextColor(ColorTextMid), s.FontSize(FontBody))
 	chipCount = s.Of(s.FontWeight(s.Bold), s.TextColor(ColorTextHi))
 )
 
 // SectionTitle 小节标题（14 粗体高对比）：收件箱标题、设置高级标题。
 func SectionTitle[V ui.StringValue](label V) ui.Element {
-	return ui.Text(label).Style(s.FontSize(14), s.FontWeight(s.Bold), s.TextColor(ColorTextHi))
+	return ui.Text(label).Style(s.FontSize(FontSection), s.FontWeight(s.Bold), s.TextColor(ColorTextHi))
 }
 
 // EmptyState 空态占位：占满、居中灰字（「暂无日志」等）。
@@ -75,11 +75,11 @@ func EmptyState[V ui.StringValue](label V) ui.Element {
 // 否则低色小字（侧栏类目计数 .nav-count）。
 func BadgePill[V ui.StringValue](text V, accent bool) ui.Element {
 	if !accent {
-		return ui.Text(text).Style(s.FontSize(11), s.TextColor(ColorTextLow))
+		return ui.Text(text).Style(s.FontSize(FontCaption), s.TextColor(ColorTextLow))
 	}
 	return ui.Box().Style(s.MinWidth(18), s.Height(18), s.Padding(0, Space1), s.Radius(9), s.Background(ColorDanger),
 		s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-		ui.Text(text).Style(s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(s.Hex("#FFFFFF")))
+		ui.Text(text).Style(s.FontSize(FontCaption), s.FontWeight(s.Bold), s.TextColor(ColorTextMax))
 	})
 }
 
@@ -133,7 +133,7 @@ func CoverageDot(state, forkID string) ui.Element {
 
 // StatusSpinner 运行中的进度圈（.nav-progress：12 品牌色旋转）。
 func StatusSpinner() ui.Element {
-	return ui.Spinner().Style(s.FontSize(10), s.TextColor(ColorBrand))
+	return ui.Spinner().Style(s.FontSize(FontCaption), s.TextColor(ColorBrand))
 }
 
 // LoadIconBitmap 解码品牌图标（resources/icon.png）；失败返回 nil（不显示品牌图标）。
