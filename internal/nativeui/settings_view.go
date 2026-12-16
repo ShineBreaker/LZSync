@@ -32,18 +32,18 @@ var batchKinds = []string{"beatmap_set", "score", "skin", "collection"}
 
 // 设置页样式（style.css「设置页」段）。
 var (
-	setPane = s.Of(s.Width(s.Fill), s.MaxWidth(900), s.Gap(18), s.Align(s.Stretch))
+	setPane = s.Of(s.Width(s.Fill), s.MaxWidth(900), s.Gap(Space5), s.Align(s.Stretch))
 	setCard = s.Of(s.Align(s.Stretch), s.Background(ColorCard), s.BorderWidth(1),
 		s.BorderColor(ColorBorder), s.Radius(10), s.Overflow(s.Clip))
-	setRowStyle = s.Of(s.Align(s.Center), s.Gap(14), s.Padding(12, 16), s.MinHeight(36))
+	setRowStyle = s.Of(s.Align(s.Center), s.Gap(Space4), s.Padding(Space3, Space4), s.MinHeight(36))
 	setName     = s.Of(s.Width(160), s.NoShrink(true), s.FontSize(13), s.TextColor(ColorTextHi),
 		s.MaxLines(1), s.SingleLine(true))
 	setValue = s.Of(s.Grow(1), s.MinWidth(0), s.FontSize(12), s.TextColor(ColorTextMid),
 		s.MaxLines(1), s.SingleLine(true))
 	setInput = s.Of(s.Grow(1), s.MinWidth(0), s.FontSize(12))
 	setNum   = s.Of(s.Width(82), s.FontSize(12))
-	setChips = s.Of(s.Grow(1), s.Wrap(true), s.Gap(6))
-	setLog   = s.Of(s.Height(220), s.Padding(10, 12), s.Background(ColorBase), s.BorderWidth(1),
+	setChips = s.Of(s.Grow(1), s.Wrap(true), s.Gap(Space2))
+	setLog   = s.Of(s.Height(220), s.Padding(Space3), s.Background(ColorBase), s.BorderWidth(1),
 		s.BorderColor(ColorBorder), s.Radius(8))
 	setLogText = s.Of(s.Font("monospace"), s.FontSize(11), s.TextColor(ColorTextLow))
 	chipOn     = s.Of(s.TextColor(ColorOk), s.BorderColor(ColorOk))
@@ -249,7 +249,7 @@ func basicRows(c *ui.Context, a *AppState, snap *settingsSnapshot) {
 
 // advancedSection 高级项：就地编辑、改动即保存（design §6.4）。
 func advancedSection(c *ui.Context, a *AppState, snap *ui.Signal[*settingsSnapshot], adv *ui.Signal[*appsvc.AdvancedSettings], saver *advSaver) {
-	ui.Column().Style(s.Gap(8)).Children(func() {
+	ui.Column().Style(s.Gap(Space2)).Children(func() {
 		SectionTitle(langText(a, "set.advanced"))
 		ui.Dynamic(func() {
 			settings := adv.Get()
@@ -490,8 +490,8 @@ func iniKeysRow(a *AppState, adv *appsvc.AdvancedSettings, save func(func(*appsv
 // logsSection 日志尾部 500 行：调试级别开关 + 复制 + 手动刷新 + 日志文件路径，空则「暂无日志」。
 func logsSection(c *ui.Context, a *AppState, snap *ui.Signal[*settingsSnapshot],
 	adv *ui.Signal[*appsvc.AdvancedSettings], debugLog *ui.Signal[bool], logs *ui.Signal[[]string], page *settingsPage, saver *advSaver) {
-	ui.Column().Style(s.Gap(8), s.Align(s.Stretch)).Children(func() {
-		ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+	ui.Column().Style(s.Gap(Space2), s.Align(s.Stretch)).Children(func() {
+		ui.Row().Style(s.Align(s.Center), s.Gap(Space2)).Children(func() {
 			SectionTitle(langText(a, "set.logs"))
 			ui.Spacer()
 			ui.Show(func() bool { return adv.Get() != nil }, func() {

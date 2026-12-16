@@ -84,7 +84,7 @@ func (a *App) View() {
 		// ui.Row 默认 Align(Center)：侧栏 / 内容区要拉满整高，需显式 Stretch。
 		ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch)).Children(func() {
 			a.sidebar(st)
-			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Padding(16), s.Gap(12)).Children(func() {
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Padding(Space4), s.Gap(Space3)).Children(func() {
 				ui.Dynamic(func() {
 					switch st.Route.Get() {
 					case RouteSync:
@@ -113,19 +113,19 @@ var navRoutes = []Route{RouteSync, RouteBeatmapSets, RouteCollections, RouteSkin
 // sidebar 侧栏（176 宽、浮起底、右描边）：品牌 + 导航 + 底部设置。
 func (a *App) sidebar(st *AppState) {
 	ui.Column().Style(s.Width(176), s.Background(ColorRaise), s.BorderWidth(0, 1, 0, 0), s.BorderColor(ColorBorder),
-		s.Padding(18, 10, 14, 10)).Children(func() {
-		ui.Row().Style(s.Align(s.Center), s.Gap(10), s.Padding(0, 10), s.MarginBottom(20)).Children(func() {
+		s.Padding(Space4, Space3, Space3, Space3)).Children(func() {
+		ui.Row().Style(s.Align(s.Center), s.Gap(Space2), s.Padding(0, Space2), s.MarginBottom(Space5)).Children(func() {
 			if a.icon != nil {
 				ui.Image(a.icon).Style(s.Width(26), s.Height(26))
 			}
 			ui.Text("LZSync").Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(ColorTextHi))
 		})
-		ui.Column().Style(s.Grow(1), s.Gap(3)).Children(func() {
+		ui.Column().Style(s.Grow(1), s.Gap(Space1)).Children(func() {
 			for _, r := range navRoutes {
 				navItem(st, r)
 			}
 		})
-		ui.Divider().Style(s.MarginTop(12))
+		ui.Divider().Style(s.MarginTop(Space3))
 		navItem(st, RouteSettings)
 	})
 }
@@ -167,7 +167,7 @@ func navCount(st *AppState, kind string) {
 }
 
 // barShell 暂存条外壳（#staged-bar：胶囊、强描边、投影）。
-var barShell = s.Of(s.Align(s.Center), s.Gap(10), s.Padding(8, 10, 8, 16), s.Background(ColorHover),
+var barShell = s.Of(s.Align(s.Center), s.Gap(Space3), s.Padding(Space2, Space3, Space2, Space4), s.Background(ColorHover),
 	s.BorderWidth(1), s.BorderColor(ColorBorderStrong), s.Radius(22),
 	s.Shadow(s.BoxShadow{Y: 8, Blur: 24, Color: s.RGBA(0, 0, 0, 0.45)}))
 
@@ -175,8 +175,8 @@ var barShell = s.Of(s.Align(s.Center), s.Gap(10), s.Padding(8, 10, 8, 16), s.Bac
 var barStatusStyle = s.Of(s.FontSize(11), s.TextColor(ColorTextMid), s.MaxWidth(260), s.MaxLines(1), s.SingleLine(true))
 
 // toastCardStyle 右下角提示卡样式（避免与底部居中暂存条重叠，ui-spec §7）。
-var toastCardStyle = s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(10),
-	s.Padding(10, 12, 10, 10), s.Radius(10), s.MaxWidth(420),
+var toastCardStyle = s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(Space2),
+	s.Padding(Space3), s.Radius(10), s.MaxWidth(420),
 	s.Background(ColorHover), s.BorderWidth(1), s.BorderColor(ColorBorderStrong),
 	s.Shadow(s.BoxShadow{Y: 6, Blur: 20, Color: s.RGBA(0, 0, 0, 0.45)}))
 
@@ -184,7 +184,7 @@ var toastCardStyle = s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(10
 // 永不遮挡底部居中的暂存条。
 func installToastViewport(st *AppState) {
 	ui.ToastViewportBase(func(v ui.Element) {
-		v.Style(s.Position(s.Absolute), s.Right(16), s.Bottom(16), s.Gap(8), s.Align(s.End))
+		v.Style(s.Position(s.Absolute), s.Right(Space4), s.Bottom(Space4), s.Gap(Space2), s.Align(s.End))
 	}, func(t ui.ToastParts) {
 		accent := ColorBrand
 		border := ColorBorderStrong
@@ -199,7 +199,7 @@ func installToastViewport(st *AppState) {
 		}
 		t.Root.Style(toastCardStyle, s.BorderColor(border))
 		ui.Box().Style(s.Width(3), s.MinHeight(18), s.AlignSelf(s.Stretch), s.Radius(2), s.Background(accent))
-		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(Space1)).Children(func() {
 			ui.Text(t.Title).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(titleColor), s.MaxLines(2))
 			if t.Description != "" {
 				ui.Text(t.Description).Style(s.FontSize(11), s.TextColor(ColorTextMid), s.MaxLines(4))
@@ -208,7 +208,7 @@ func installToastViewport(st *AppState) {
 		if t.Action != "" {
 			t.ActionButton().Style(BtnStyle, BtnSmall).Children(func() { ui.Text(t.Action) })
 		}
-		t.CloseButton().Style(s.Padding(4), s.Radius(6), s.TextColor(ColorTextLow),
+		t.CloseButton().Style(s.Padding(Space1), s.Radius(6), s.TextColor(ColorTextLow),
 			s.Hover(s.Background(ColorCard), s.TextColor(ColorTextHi))).
 			Label(func() string { return T(st.Lang.Get(), "btn.close") }).
 			Children(func() { ui.Icon(IconX) })
@@ -224,7 +224,7 @@ var doneFlash = s.Of(s.FontSize(13), s.FontWeight(s.Bold), s.TextColor(ColorOk))
 // 外层绝对定位容器通栏、底部 12、居中，PassThrough 让指针穿过（CSS pointer-events: none）：
 // 只有条本身拦截点击。
 func stagedBar(c *ui.Context, st *AppState) {
-	ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Bottom(12), s.Align(s.Center)).
+	ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Bottom(Space3), s.Align(s.Center)).
 		PassThrough(true).Children(func() {
 		ui.Show(func() bool { return st.Run.DoneFlash.Get() > 0 }, func() {
 			ui.Row().Style(barShell).Children(func() {

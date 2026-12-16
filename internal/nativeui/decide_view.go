@@ -32,7 +32,7 @@ type DecideAction struct {
 }
 
 // valueCardStyle 取值卡基底（.vcard）。
-var valueCardStyle = s.Of(s.MinWidth(160), s.MaxWidth(320), s.Padding(10, 12),
+var valueCardStyle = s.Of(s.MinWidth(160), s.MaxWidth(320), s.Padding(Space3),
 	s.Background(ColorRaise), s.BorderWidth(1.5), s.BorderColor(ColorBorder), s.Radius(10),
 	s.Cursor(s.CursorPointer), s.Hover(s.BorderColor(ColorBorderStrong)))
 
@@ -41,7 +41,7 @@ var selectedCard = s.Of(s.BorderColor(ColorWarn), s.Shadow(s.BoxShadow{Inset: tr
 
 // cardHead 卡头（.vhead）：fork 色点 + 端名 / 标签。
 func cardHead[V ui.StringValue](label V, forkID string) ui.Element {
-	return ui.Row().Style(s.Gap(7), s.Align(s.Center)).Children(func() {
+	return ui.Row().Style(s.Gap(Space2), s.Align(s.Center)).Children(func() {
 		if forkID != "" {
 			ForkDot(forkID, 10, false, false)
 		}
@@ -70,7 +70,7 @@ func valueCard(v appsvc.ConflictVariant, sel, pre bool, onPick func()) ui.Elemen
 		if value == "" {
 			value = "—"
 		}
-		ui.Text(value).Style(s.MarginTop(6), s.FontSize(11), s.TextColor(ColorTextMid), s.MaxLines(3))
+		ui.Text(value).Style(s.MarginTop(Space1), s.FontSize(11), s.TextColor(ColorTextMid), s.MaxLines(3))
 	})
 }
 
@@ -88,7 +88,7 @@ func ConflictCards(a *AppState, detail appsvc.ConflictDetail, selected, baseline
 		}
 		slices.SortStableFunc(variants, func(x, y appsvc.ConflictVariant) int { return rank(y.ForkID) - rank(x.ForkID) })
 	}
-	return ui.Row().Style(s.Wrap(true), s.Gap(8), s.Align(s.Start)).Children(func() {
+	return ui.Row().Style(s.Wrap(true), s.Gap(Space2), s.Align(s.Start)).Children(func() {
 		for _, v := range variants {
 			sel := selected == v.ForkID
 			pre := selected == "" && baseline == v.ForkID && v.Has

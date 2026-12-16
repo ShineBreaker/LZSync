@@ -95,18 +95,18 @@ func libHasPreparedRun(r *RunState) bool {
 
 // 资料库样式（与 style.css §4 对应）。
 var (
-	libHeadStyle = s.Of(s.Width(s.Fill), s.Align(s.Center), s.Gap(12))
-	libRowStyle  = s.Of(s.Width(s.Fill), s.Align(s.Center), s.Gap(12), s.Padding(0, 14, 0, 10),
+	libHeadStyle = s.Of(s.Width(s.Fill), s.Align(s.Center), s.Gap(Space3))
+	libRowStyle  = s.Of(s.Width(s.Fill), s.Align(s.Center), s.Gap(Space3), s.Padding(0, Space4, 0, Space3),
 		s.Background(ColorCard), s.BorderWidth(1), s.Radius(10))
-	libMainStyle  = s.Of(s.Grow(1), s.MinWidth(0), s.Padding(8, 0), s.Gap(1))
+	libMainStyle  = s.Of(s.Grow(1), s.MinWidth(0), s.Padding(Space2, 0), s.Gap(Space1))
 	libCoverStyle = s.Of(s.Position(s.Absolute), s.Top(0), s.Left(0),
 		s.Width(s.Fill), s.Height(s.Fill))
 	libScrimStyle = s.Of(s.Position(s.Absolute), s.Top(0), s.Left(0),
 		s.Width(s.Fill), s.Height(s.Fill), s.Background(ColorBase.Alpha(0.55)))
 	libBarStyle  = s.Of(s.Position(s.Absolute), s.Top(0), s.Bottom(0), s.Left(0), s.Width(3))
-	libCovStyle  = s.Of(s.Align(s.Center), s.Gap(6), s.NoShrink(true))
-	libMetaStyle = s.Of(s.Align(s.Center), s.Gap(8), s.MarginTop(2))
-	libDotsRow   = s.Of(s.Gap(8), s.Wrap(true), s.Align(s.Start))
+	libCovStyle  = s.Of(s.Align(s.Center), s.Gap(Space1), s.NoShrink(true))
+	libMetaStyle = s.Of(s.Align(s.Center), s.Gap(Space2))
+	libDotsRow   = s.Of(s.Gap(Space2), s.Wrap(true), s.Align(s.Start))
 )
 
 // LibraryView 资料库页（beatmap_set / collection / skin / score 共用）。
@@ -182,7 +182,7 @@ func LibraryView(a *AppState, kind hub.EntityKind) {
 		return out
 	}
 
-	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Gap(12)).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Gap(Space3)).Children(func() {
 		ui.Row().Style(libHeadStyle).Children(func() {
 			ui.Text(func() string { return KindLabel(lang.Get(), string(kind)) }).Style(TitleText)
 			ui.Text(func() string { return strconv.Itoa(len(items.Get())) }).Style(MutedText)
@@ -213,7 +213,7 @@ func LibraryView(a *AppState, kind hub.EntityKind) {
 			}).
 			EstimatedRowHeight(56).
 			Overscan(4).
-			Style(s.Grow(1), s.MinHeight(0)).
+			Style(s.Grow(1), s.MinHeight(0), s.Gap(Space2)).
 			RowLabel(func(it appsvc.LibraryItem) string {
 				if it.Summary != "" {
 					return it.Summary
@@ -384,7 +384,7 @@ func libraryDetail(c *ui.Context, a *AppState, kind hub.EntityKind, it appsvc.Li
 	loading map[string]bool, pick func(DecideAction)) {
 	lang := a.Lang
 	key := it.ContentKey
-	ui.Column().Style(s.Width(s.Fill), s.Padding(0, 14, 12, 14), s.Gap(8)).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Padding(0, Space4, Space3, Space4), s.Gap(Space2)).Children(func() {
 		ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(ColorBorder))
 		switch {
 		case it.State == "conflict":

@@ -27,6 +27,18 @@ var (
 	ColorDanger       = s.Hex("#F06C7A") // --danger
 )
 
+// 间距标度（ui-spec.md §6.3）：1 档 = 4 DIP，所有 padding / gap / margin 只从
+// 这里取值。按元素关系分档：同组紧邻取小档，容器内边距取大档，嵌套子容器
+// 不压过外层内边距（格式塔：邻近 / 共同区域）。
+const (
+	Space1 = 4  // 紧邻：图标与文字、卡头与正文
+	Space2 = 8  // 组内：按钮组、色点组、菜单项、列表行间
+	Space3 = 12 // 容器内：元素间距、行内元素、紧凑容器内边距
+	Space4 = 16 // 容器内边距：页面、卡片、列表与设置行
+	Space5 = 20 // 一级分区：页面区块、主按钮水平内边距
+	Space6 = 24 // 页面级留白：待处理区上方、空态
+)
+
 // DarkTheme LZSync 暗色主题：在 MyGo 暗色主题上换成调色板颜色；控件圆角 6、正文 13。
 func DarkTheme() *ui.Theme {
 	t := ui.DarkTheme()
@@ -143,18 +155,18 @@ func UnknownDot() ui.Element {
 // 共享样式包（s.Of 一次做好；后写的属性覆盖先写的）。
 var (
 	// PageStyle 页面根：占满、内边距 16、纵向间距 12。
-	PageStyle = s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Padding(16), s.Gap(12))
-	// CardStyle 卡片（库卡 hub）：浮起底、1 描边、圆角 12。
-	CardStyle = s.Of(s.Padding(18, 16, 14, 16), s.Gap(14), s.Align(s.Center),
+	PageStyle = s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Padding(Space4), s.Gap(Space3))
+	// CardStyle 卡片（库卡 hub）：浮起底、1 描边、圆角 12；内边距大于内部元素间距。
+	CardStyle = s.Of(s.Padding(Space4), s.Gap(Space3), s.Align(s.Center),
 		s.Background(ColorRaise), s.BorderWidth(1), s.BorderColor(ColorBorder), s.Radius(12))
 	// RowStyle 横向行：居中对齐、间距 12。
-	RowStyle = s.Of(s.Align(s.Center), s.Gap(12))
+	RowStyle = s.Of(s.Align(s.Center), s.Gap(Space3))
 	// MutedText 辅助小字（12 低色）。
 	MutedText = s.Of(s.FontSize(12), s.TextColor(ColorTextLow))
 	// TitleText 页面标题（22 粗体高对比）。
 	TitleText = s.Of(s.FontSize(22), s.FontWeight(s.Bold), s.TextColor(ColorTextHi))
 	// NavItem 侧栏导航项；激活态叠 NavActive。
-	NavItem = s.Of(s.Align(s.Center), s.Gap(8), s.Padding(7, 10), s.Radius(6),
+	NavItem = s.Of(s.Align(s.Center), s.Gap(Space2), s.Padding(Space2), s.Radius(6),
 		s.TextColor(ColorTextMid), s.Cursor(s.CursorPointer), s.Hover(s.Background(ColorHover)))
 	// NavActive 导航项激活态。
 	NavActive = s.Of(s.Background(ColorHover), s.TextColor(ColorTextHi), s.FontWeight(s.Semibold))
