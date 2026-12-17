@@ -1,6 +1,7 @@
 /build/
 /.mygo/
 /.zcode/
+/.video_agent/
 /.mimosa/
 mygo_windows_*.syso
 /lzsync
