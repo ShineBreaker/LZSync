@@ -3,6 +3,14 @@
 本文件记录 LZSync 的全部版本变更，格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.7.1] - 2026-12-18
+
+原生 UI 将颜色、字号、间距、圆角、描边与弹层高度收拢为统一设计 token，界面布局与行为不变。
+
+### 界面
+
+- **设计 token 化**：`internal/nativeui/theme.go` 集中定义色彩、字号层级、4px 倍数间距、圆角、描边与弹层高度 token，各视图改用 token 引用替换散落字面量；`docs/ui-spec.md` 同步更新规范。
+
 ## [1.7.0] - 2026-12-12
 
 同步改为端间并行，并修复预演条目数与实际结果不一致、部分条目同步后不收敛的问题。**升级前请先退出旧版本并备份 `~/.local/share/lzsync`**：中枢 schema 由 v7 升至 v8，首次启动会做一次迁移（约 4 千个谱面集的中枢实测约 3 秒），迁移后旧版本无法再打开中枢。
